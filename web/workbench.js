@@ -42,6 +42,29 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
   }
   context.append(tabs, ...Object.values(sections));
   document.querySelector("main").append(context);
+  // The context rail can be folded away so the conversation and charts get the full width.
+  const layout = document.querySelector("main");
+  const contextCollapseKey = "data-agent-context-collapsed";
+  const collapseButton = el("button", "ghost context-collapse");
+  collapseButton.type = "button";
+  function setContextCollapsed(collapsed) {
+    layout.classList.toggle("context-collapsed", collapsed);
+    const label = collapsed ? "展开分析上下文" : "收起分析上下文";
+    collapseButton.setAttribute("aria-expanded", String(!collapsed));
+    collapseButton.setAttribute("aria-label", label);
+    collapseButton.title = label;
+    collapseButton.innerHTML =
+      '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="' +
+      (collapsed ? "m14 6-6 6 6 6" : "m10 6 6 6-6 6") +
+      '" /></svg>';
+  }
+  setContextCollapsed(localStorage.getItem(contextCollapseKey) === "true");
+  collapseButton.onclick = () => {
+    const collapsed = !layout.classList.contains("context-collapsed");
+    setContextCollapsed(collapsed);
+    localStorage.setItem(contextCollapseKey, String(collapsed));
+  };
+  tabs.append(collapseButton);
   const businessContext = initBusinessContext({ api, state, panel: sections.business, trigger: document.querySelector("#btnBusinessContext") });
   const budget = el("div", "budget-strip");
   budget.setAttribute("role", "status");

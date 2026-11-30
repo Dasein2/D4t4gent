@@ -220,6 +220,20 @@ export class ProfileStore {
     return members.length;
   }
 
+  /**
+   * Moves one profile to another group without rewriting its connection: re-saving the whole
+   * connection just to change `group` would drop credentials the form does not know about.
+   */
+  setGroup(owner: string, name: string, group?: string): ProfileView {
+    const existing = this.find(owner, name);
+    if (!existing) throw new AppError("NOT_FOUND", `Connection profile "${name}" not found`);
+    const next: StoredProfile = { ...existing, updatedAt: new Date().toISOString() };
+    if (group) next.group = group;
+    else delete next.group;
+    this.replace(existing, next);
+    return this.view(next);
+  }
+
   /** Full connection for a session/test call, with stored secrets merged back in. */
   reveal(owner: string, name: string): Record<string, unknown> {
     const profile = this.find(owner, name);

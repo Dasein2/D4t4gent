@@ -57,9 +57,9 @@ export function chartViewport(option, width, height, dark = false) {
       showDataShadow: false,
       showDetail: false,
       brushSelect: false,
-      borderColor: dark ? "#647685" : "#a1acae",
-      backgroundColor: dark ? "#202a33" : "#eeefec",
-      fillerColor: dark ? "rgba(121, 172, 177, 0.55)" : "rgba(98, 143, 145, 0.38)",
+      borderColor: dark ? "#3b4b63" : "#cbd5e1",
+      backgroundColor: dark ? "#1a2234" : "#f0f3f7",
+      fillerColor: dark ? "rgba(59, 130, 246, 0.45)" : "rgba(37, 99, 235, 0.28)",
       ...(category
         ? { startValue: 0, endValue: Math.min(category.data.length, capacity) - 1, minValueSpan: 1 }
         : { start: 0, end: 100 }),
@@ -331,22 +331,23 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
         let heatmapView = isHeatmap ? heatmapDisplay(option, { showValues: showHeatmapValues }) : null;
         const dark = document.documentElement.classList.contains("dark");
         const theme = {
-          color: ["#628f91", "#bb856b", "#9b9a6b", "#7c8fad", "#ae7f94", "#a8b9b1"],
+          // Cool, restrained data palette that matches the console's indigo/slate tokens.
+          color: ["#3b82f6", "#0ea5e9", "#8b5cf6", "#14b8a6", "#f59e0b", "#ec4899"],
           backgroundColor: "transparent",
           textStyle: {
-            color: dark ? "#c6d0d8" : "#525c60",
-            fontFamily: "system-ui",
+            color: dark ? "#cbd5e1" : "#475569",
+            fontFamily: "Inter, -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei UI\", \"Segoe UI\", sans-serif",
           },
           title: {
-            textStyle: { color: dark ? "#e1e7eb" : "#333e44", fontSize: 14 },
+            textStyle: { color: dark ? "#f1f5f9" : "#0f172a", fontSize: 14 },
           },
           categoryAxis: {
-            axisLine: { lineStyle: { color: dark ? "#53616d" : "#ccc8bf" } },
-            axisLabel: { color: dark ? "#b5c1ca" : "#656b6e" },
+            axisLine: { lineStyle: { color: dark ? "#3b4b63" : "#cbd5e1" } },
+            axisLabel: { color: dark ? "#94a3b8" : "#64748b" },
           },
           valueAxis: {
-            splitLine: { lineStyle: { color: dark ? "#35404a" : "#eeece7" } },
-            axisLabel: { color: dark ? "#b5c1ca" : "#656b6e" },
+            splitLine: { lineStyle: { color: dark ? "#263244" : "#e2e8f0" } },
+            axisLabel: { color: dark ? "#94a3b8" : "#64748b" },
           },
         };
         const chart = echarts.init(plot, theme, { renderer: "svg" });

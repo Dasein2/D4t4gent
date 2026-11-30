@@ -13,7 +13,7 @@ export function sessionTitle(session) {
   return session.title || session.tasks?.[0]?.goal || "未命名会话";
 }
 
-export function buildAssetGroups(profiles, sessions, pinnedGroups = new Set(), pinnedSessions = new Set()) {
+export function buildAssetGroups(profiles, sessions, pinnedGroups = new Set(), pinnedSessions = new Set(), extraGroups = []) {
   const groups = new Map();
   const byId = new Map();
   function addAsset(groupId, title, asset) {
@@ -42,6 +42,11 @@ export function buildAssetGroups(profiles, sessions, pinnedGroups = new Set(), p
     asset.sessions.push(session);
   }
   const fallbackOrder = (key) => key === "history" ? 2 : key === "group:" ? 1 : 0;
+  // Folders created before any connection joins them still need a row to drop an asset onto.
+  for (const name of extraGroups) {
+    const key = "group:" + name;
+    if (name && !groups.has(key)) groups.set(key, { key, title: name, assets: [], pinned: pinnedGroups.has(key) });
+  }
   return [...groups.values()].sort((a, b) => Number(b.pinned) - Number(a.pinned) ||
     fallbackOrder(a.key) - fallbackOrder(b.key) || a.title.localeCompare(b.title, "zh-CN"));
 }
@@ -233,7 +238,7 @@ function createRenameDialog() {
   };
 }
 
-export function initAssets({ list, search, toggle, onCreateSession, onEdit, onOpen, onDelete, onDeleteAsset, onRenameSession, onRenameGroup }) {
+export function initAssets({ list, search, toggle, groupButton, onCreateSession, onEdit, onOpen, onDelete, onDeleteAsset, onRenameSession, onRenameGroup, onCreateGroup, onDeleteGroup, onMoveToGroup }) {
   const layout = list.closest("main");
   const collapseKey = "data-agent-assets-collapsed";
   const menu = createActionMenu();
@@ -245,7 +250,10 @@ export function initAssets({ list, search, toggle, onCreateSession, onEdit, onOp
     toggle.setAttribute("aria-expanded", String(!collapsed));
     toggle.setAttribute("aria-label", label);
     toggle.title = label;
-    toggle.textContent = collapsed ? "›" : "‹";
+    toggle.innerHTML =
+      '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="' +
+      (collapsed ? "m10 6 6 6-6 6" : "m14 6-6 6 6 6") +
+      '" /></svg>';
   }
   setCollapsed(localStorage.getItem(collapseKey) === "true");
   toggle.onclick = () => {
@@ -255,6 +263,8 @@ export function initAssets({ list, search, toggle, onCreateSession, onEdit, onOp
   };
   const expanded = new Map();
   let profiles = [], sessions = [], groups = [], selected = null, unreadSessions = new Set(), error = "", loading = true;
+  // Folders that hold no saved connection yet; they still belong in the tree so a drag has a target.
+  let extraGroups = [];
   const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" });
   const pinnedGroupsKey = "data-agent-pinned-group-keys";
   function storedPins(key) {
@@ -275,7 +285,7 @@ export function initAssets({ list, search, toggle, onCreateSession, onEdit, onOp
   function refreshPins() {
     try { localStorage.setItem(pinnedGroupsKey, JSON.stringify([...pinnedGroups])); } catch { /* keep session-local state */ }
     savePinnedSessions();
-    groups = buildAssetGroups(profiles, sessions, pinnedGroups, pinnedSessions);
+    groups = buildAssetGroups(profiles, sessions, pinnedGroups, pinnedSessions, extraGroups);
     render();
   }
 
@@ -309,13 +319,84 @@ export function initAssets({ list, search, toggle, onCreateSession, onEdit, onOp
     return { branch, summary, children };
   }
 
-  function focusRow(key) {
-    const target = [...list.querySelectorAll("[data-asset-focus]")].find((node) => node.dataset.assetFocus === key);
+  function focusRow(key) {    const target = [...list.querySelectorAll("[data-asset-focus]")].find((node) => node.dataset.assetFocus === key);
     (target?.getClientRects().length ? target : search).focus({ preventScroll: true });
+  }
+
+  // Dragging a saved connection onto a folder is the only way to regroup several assets quickly;
+  // the connection's credentials never leave the service, only its group label changes.
+  let dragging = null;
+  let dropGhost = null;
+  function clearDropTargets() {
+    for (const node of [...list.querySelectorAll(".asset-drop-target")]) node.classList.remove("asset-drop-target");
+  }
+  function removeDropGhost() {
+    dropGhost?.remove();
+    dropGhost = null;
+  }
+  // "未分组" only exists while some connection sits there, so offer it as a target while dragging,
+  // otherwise a connection dragged out of its folder could never be put back.
+  function ensureDropGhost() {
+    if (dropGhost || groups.some((group) => group.key === "group:")) return;
+    const node = element("div", "asset-group asset-drop-ghost");
+    const row = element("div", "asset-row");
+    const summary = element("div", "asset-summary");
+    summary.append(element("span", "asset-folder"), element("span", "asset-label", "未分组"));
+    const children = element("div", "asset-group-children");
+    children.append(element("p", "asset-empty", "拖拽到这里移出分组"));
+    row.append(summary);
+    node.append(row, children);
+    list.append(node);
+    acceptDrop(node, { key: "group:" });
+    dropGhost = node;
+  }
+  function makeDraggable(rowEl, profile) {
+    rowEl.draggable = true;
+    rowEl.addEventListener("dragstart", (event) => {
+      dragging = profile;
+      rowEl.classList.add("asset-dragging");
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", profile.name);
+      ensureDropGhost();
+    });
+    rowEl.addEventListener("dragend", () => {
+      dragging = null;
+      rowEl.classList.remove("asset-dragging");
+      clearDropTargets();
+      removeDropGhost();
+    });
+  }
+  function acceptDrop(node, group) {
+    if (!group.key.startsWith("group:")) return;
+    const target = group.key === "group:" ? "" : group.key.slice("group:".length);
+    node.addEventListener("dragover", (event) => {
+      if (!dragging) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      if (!node.classList.contains("asset-drop-target")) {
+        clearDropTargets();
+        node.classList.add("asset-drop-target");
+      }
+    });
+    node.addEventListener("dragleave", (event) => {
+      if (event.relatedTarget && node.contains(event.relatedTarget)) return;
+      node.classList.remove("asset-drop-target");
+    });
+    node.addEventListener("drop", (event) => {
+      if (!dragging) return;
+      event.preventDefault();
+      const profile = dragging;
+      dragging = null;
+      clearDropTargets();
+      removeDropGhost();
+      if ((profile.group || "") === target) return;
+      void onMoveToGroup(profile, target);
+    });
   }
 
   function render() {
     menu.close(menu.containsFocus());
+    dropGhost = null;
     const focusKey = document.activeElement?.dataset?.assetFocus;
     const query = search.value.trim().toLowerCase();
     const matches = (...parts) => parts.join(" ").toLowerCase().includes(query);
@@ -326,7 +407,7 @@ export function initAssets({ list, search, toggle, onCreateSession, onEdit, onOp
         const sessions = visible ? asset.sessions : asset.sessions.filter((s) => matches(sessionTitle(s), s.session_id));
         return visible || sessions.length ? [{ ...asset, sessions }] : [];
       });
-      if (!assets.length) continue;
+      if (!assets.length && query) continue;
       const groupActions = [{ glyph: "pin", label: group.pinned ? "取消置顶" : "置顶", run: () => {
         if (group.pinned) pinnedGroups.delete(group.key);
         else pinnedGroups.add(group.key);
@@ -345,11 +426,18 @@ export function initAssets({ list, search, toggle, onCreateSession, onEdit, onOp
             refreshPins();
           } });
         } });
+        // Deleting comes last in the menu so the destructive item never sits next to 置顶.
+        if (!assets.length && oldName) groupActions.push({ glyph: "remove", label: "删除分组…", danger: true, run: () => {
+          if (!window.confirm(`删除空分组「${oldName}」？`)) return;
+          void onDeleteGroup(oldName).catch((error) => window.alert(error.message));
+        } });
       }
       const groupNode = branch(group.key, "asset-group", group.title, assets.length, true, groupActions);
       groupNode.summary.prepend(element("span", "asset-folder"));
       if (group.pinned) groupNode.summary.title = group.title + " · 已置顶";
       groupNode.children.classList.add("asset-group-children");
+      acceptDrop(groupNode.branch, group);
+      if (!assets.length) groupNode.children.append(element("p", "asset-empty", "拖拽连接到这里"));
       for (const asset of assets) {
         const active = asset.sessions.some((session) => session.session_id === selected);
         const items = asset.profile ? [
@@ -363,6 +451,7 @@ export function initAssets({ list, search, toggle, onCreateSession, onEdit, onOp
         const db = element("span", "asset-db");
         db.dataset.engine = asset.engine || "";
         connection.summary.prepend(db);
+        if (asset.profile) makeDraggable(connection.branch.firstElementChild, asset.profile);
         for (const session of asset.sessions) {
           const row = element("div", "asset-row asset-session");
           const open = button("asset-session-open");
@@ -413,13 +502,21 @@ export function initAssets({ list, search, toggle, onCreateSession, onEdit, onOp
   }
 
   search.addEventListener("input", render);
+  if (groupButton) groupButton.onclick = () => rename({
+    title: "新建分组",
+    value: "",
+    limit: 60,
+    restore: () => search.focus({ preventScroll: true }),
+    run: (name) => onCreateGroup(name),
+  });
   return {
     update(nextProfiles, nextSessions, options = {}) {
       const next = options.selected;
       profiles = nextProfiles;
       sessions = nextSessions;
+      extraGroups = options.groups || [];
       unreadSessions = options.unreadSessions || new Set();
-      groups = buildAssetGroups(profiles, sessions, pinnedGroups, pinnedSessions);
+      groups = buildAssetGroups(profiles, sessions, pinnedGroups, pinnedSessions, extraGroups);
       if (next && selected !== next && !openedFromRow) {
         for (const group of groups) {
           const asset = group.assets.find((entry) => entry.sessions.some((session) => session.session_id === next));

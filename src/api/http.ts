@@ -202,6 +202,11 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
     const { from, to } = z.object({ from: z.string().trim().max(60), to: z.string().trim().min(1).max(60) }).parse(req.body);
     res.json({ updated: service.profiles.renameGroup(ownerOf(req), from, to) });
   });
+  // Dragging an asset between folders only moves the label; credentials stay encrypted as they are.
+  app.patch("/v1/connections/profiles/:name", (req, res) => {
+    const { group } = z.object({ group: z.string().trim().max(60).optional() }).parse(req.body ?? {});
+    res.json({ profile: service.profiles.setGroup(ownerOf(req), req.params.name, group || undefined) });
+  });
   app.delete("/v1/connections/profiles/:name", (req, res) => {
     service.profiles.remove(ownerOf(req), req.params.name);
     res.status(204).end();

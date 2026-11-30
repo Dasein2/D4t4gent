@@ -100,6 +100,24 @@ it("encrypts opted-in profile secrets across restart, isolates callers and clear
   } finally { await cleanup(app); }
 });
 
+it("moving a profile between groups keeps its encrypted credentials and can ungroup it", async () => {
+  const app = await testConfig();
+  try {
+    const file = join(app.dataDir, "connections.json");
+    const store = new ProfileStore(file, "test-stable-key");
+    store.save("alice", "fixture", connection, true, "分析");
+    assert.equal(store.setGroup("alice", "fixture", "归档").group, "归档");
+    const reopened = new ProfileStore(file, "test-stable-key");
+    assert.equal(reopened.get("alice", "fixture")?.group, "归档");
+    // Regrouping is a label change only: the stored secrets must survive it.
+    assert.equal(reopened.get("alice", "fixture")?.hasSecret, true);
+    assert.deepEqual(reopened.reveal("alice", "fixture"), connection);
+    assert.equal(reopened.setGroup("alice", "fixture").group, undefined);
+    assert.equal(new ProfileStore(file, "test-stable-key").get("alice", "fixture")?.group, undefined);
+    assert.throws(() => reopened.setGroup("bob", "fixture", "归档"), /not found/);
+  } finally { await cleanup(app); }
+});
+
 it("serves historical results/tasks/events and server profiles over HTTP after restart with ownership", async () => {
   const config = await testConfig(); config.profileSecretKey = "test-key";
   let server: Server | undefined; let service: AnalysisService | undefined;

@@ -18,7 +18,9 @@ function sourceBetween(start: string, end: string): string {
 test("the compact header contains connection status and no duplicate workspace heading", () => {
   const header = html.match(/<header>[\s\S]*?<\/header>/)?.[0];
   assert.ok(header);
-  assert.match(header, /class="header-actions"[\s\S]*id="connBadge"[\s\S]*id="tabModel"[\s\S]*id="tabTools"[\s\S]*id="btnHealth"/);
+  assert.match(header, /class="header-actions"[\s\S]*id="connBadge"[\s\S]*id="tabModel"[\s\S]*id="tabTools"/);
+  // The health probe was retired: the header keeps only session and panel controls.
+  assert.doesNotMatch(html, /id="btnHealth"|id="modelBadge"/);
   assert.doesNotMatch(html, /workspace-heading|数据分析工作台|连接数据，让每一个问题都有据可循/);
   assert.match(html, /<h2 class="chat-title-text" id="chatTitle"[^>]*>分析对话<\/h2>/);
   assert.equal((html.match(/id="chatTitle"/g) ?? []).length, 1);
@@ -31,6 +33,20 @@ test("the model configuration button stays label-only while session models remai
   assert.doesNotMatch(button, /tab-tag|modelTabTag/);
   assert.doesNotMatch(script!, /modelTabTag/);
   assert.match(html, /id="modelChipName"/);
+});
+
+test("the connection dialog picks an existing group instead of free text, and the sidebar creates folders", () => {
+  // A free-text group field produced near-duplicate folders; the saved groups are the only options.
+  assert.match(html, /<select id="profileGroup"[^>]*><\/select>/);
+  assert.doesNotMatch(html, /<datalist id="profileGroups"/);
+  assert.match(html, /function fillGroupOptions\(current\)[\s\S]*?new Option\("未分组", ""\)/);
+  assert.match(html, /id="btnNewGroup"[^>]*aria-label="添加分组"/);
+  assert.match(html, /id="btnNewConnection"[^>]*aria-label="添加数据库连接"/);
+  assert.match(html, /groupButton: \$\("btnNewGroup"\)/);
+  assert.match(html, /onCreateGroup: createConnectionGroup/);
+  assert.match(html, /onMoveToGroup: \(profile, group\) => void moveConnectionToGroup\(profile, group\)/);
+  // Dragging only relabels the profile, so stored credentials survive the move.
+  assert.match(html, /method: "PATCH", body: \{ group: target \}/);
 });
 
 test("user messages align right with content-sized bubbles and bounded wrapping", () => {
