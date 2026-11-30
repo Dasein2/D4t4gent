@@ -49,6 +49,12 @@ test("the connection dialog picks an existing group instead of free text, and th
   assert.match(html, /method: "PATCH", body: \{ group: target \}/);
 });
 
+test("chart dashboard keeps its close header fixed while only the chart list scrolls", () => {
+  assert.match(css, /\.dashboard-dialog\.chart-dashboard \{ overflow: hidden; padding: 0; \}/);
+  assert.match(css, /\.dashboard-header\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;[^}]*z-index:\s*3/);
+  assert.match(css, /\.dashboard-body\s*\{[^}]*overflow:\s*auto;[^}]*overscroll-behavior:\s*contain/);
+});
+
 test("both rails resize from their seam without collapsing", () => {
   assert.match(html, /import \{ initRailResize \} from "\/rail-resize\.js"/);
   assert.match(html, /initRailResize\(\{ main: document\.querySelector\("main"\) \}\)/);

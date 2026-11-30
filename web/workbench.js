@@ -176,34 +176,94 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
     void renderBusinessReport(body, id);
   }
   async function showDashboard(highlight) {
-    const dialog = el("dialog", "dashboard-dialog");
-    const head = el("header");
+    const dialog = el("dialog", "dashboard-dialog chart-dashboard");
+    dialog.setAttribute("aria-label", "图表工作台");
+    const head = el("header", "dashboard-header");
     head.append(el("h2", "", "图表工作台"));
     const close = el("button", "ghost", "关闭 Esc");
+    close.type = "button";
     close.onclick = () => dialog.close();
     head.append(close);
+    const viewport = el("div", "dashboard-body");
+    viewport.setAttribute("role", "region");
+    viewport.setAttribute("aria-label", "图表列表");
+    viewport.tabIndex = 0;
     const grid = el("div", "dashboard-grid");
-    dialog.append(head, grid);
+    viewport.append(grid);
+    dialog.append(head, viewport);
     document.body.append(dialog);
+
+    // Reserve every position before fetching, then fetch the selected chart first without
+    // changing the list order. Slow charts above it must not move it back off screen.
+    const entries = artifacts.map((artifact) => {
+      const holder = el("div", "chart-card dashboard-placeholder");
+      holder.setAttribute("aria-busy", "true");
+      holder.append(el("div", "cc-title", artifact.title || artifact.type || "图表"), el("p", "cc-note", "正在加载图表…"));
+      if (artifact.id === highlight) holder.classList.add("highlight");
+      grid.append(holder);
+      return { artifact, holder };
+    });
+    let target = entries.find(({ artifact }) => artifact.id === highlight)?.holder;
+    let locating = Boolean(target), frame = null;
+    const loading = new AbortController();
+    function locateTarget() {
+      if (!locating || frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        if (!locating || !dialog.open || !target?.isConnected) return;
+        const inset = parseFloat(getComputedStyle(viewport).paddingTop) || 0;
+        viewport.scrollTop += target.getBoundingClientRect().top - viewport.getBoundingClientRect().top - inset;
+      });
+    }
+    const layout = new ResizeObserver(locateTarget);
+    layout.observe(grid);
+    layout.observe(viewport);
+    for (const { holder } of entries) layout.observe(holder);
+    function stopLocating() {
+      locating = false;
+      layout.disconnect();
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+    }
+    // Programmatic scroll events do not count as user intent. Wheel, touch, dragging the
+    // scrollbar or keyboard input do, so late network/layout work never fights reading.
+    for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+      viewport.addEventListener(type, stopLocating, { passive: true, signal: loading.signal });
+    }
     dialog.addEventListener(
       "close",
       () => {
+        loading.abort();
+        stopLocating();
         dialog.remove();
         document.dispatchEvent(new Event("charts-dispose-check"));
       },
       { once: true },
     );
     dialog.showModal();
-    for (const a of artifacts) {
+    locateTarget();
+    const ordered = entries.filter(({ artifact }) => artifact.id === highlight)
+      .concat(entries.filter(({ artifact }) => artifact.id !== highlight));
+    for (const { artifact, holder } of ordered) {
       try {
-        const r = await api(`/v1/artifacts/${a.id}`);
-        if (!dialog.open) return;
+        const r = await api(`/v1/artifacts/${artifact.id}`, { signal: loading.signal });
+        if (!dialog.open || loading.signal.aborted) return;
         const card = buildChartCard(r.artifact);
-        if (a.id === highlight) card.classList.add("highlight");
-        grid.append(card);
+        if (artifact.id === highlight) {
+          card.classList.add("highlight");
+          card.tabIndex = -1;
+          target = card;
+        }
+        layout.unobserve(holder);
+        holder.replaceWith(card);
+        if (locating) layout.observe(card);
+        if (target === card && locating) card.focus({ preventScroll: true });
       } catch (e) {
-        grid.append(el("p", "warning-text", e.message));
+        if (!dialog.open || loading.signal.aborted) return;
+        holder.removeAttribute("aria-busy");
+        holder.replaceChildren(el("p", "warning-text", "图表加载失败：" + e.message));
       }
+      locateTarget();
     }
   }
   dashboard.onclick = () => void showDashboard();
