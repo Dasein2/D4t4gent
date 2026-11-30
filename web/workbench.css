@@ -42,12 +42,39 @@ html.dark ::selection { background: rgba(59, 130, 246, .30); }
 
 /* ---------- Full-height split pane ---------- */
 main {
-  --asset-width: 288px;
-  --context-width: 320px;
+  position: relative;
+  /* The collapse toggles own --asset-width / --context-width; a dragged width lives one
+     level lower so a remembered drag can never override a deliberate collapse. */
+  --asset-w: 288px;
+  --context-w: 320px;
+  --asset-width: var(--asset-w);
+  --context-width: var(--context-w);
   grid-template-columns: var(--asset-width) minmax(0, 1fr) var(--context-width);
   gap: 0;
   padding: 0;
 }
+
+/* The seam between two rails is a drag handle: widening must not require collapsing. */
+.rail-splitter {
+  position: absolute; top: 0; bottom: 0; z-index: 8;
+  width: 9px; margin: 0; padding: 0; min-height: 0;
+  border: 0; border-radius: 0; background: transparent; box-shadow: none;
+  appearance: none; cursor: col-resize; touch-action: none;
+}
+.rail-splitter[data-rail="assets"] { left: calc(var(--asset-width) - 4px); }
+.rail-splitter[data-rail="context"] { right: calc(var(--context-width) - 4px); }
+.rail-splitter::before {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px;
+  transform: translateX(-50%); background: transparent; transition: background .12s ease;
+}
+.rail-splitter:hover::before,
+.rail-splitter:focus-visible::before,
+.rail-splitter.is-dragging::before { background: var(--accent); }
+.rail-splitter:focus-visible { outline: 2px solid var(--focus); outline-offset: -3px; }
+main.assets-collapsed .rail-splitter[data-rail="assets"],
+main.context-collapsed .rail-splitter[data-rail="context"] { display: none; }
+body.rail-resizing { cursor: col-resize; }
+body.rail-resizing * { user-select: none; }
 .sidebar .session-panel { display: none; }
 #chat { height: 100%; min-height: 0; }
 
@@ -379,15 +406,15 @@ dialog header button:last-child { margin-left: auto; }
 #btnTheme { width: 32px; padding: 0; }
 
 @media (min-width: 1500px) {
-  main { --asset-width: 300px; --context-width: 348px; }
+  main { --asset-w: 300px; --context-w: 348px; }
 }
 /* Compact three-column desktop: keeps the split pane on 1024-1200 CSS px viewports
    (the DPR-scaled 1280/1440 screenshots resolve here) instead of stacking the rail. */
 @media (max-width: 1200px) and (min-width: 1101px) {
-  main { --asset-width: 236px; --context-width: 304px; }
+  main { --asset-w: 236px; --context-w: 304px; }
 }
 @media (max-width: 1100px) and (min-width: 1001px) {
-  main { --asset-width: 220px; --context-width: 300px; }
+  main { --asset-w: 220px; --context-w: 300px; }
 }
 @media (max-width: 1200px) and (min-width: 1001px) {
   .context-tabs { gap: 0; padding: 0 2px; }
@@ -397,7 +424,9 @@ dialog header button:last-child { margin-left: auto; }
 @media (max-width: 1001px) {
   /* Reset the desktop height lock on the overlapping 1001px boundary, then stack. */
   body { height: auto; overflow: visible; }
-  main { --asset-width: 264px; grid-template-columns: var(--asset-width) minmax(0, 1fr); height: auto; overflow: visible; }
+  main { --asset-w: 264px; grid-template-columns: var(--asset-width) minmax(0, 1fr); height: auto; overflow: visible; }
+  /* Stacked rails have no seam to drag. */
+  .rail-splitter { display: none; }
   #chat { height: calc(100dvh - var(--header-h, 52px) - 16px); min-height: 520px; }
   .asset-panel { max-height: calc(100dvh - var(--header-h, 52px) - 16px); }
   .context-panel { grid-column: 1 / -1; height: auto; max-height: 380px; border-left: 0; border-top: 1px solid var(--border); }

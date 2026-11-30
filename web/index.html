@@ -923,6 +923,7 @@ import { renderAnswer, attachResultEvidence } from "/answer-evidence.js";
 import { createProcessRenderer } from "/task-tools.js";
 import { createExplorer } from "/explore.js";
 import { initWorkbench } from "/workbench.js";
+import { initRailResize } from "/rail-resize.js";
 import { createCharts } from "/charts.js";
 import { createBusinessReports } from "/business-report.js";
 import { initAssets, sessionTitle } from "/assets.js";
@@ -970,6 +971,8 @@ const { downloadFile, artifactTable, buildChartCard, renderArtifactInto, ensureE
 const exploreResult = createExplorer({ api, downloadFile, refreshContext: () => workbench.refreshContext() });
 const renderBusinessReport = createBusinessReports({ api, openRef, ensureEcharts });
 const workbench = initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport });
+// Both rails resize from their seam; the collapse toggles stay the shortcut to 0-width.
+initRailResize({ main: document.querySelector("main") });
 const renderProcessEvent = createProcessRenderer({ escapeHtml, renderMarkdown, openResult, statusNote });
 const assets = initAssets({
   list: $("assetList"),

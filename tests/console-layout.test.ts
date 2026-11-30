@@ -49,6 +49,20 @@ test("the connection dialog picks an existing group instead of free text, and th
   assert.match(html, /method: "PATCH", body: \{ group: target \}/);
 });
 
+test("both rails resize from their seam without collapsing", () => {
+  assert.match(html, /import \{ initRailResize \} from "\/rail-resize\.js"/);
+  assert.match(html, /initRailResize\(\{ main: document\.querySelector\("main"\) \}\)/);
+  // A dragged width must live below the collapse variables, or collapsing would be overridden.
+  assert.match(css, /--asset-width: var\(--asset-w\)/);
+  assert.match(css, /--context-width: var\(--context-w\)/);
+  assert.match(css, /main\.assets-collapsed \{ --asset-width: 48px; \}/);
+  assert.match(css, /\.rail-splitter\[data-rail="assets"\] \{ left: calc\(var\(--asset-width\) - 4px\); \}/);
+  assert.match(css, /\.rail-splitter\[data-rail="context"\] \{ right: calc\(var\(--context-width\) - 4px\); \}/);
+  assert.match(css, /main\.context-collapsed \.rail-splitter\[data-rail="context"\] \{ display: none; \}/);
+  // Stacked layouts have no seam between rails to drag.
+  assert.match(css, /@media \(max-width: 1001px\) \{[\s\S]*?\.rail-splitter \{ display: none; \}/);
+});
+
 test("user messages align right with content-sized bubbles and bounded wrapping", () => {
   const user = css.match(/\.msg\.user\s*\{([^}]+)\}/)?.[1];
   const bubble = css.match(/^\.msg\.user \.body\s*\{([^}]+)\}/m)?.[1];
