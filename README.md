@@ -110,56 +110,24 @@ remains available; production requires account mode or a bearer token.
 
 ## Server deployment
 
-**Single instance only.** Accounts live in SQLite, sessions live in memory and all evidence lives in one
-data directory. Do not run two replicas against the same volume and do not put this behind a load
-balancer that distributes requests across instances. Scale the machine up instead.
+See [通用服务器部署指南](docs/deployment.md) for fresh installation from this repository, production
+configuration, resource limits, HTTPS / SSH access, model setup, consistent backups and upgrades.
+Use the root `Dockerfile` and `docker-compose.yml`; no cloud-specific host setup is required.
 
-`docker-compose.yml` binds `127.0.0.1:8787` and ships memory/CPU ceilings and log rotation. A reverse
-proxy must:
+This is a TypeScript / Node.js service, distributed as a Docker image rather than a standalone binary.
+A fresh deployment starts with an empty data volume and does not include another server's accounts,
+model credentials or analysis history. Configure your own administrator, model channel and database.
 
-- terminate TLS (account mode issues `Secure; __Host-` cookies, which browsers refuse over plain HTTP
-  to anything but localhost), and
-- forward the original `Host` header, because the CSRF check compares `Origin` against it, and
-- forward `X-Forwarded-For` **and** set `DATA_AGENT_TRUST_PROXY` (e.g. `1` for one hop). Without it every
-  request looks like it came from the proxy: the per-IP login limiter would lock out all users at once
-  and audit records would show the proxy address. Never set it while the service is also directly
-  reachable — a client could then forge the header and reset its own rate limit.
-- wait for `GET /readyz` (503 while no model credential resolves) instead of `/healthz`. `/healthz` is a
-  liveness probe and stays 200 even when the model is unconfigured, so the console can still be used to
-  fix that. Proxies must also disable response buffering for `/v1/tasks/*/events` (SSE); the service
-  sends `x-accel-buffering: no` for nginx-compatible proxies.
+**Single instance only.** Accounts live in SQLite, sessions live in memory and evidence lives in one
+data volume. Keep port 8787 bound to loopback, use HTTPS for remote access, and preserve the stable
+`DATA_AGENT_PROFILE_SECRET_KEY` separately from data backups. Do not run multiple replicas against
+the same volume.
 
-```caddyfile
-agent.example.com {
-  reverse_proxy 127.0.0.1:8787
-  encode gzip
-}
-```
-
-```nginx
-location / {
-  proxy_pass http://127.0.0.1:8787;
-  proxy_set_header Host $host;
-  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-  proxy_set_header X-Forwarded-Proto $scheme;
-  proxy_buffering off;   # SSE task events
-}
-```
-
-Retention defaults to 30 days when `NODE_ENV=production` (`DATA_AGENT_RETENTION_DAYS=0` disables it).
-Enabling it is not optional in practice: without it, session evidence and event logs grow until the
-volume fills. Audit `ndjson` files are never purged by retention and need their own rotation. Note that
-`node:sqlite` is still flagged experimental in Node 24, so pin the image (e.g. `node:24.14-alpine`)
-rather than tracking `24-alpine` if you cannot re-test on every minor upgrade.
-
-Back up the data volume together with `DATA_AGENT_PROFILE_SECRET_KEY` — separately, since the key
-unlocks the saved connection credentials:
+After configuring `.env.prod` and sizing the resource limits as described in the guide:
 
 ```bash
-DEST=/backup/data-agent/$(date +%F); mkdir -p "$DEST"
-docker run --rm -v data-agent-data:/data:ro -v "$DEST":/backup alpine \
-  tar czf /backup/data.tar.gz -C /data .
-cp .env.prod "$DEST/env.backup"; chmod 600 "$DEST/env.backup"
+docker compose -p data-agent config --quiet
+docker compose -p data-agent up -d --build
 ```
 
 ## HTTP API

@@ -74,6 +74,8 @@ Data Agent 使用 pi SDK 调用模型，但**不依赖 pi CLI 的个人配置目
 
 ## 推荐服务器配置
 
+全新服务器的安装、资源限制、HTTPS 和备份步骤见 [通用服务器部署指南](deployment.md)。
+
 ```dotenv
 NODE_ENV=production
 DATA_AGENT_REQUIRE_AUTH=1

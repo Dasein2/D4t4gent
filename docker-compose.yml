@@ -1,6 +1,6 @@
-# Production-ish deployment of the analysis service.
-#   cp .env.example .env.prod   # choose account login or API_TOKEN; see README
-#   docker compose up -d --build
+# Generic single-host deployment; setup and sizing: docs/deployment.md.
+#   cp .env.example .env.prod   # configure production auth and a stable encryption key
+#   docker compose -p data-agent up -d --build
 #
 # The published port is bound to loopback on purpose: account mode issues Secure `__Host-` cookies,
 # which a browser only stores over HTTPS, and a direct 0.0.0.0 binding would let any client forge

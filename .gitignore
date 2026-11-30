@@ -12,3 +12,6 @@ tests/.env.test.tmp
 
 # local secrets / provisioned credentials
 .secrets/
+
+# Per-host Compose settings stay outside the shared deployment profile.
+docker-compose.override.yml
