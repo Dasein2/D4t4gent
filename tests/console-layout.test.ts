@@ -63,6 +63,26 @@ test("both rails resize from their seam without collapsing", () => {
   assert.match(css, /@media \(max-width: 1001px\) \{[\s\S]*?\.rail-splitter \{ display: none; \}/);
 });
 
+test("table details stay within the chat pane and above the context tabs and splitters", () => {
+  // main became positioned for the resize handles: without a nearer containing block the
+  // non-modal detail dialog spans the entire grid and its Close button sits under the tabs.
+  const chat = css.match(/#chat\s*\{([^}]+)\}/)?.[1];
+  const drawer = css.match(/\.catalog-drawer\s*\{([^}]+)\}/)?.[1];
+  assert.ok(chat); assert.ok(drawer);
+  assert.match(chat, /position:\s*relative/);
+  assert.match(drawer, /position:\s*absolute/);
+  assert.match(drawer, /width:\s*min\(100%,/);
+  const layer = (selector: string) => {
+    const rule = css.slice(css.indexOf(selector)).match(/\{([^}]+)\}/)?.[1];
+    return Number(rule?.match(/z-index:\s*(\d+)/)?.[1]);
+  };
+  assert.ok(layer(".catalog-drawer {") > layer(".context-tabs {"));
+  assert.ok(layer(".catalog-drawer {") > layer(".rail-splitter {"));
+  // On narrow layouts the context rail stacks below chat; the detail sheet instead uses
+  // the viewport and must still sit above the sticky tab bar.
+  assert.match(css, /@media \(max-width: 1001px\) \{[\s\S]*?\.catalog-drawer \{ position: fixed;/);
+});
+
 test("user messages align right with content-sized bubbles and bounded wrapping", () => {
   const user = css.match(/\.msg\.user\s*\{([^}]+)\}/)?.[1];
   const bubble = css.match(/^\.msg\.user \.body\s*\{([^}]+)\}/m)?.[1];
