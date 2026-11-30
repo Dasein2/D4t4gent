@@ -76,7 +76,9 @@ main.context-collapsed .rail-splitter[data-rail="context"] { display: none; }
 body.rail-resizing { cursor: col-resize; }
 body.rail-resizing * { user-select: none; }
 .sidebar .session-panel { display: none; }
-#chat { height: 100%; min-height: 0; }
+/* Non-modal table details belong to the conversation pane, not the positioned main grid.
+   Without this containing block they spill underneath the sticky context tabs and hide Close. */
+#chat { position: relative; height: 100%; min-height: 0; }
 
 /* ---------- Asset sidebar ---------- */
 .asset-panel {
@@ -357,10 +359,13 @@ dialog header button:last-child { margin-left: auto; }
 .object-dialog .primary { margin-top: 18px; }
 .object-dialog table { margin-top: 18px; }
 .catalog-drawer {
+  position: absolute;
   inset: 0 0 0 auto; width: min(100%, clamp(460px, 82%, 780px)); max-width: none; height: 100%; max-height: none;
   margin: 0; padding: 0; box-sizing: border-box; color: var(--text); background: var(--panel);
   border: 1px solid var(--border); border-radius: var(--radius-lg) 0 0 var(--radius-lg);
-  box-shadow: -12px 0 32px rgba(15, 23, 42, .16); z-index: 2; overflow: hidden;
+  /* Above the sticky context tabs and resize handles in the narrow-screen fixed layout;
+     on desktop #chat contains and clips this drawer, leaving the directory rail usable. */
+  box-shadow: -12px 0 32px rgba(15, 23, 42, .16); z-index: 12; overflow: hidden;
 }
 .catalog-drawer[open] { display: flex; flex-direction: column; }
 .catalog-detail-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 16px 10px; }
