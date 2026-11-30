@@ -75,6 +75,32 @@ export function chartViewport(option, width, height, dark = false) {
   return view;
 }
 
+/** Turn point-value labels on or off without touching the immutable saved option or its data. */
+export function chartPointValueLabels(option, showValues, dark = false) {
+  if (!Array.isArray(option.series)) return option;
+  const color = dark ? "#e2e8f0" : "#334155";
+  const series = option.series.map((item) => {
+    if (!["line", "bar", "scatter"].includes(item.type)) return item;
+    return {
+      ...item,
+      // Line labels belong to symbols in ECharts; dense saved charts hide symbols by default.
+      ...(item.type === "line" && showValues ? { showSymbol: true, showAllSymbol: true } : {}),
+      label: {
+        ...item.label,
+        show: Boolean(showValues),
+        position: item.type === "bar" ? "outside" : "top",
+        color,
+        fontSize: 11,
+        // ECharts string templates keep the option structured-cloneable for viewport updates
+        // and PNG export. Scatter labels show y, rather than the full [x, y] coordinate.
+        formatter: item.type === "scatter" ? "{@[1]}" : "{c}",
+      },
+      labelLayout: { ...item.labelLayout, hideOverlap: true },
+    };
+  });
+  return { ...option, series };
+}
+
 /** Change presentation only: keep saved cell coordinates, values and colour scale intact. */
 export function heatmapDisplay(option, { full = false, showValues } = {}) {
   const x = categoryAxis(option, "xAxis"), y = categoryAxis(option, "yAxis");
@@ -328,6 +354,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
         let currentOption = option;
         let fullHeatmap = false;
         let showHeatmapValues = Boolean(option.series?.find(s => s.type === "heatmap")?.label?.show);
+        let showPointValues = Boolean(option.series?.some((item) => ["line", "bar", "scatter"].includes(item.type) && item.label?.show));
         let heatmapView = isHeatmap ? heatmapDisplay(option, { showValues: showHeatmapValues }) : null;
         const dark = document.documentElement.classList.contains("dark");
         const theme = {
@@ -362,7 +389,8 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
         });
         function applyViewport(force = false) {
           const display = heatmapView?.option ?? currentOption;
-          const view = fullHeatmap ? display : chartViewport(display, chart.getWidth(), chart.getHeight(), dark);
+          const labelled = isHeatmap ? display : chartPointValueLabels(display, showPointValues, document.documentElement.classList.contains("dark"));
+          const view = fullHeatmap ? labelled : chartViewport(labelled, chart.getWidth(), chart.getHeight(), dark);
           const sliders = view.dataZoom?.filter((slider) => slider.id?.startsWith("viewport-")) ?? [];
           const key = JSON.stringify(sliders);
           if (!force && key === viewportKey) return;
@@ -386,6 +414,25 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
           }
         }
         applyViewport();
+        if (!isHeatmap && option.series?.some((item) => ["line", "bar", "scatter"].includes(item.type))) {
+          const pointValues = document.createElement("button");
+          pointValues.type = "button";
+          pointValues.className = "ghost cc-value-toggle";
+          pointValues.textContent = "数值";
+          pointValues.title = "显示或隐藏数据点数值；密集标签会自动避让";
+          const reflectValues = () => {
+            pointValues.classList.toggle("active", showPointValues);
+            pointValues.setAttribute("aria-pressed", String(showPointValues));
+            pointValues.setAttribute("aria-label", showPointValues ? "隐藏数据点数值" : "显示数据点数值");
+          };
+          pointValues.onclick = () => {
+            showPointValues = !showPointValues;
+            applyViewport(true);
+            reflectValues();
+          };
+          reflectValues();
+          actions.insertBefore(pointValues, tableButton);
+        }
         if (isHeatmap) {
           const tools = document.createElement("div");
           tools.className = "cc-actions cc-heatmap-actions";
@@ -468,9 +515,14 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
           applyViewport();
         });
         resize.observe(plot);
+        const labelTheme = new MutationObserver(() => {
+          if (showPointValues) applyViewport(true);
+        });
+        labelTheme.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
         const removal = new MutationObserver(() => {
           if (card.isConnected) return;
           resize.disconnect();
+          labelTheme.disconnect();
           removal.disconnect();
           chart.dispose();
         });
@@ -482,12 +534,18 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
         svg.onclick = async () => {
           try {
             await api("/v1/artifacts/" + artifact.id + "/export-action", { method: "POST", body: { format: "svg" } });
-            // Vector export, so a printed/reviewed copy stays sharp at any size.
-            const url = chart.getDataURL({
-              type: "svg",
-              backgroundColor: "#ffffff",
-            });
-            const svgText = decodeURIComponent(url.replace(/^data:image\/svg\+xml;charset=UTF-8,/, ""));
+            // Finish animations before copying the displayed labels and zoom window.
+            chart.getDataURL({ type: "svg" });
+            const svgRoot = plot.querySelector("svg")?.cloneNode(true);
+            if (!svgRoot) throw new Error("图表尚未渲染完成，请稍后重试");
+            // SVG rendering ignores getDataURL's canvas backgroundColor option. Add a real
+            // background so light labels remain readable in a downloaded dark-mode chart.
+            const background = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+            background.setAttribute("width", "100%");
+            background.setAttribute("height", "100%");
+            background.setAttribute("fill", document.documentElement.classList.contains("dark") ? "#111827" : "#ffffff");
+            svgRoot.prepend(background);
+            const svgText = new XMLSerializer().serializeToString(svgRoot);
             saveBlob(new Blob([svgText], { type: "image/svg+xml;charset=utf-8" }), artifact.id + ".svg");
           } catch (error) {
             alert(error.message);
@@ -507,7 +565,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
             return;
           }
           return api("/v1/artifacts/" + artifact.id + "/export-action", { method: "POST", body: { format: "png" } })
-            .then(() => pngFromOption(snapshot, theme, artifact.id, width, height, ratio))
+            .then(() => pngFromOption(snapshot, theme, artifact.id, width, height, ratio, document.documentElement.classList.contains("dark")))
             .catch((error) => alert(error.message));
         };
         actions.appendChild(svg);
@@ -538,7 +596,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
   }
 
   /** Draw the current figure and its visible range with the canvas renderer for PNG. */
-  async function pngFromOption(option, theme, id, width, height, ratio) {
+  async function pngFromOption(option, theme, id, width, height, ratio, dark = false) {
     const echarts = await ensureEcharts();
     const holder = document.createElement("div");
     holder.style.cssText = "position:absolute;left:-99999px;top:0";
@@ -550,7 +608,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
       const url = chart.getDataURL({
         type: "png",
         pixelRatio: ratio,
-        backgroundColor: "#ffffff",
+        backgroundColor: dark ? "#111827" : "#ffffff",
       });
       const blob = await (await fetch(url)).blob();
       saveBlob(blob, id + ".png");
