@@ -4,6 +4,7 @@ export function initModelManager({ api, enhanceSelect, onChange }) {
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   let catalog = null, selected = null, dirty = false, busy = false, revision = 0;
   let discovered = [];
+  const editedModelRows = new WeakSet();
   const $ = (id) => root.querySelector("#" + id);
   root.innerHTML = `
     <div class="mm-heading"><div><div class="mm-eyebrow">MODEL WORKSPACE</div><h2>模型管理</h2><p>你的渠道、凭证与模型，独立保存在此服务中。</p></div><button id="mmNew" class="primary">＋ 新建渠道</button></div>
@@ -30,7 +31,10 @@ export function initModelManager({ api, enhanceSelect, onChange }) {
     const a = catalog.active;
     $("mmActive").innerHTML = '<span class="dot' + (a.ready ? ' ok' : '') + '"></span><span>当前默认 <b>' + esc(a.provider + " / " + a.modelId) + '</b> · ' + esc(a.thinkingLevel) + (a.ready ? '' : ' · 待配置凭证') + '</span><span class="hint">仅影响新建会话</span>';
   }
-  function modelRow(m = { id: "", name: "", reasoning: false, contextWindow: 128000, maxTokens: 16384, input: ["text"] }) {
+  function modelRow(model = {}) {
+    const contextWindow = model.contextWindow ?? Math.max(128000, model.maxTokens ?? 0);
+    const m = { ...model, name: model.name || model.id || "", contextWindow,
+      maxTokens: model.maxTokens ?? Math.min(16384, contextWindow) };
     return `<div class="mm-model">
       <div class="mm-model-top"><span class="mm-model-label">模型</span><button class="ghost danger" data-remove-model type="button" aria-label="删除此模型">移除</button></div>
       <div class="grid-2"><label>模型 ID<input data-field="id" value="${esc(m.id)}" placeholder="API 中的模型标识" /></label><label>显示名称<input data-field="name" value="${esc(m.name)}" placeholder="可选" /></label></div>
@@ -56,28 +60,35 @@ export function initModelManager({ api, enhanceSelect, onChange }) {
       <div id="mmDiscovered" hidden></div><div id="mmModels">${p.models.map(modelRow).join("")}</div>
       <div class="mm-actions"><button id="mmSave" class="primary" type="button">保存渠道</button><button id="mmCopy" class="ghost" type="button">复制渠道</button>${provider ? '<button id="mmDelete" class="ghost danger" type="button">删除渠道</button>' : ""}</div>
       <div class="mm-test"><label>测试 / 设为默认的模型<select id="mmTarget"></select></label><label>思考强度<select id="mmThinking">${catalog.thinking_levels.map((l) => `<option ${l === catalog.active.thinkingLevel ? "selected" : ""}>${l}</option>`).join("")}</select></label><button id="mmTest" class="ghost" type="button">测试草稿</button><button id="mmActivate" class="ghost" type="button">设为默认</button></div>
-      </fieldset><div class="hint">测试只发送一次最小请求，不保存、不切换默认模型。设为默认前请先保存；已有会话保持原配置。</div>`;
+      </fieldset><div class="hint">测试只发送一次最小请求，不保存、不切换默认模型。「设为默认」会同时保存当前渠道；已有会话保持原配置。</div>`;
     syncTargets();
     if (catalog.active.provider === p.id && p.models.some((m) => m.id === catalog.active.modelId)) $("mmTarget").value = catalog.active.modelId;
     enhance();
     renderList();
+    if ($("mmActivate")) $("mmActivate").title = "有未保存的改动时，会先保存渠道再切换默认模型";
     if (!catalog.editable) status("只读：服务器需设置 DATA_AGENT_ALLOW_MODEL_EDIT=1 后才能管理渠道。", "err");
   }
   function jsonField(node, label) {
     if (!node.value.trim()) return undefined;
     try { return JSON.parse(node.value); } catch { throw new Error(label + " 不是合法 JSON"); }
   }
-  function draft() {
+  function draft({ forDiscovery = false } = {}) {
     const id = $("mmId").value.trim();
     if (!id) throw new Error("请填写渠道标识");
-    const models = [...root.querySelectorAll(".mm-model")].map((row) => {
-      const field = (name) => row.querySelector('[data-field="' + name + '"]');
-      return { id: field("id").value.trim(), name: field("name").value.trim() || undefined,
-        contextWindow: Number(field("contextWindow").value), maxTokens: Number(field("maxTokens").value),
-        reasoning: field("reasoning").checked, input: field("image").checked ? ["text", "image"] : ["text"],
-        compat: jsonField(field("compat"), "模型 compat"), thinkingLevelMap: jsonField(field("thinkingLevelMap"), "思考映射") };
-    });
-    const body = { name: $("mmName").value.trim(), api: $("mmApi").value, baseUrl: $("mmUrl").value.trim(), models,
+    const models = forDiscovery ? [{ id: "discovery-placeholder" }] : [...root.querySelectorAll(".mm-model")]
+      .filter((row) => row.querySelector('[data-field="id"]').value.trim() || editedModelRows.has(row))
+      .map((row) => {
+        const field = (name) => row.querySelector('[data-field="' + name + '"]');
+        const modelId = field("id").value.trim();
+        if (!modelId) throw new Error("有一条已编辑的模型未填写 ID，请填写或移除该模型。");
+        return { id: modelId, name: field("name").value.trim() || modelId,
+          contextWindow: Number(field("contextWindow").value), maxTokens: Number(field("maxTokens").value),
+          reasoning: field("reasoning").checked, input: field("image").checked ? ["text", "image"] : ["text"],
+          compat: jsonField(field("compat"), "模型 compat"), thinkingLevelMap: jsonField(field("thinkingLevelMap"), "思考映射") };
+      });
+    if (!models.length) throw new Error("请从接口获取并添加模型，或手动填写一个模型 ID。");
+    if (new Set(models.map((m) => m.id)).size !== models.length) throw new Error("模型 ID 不能重复，请移除重复模型。");
+    const body = { name: $("mmName").value.trim() || id, api: $("mmApi").value, baseUrl: $("mmUrl").value.trim(), models,
       authMode: $("mmNoAuth").checked ? "none" : "key", compat: jsonField($("mmCompat"), "渠道 compat"),
       headers: jsonField($("mmHeaders"), "私有请求头") };
     if ($("mmClearKey").checked) body.apiKey = null;
@@ -111,31 +122,55 @@ export function initModelManager({ api, enhanceSelect, onChange }) {
     catch (error) { if (rev === revision) status(error.message, "err"); }
     finally { busy = false; if (rev === revision && fieldset) fieldset.disabled = !catalog.editable; }
   }
+  async function saveDraft(activate = false) {
+    const { id, body } = draft();
+    if (!selected && catalog.providers.some((p) => p.id === id)) throw new Error("渠道标识已存在，请使用新标识，或从左侧选择该渠道进行编辑。");
+    const replacesDefault = catalog.active.provider === id && !body.models.some((m) => m.id === catalog.active.modelId);
+    const modelId = $("mmTarget").value, thinkingLevel = $("mmThinking").value;
+    if (activate || replacesDefault) {
+      if (!body.models.some((m) => m.id === modelId)) throw new Error("请选择列表中的模型作为默认模型。");
+      if (replacesDefault && !activate && !window.confirm("当前默认模型「" + catalog.active.modelId + "」已移除。保存时将默认模型切换为「" + modelId + "」，是否继续？")) return;
+    }
+    const select = activate || replacesDefault;
+    status(select ? "保存渠道并切换默认模型…" : "校验并保存中…");
+    catalog = await api("/v1/model/providers/" + encodeURIComponent(id), { method: "PUT",
+      body: { ...body, ...(select ? { selectModel: modelId, selectThinkingLevel: thinkingLevel } : {}) } });
+    edit(catalog.providers.find((p) => p.id === id));
+    await onChange();
+    status(select ? "渠道已保存，默认模型已切换为 " + modelId + "；新建会话生效。" : "渠道已保存；凭证仅存于服务器。可测试后设为默认。", "ok");
+  }
   $("mmSearch").oninput = renderList;
+  function markDirty(event) {
+    if (event.target.closest("#mmFields") && !event.target.closest("#mmDiscovered") && !["mmTarget", "mmThinking"].includes(event.target.id)) dirty = true;
+    const row = event.target.closest(".mm-model");
+    if (row) editedModelRows.add(row);
+  }
   root.addEventListener("input", (event) => {
-    if (event.target.closest("#mmFields") && !["mmTarget", "mmThinking"].includes(event.target.id)) dirty = true;
+    markDirty(event);
     if (event.target.matches('[data-field="id"]')) syncTargets();
   });
-  root.addEventListener("change", (event) => { if (event.target.closest("#mmFields") && !["mmTarget", "mmThinking"].includes(event.target.id)) dirty = true; });
+  root.addEventListener("change", markDirty);
   root.addEventListener("click", async (event) => {
     const button = event.target.closest("button");
     if (!button || busy || !catalog) return;
     if (button.dataset.edit) { if (confirmDiscard()) edit(catalog.providers.find((p) => p.id === button.dataset.edit)); return; }
     if (button.id === "mmNew") { if (confirmDiscard()) edit(); return; }
-    if (button.hasAttribute("data-remove-model")) { button.closest(".mm-model").remove(); dirty = true; syncTargets(); return; }
+    if (button.hasAttribute("data-remove-model")) {
+      const row = button.closest(".mm-model");
+      const removedId = row.querySelector('[data-field="id"]').value.trim();
+      if (selected && removedId && catalog.active.provider === selected && catalog.active.modelId === removedId) {
+        const remaining = [...root.querySelectorAll('[data-field="id"]')].map((n) => n.value.trim()).filter((id) => id && id !== removedId);
+        if (!remaining.length) { status("至少保留一个模型：这是当前默认渠道。请先添加替代模型再移除它。", "err"); return; }
+        status("已移除当前默认模型。保存时会确认并切换到下方选中的替代模型。");
+      }
+      row.remove(); dirty = true; syncTargets(); return;
+    }
     if (button.id === "mmAdd") { $("mmModels").insertAdjacentHTML("beforeend", modelRow()); dirty = true; syncTargets(); return; }
     if (button.id === "mmCopy") {
       try { const { body } = draft(); if (!confirmDiscard()) return; edit({ ...body, id: "", header_names: [] }); $("mmId").readOnly = false; selected = null; dirty = true; status("副本不会带入已有凭证，请填写新的渠道标识与密钥。"); }
       catch (error) { status(error.message, "err"); } return;
     }
-    if (button.id === "mmSave") return run(async () => {
-      const { id, body } = draft();
-      if (!selected && catalog.providers.some((p) => p.id === id)) throw new Error("渠道标识已存在，请使用新标识，或从左侧选择该渠道进行编辑。");
-      status("校验并保存中…");
-      catalog = await api("/v1/model/providers/" + encodeURIComponent(id), { method: "PUT", body });
-      edit(catalog.providers.find((p) => p.id === id)); await onChange();
-      status("渠道已保存；凭证仅存于服务器。可测试后设为默认。", "ok");
-    });
+    if (button.id === "mmSave") return run(() => saveDraft());
     if (button.id === "mmDelete") {
       if (!selected || !window.confirm("删除渠道「" + selected + "」及其保存的凭证？此操作无法撤销。")) return;
       return run(async () => { catalog = await api("/v1/model/providers/" + encodeURIComponent(selected), { method: "DELETE" }); edit(catalog.providers[0]); await onChange(); status("渠道已删除", "ok"); });
@@ -147,27 +182,31 @@ export function initModelManager({ api, enhanceSelect, onChange }) {
       status(result.ok ? "测试通过 · " + result.latency_ms + "ms · " + (result.response_text || "请求成功") : "测试失败 · " + (result.error || "未知错误"), result.ok ? "ok" : "err");
     });
     if (button.id === "mmActivate") return run(async () => {
-      if (!selected || dirty) throw new Error("请先保存渠道，再设为默认。");
+      if (dirty || !selected) return saveDraft(true);
       const modelId = $("mmTarget").value, thinkingLevel = $("mmThinking").value;
       if (!modelId) throw new Error("请选择模型");
       await api("/v1/model/select", { method: "POST", body: { provider: selected, modelId, thinkingLevel } });
       catalog = await api("/v1/model/providers"); renderList(); await onChange(); status("默认模型已更新；新建会话生效。", "ok");
     });
     if (button.id === "mmDiscover") return run(async () => {
-      const { id, body } = draft();
-      // Discovery only needs the endpoint; an empty draft gets a placeholder for schema validation.
-      body.models = [{ id: "discovery-placeholder" }];
+      const { id, body } = draft({ forDiscovery: true });
       status("获取接口模型列表…");
       discovered = (await api("/v1/model/providers/" + encodeURIComponent(id) + "/discover", { method: "POST", body })).models;
       const present = new Set([...root.querySelectorAll('[data-field="id"]')].map((n) => n.value.trim()));
       $("mmDiscovered").hidden = false;
-      $("mmDiscovered").innerHTML = '<div class="hint">只导入所选模型。列表通常不提供能力参数，请核对上下文、输出上限和思考能力。</div><div class="mm-discovery-list">' + discovered.filter((m) => !present.has(m.id)).map((m, i) => `<label class="checkbox-label"><input type="checkbox" value="${esc(m.id)}" />${esc(m.name || m.id)}</label>`).join("") + '</div><button id="mmAddDiscovered" class="ghost">添加勾选模型</button>';
+      $("mmDiscovered").innerHTML = '<div class="hint">勾选后点击「添加勾选模型」，会自动填入 ID、名称和接口提供的参数，可直接保存。缺失参数使用可调整的默认值，不代表接口已确认这些能力。</div><div class="mm-discovery-list">' + discovered.filter((m) => !present.has(m.id)).map((m, i) => `<label class="checkbox-label"><input type="checkbox" value="${esc(m.id)}" />${esc(m.name || m.id)}</label>`).join("") + '</div><button id="mmAddDiscovered" class="ghost">添加勾选模型</button>';
       status("获取到 " + discovered.length + " 个模型（已有模型不重复显示）", "ok");
     });
     if (button.id === "mmAddDiscovered") {
-      const ids = [...$("mmDiscovered").querySelectorAll("input:checked")].map((i) => i.value);
-      for (const id of ids) $("mmModels").insertAdjacentHTML("beforeend", modelRow({ ...discovered.find((m) => m.id === id), contextWindow: 128000, maxTokens: 16384 }));
-      dirty = true; $("mmDiscovered").hidden = true; syncTargets(); return;
+      const present = new Set([...root.querySelectorAll('[data-field="id"]')].map((n) => n.value.trim()).filter(Boolean));
+      const ids = [...$("mmDiscovered").querySelectorAll("input:checked")].map((i) => i.value).filter((id) => !present.has(id));
+      if (!ids.length) { status("请先勾选尚未添加的模型。"); return; }
+      for (const row of root.querySelectorAll(".mm-model")) {
+        if (!row.querySelector('[data-field="id"]').value.trim() && !editedModelRows.has(row)) row.remove();
+      }
+      for (const id of ids) $("mmModels").insertAdjacentHTML("beforeend", modelRow(discovered.find((m) => m.id === id)));
+      dirty = true; $("mmDiscovered").hidden = true; syncTargets();
+      status("已自动填入 " + ids.length + " 个模型，可直接点击「保存渠道」。", "ok"); return;
     }
     if (button.dataset.importPi) {
       if (!confirmDiscard()) return;

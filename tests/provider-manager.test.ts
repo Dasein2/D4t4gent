@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { AnalysisService } from "../src/agent/service.js";
 import { ProviderWrite, ProviderStore } from "../src/agent/provider-store.js";
 import { createHttpApp } from "../src/api/http.js";
@@ -131,6 +131,97 @@ test("copies a pi channel once and then runs without either source file", async 
     assert.equal(service.modelView().ready, true);
     assert.equal(service.modelView().api_key_source, "managed");
   } finally { await service?.shutdown(); await cleanup(app); }
+});
+
+test("replacing the default model happens in one save instead of two refusals", async () => {
+  const app = await testConfig(); app.allowModelEdit = true; app.profileSecretKey = "fixture-master-key";
+  const auths: (string | undefined)[] = [];
+  const upstream = createServer(async (req, res) => {
+    auths.push(req.headers.authorization);
+    for await (const _ of req) { /* drain */ }
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", model: "beta", choices: [{ index: 0, delta: { role: "assistant", content: "OK" }, finish_reason: null }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", model: "beta", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+    res.end("data: [DONE]\n\n");
+  });
+  const baseUrl = await listen(upstream) + "/v1";
+  let service: AnalysisService | undefined, http: Server | undefined;
+  try {
+    service = await AnalysisService.create(app);
+    http = createServer(await createHttpApp(service));
+    const origin = await listen(http);
+    const call = async (path: string, method = "GET", body?: unknown) => {
+      const res = await fetch(origin + path, { method, headers: { "content-type": "application/json", authorization: "Bearer test-token" }, body: body === undefined ? undefined : JSON.stringify(body) });
+      return { status: res.status, body: await res.json() as any };
+    };
+    const config = { name: "Swap", api: "openai-completions", baseUrl, models: [{ id: "alpha" }, { id: "beta" }], apiKey: "swap-secret" };
+    assert.equal((await call("/v1/model/providers/gw", "PUT", config)).status, 200);
+    assert.equal((await call("/v1/model/select", "POST", { provider: "gw", modelId: "alpha", thinkingLevel: "high" })).status, 200);
+    // Dropping the default without naming a replacement is still refused.
+    const orphan = await call("/v1/model/providers/gw", "PUT", { ...config, models: [{ id: "beta" }] });
+    assert.equal(orphan.status, 400);
+    assert.match(orphan.body.error.message, /alpha.*当前默认模型/);
+    // Naming the replacement in the same save switches the default and keeps the runtime working.
+    const swapped = await call("/v1/model/providers/gw", "PUT", { ...config, models: [{ id: "beta" }], selectModel: "beta" });
+    assert.equal(swapped.status, 200, JSON.stringify(swapped.body));
+    assert.equal(service.modelView().provider, "gw");
+    assert.equal(service.modelView().model_id, "beta");
+    assert.equal(service.modelView().thinking_level, "high", "the switched model keeps the console thinking level");
+    assert.equal((await call("/v1/model/providers")).body.providers[0].models.length, 1);
+    // A replacement that is not in the saved list matches nothing, so the guard still holds.
+    const absent = await call("/v1/model/providers/gw", "PUT", { ...config, models: [{ id: "gamma" }], selectModel: "beta" });
+    assert.equal(absent.status, 400);
+    assert.equal(service.modelView().model_id, "beta");
+    // Selecting a saved draft must also work when the old default remains in its list.
+    const kept = await call("/v1/model/providers/gw", "PUT", { ...config, selectModel: "alpha", selectThinkingLevel: "low" });
+    assert.equal(kept.status, 200);
+    assert.equal(service.modelView().model_id, "alpha");
+    assert.equal(service.modelView().thinking_level, "low");
+    // A new channel can be saved and activated together; an ordinary save never activates it.
+    assert.equal((await call("/v1/model/providers/other", "PUT", { ...config, name: "Other" })).status, 200);
+    assert.equal(service.modelView().provider, "gw");
+    const fresh = await call("/v1/model/providers/other", "PUT", { ...config, name: "Other", selectModel: "beta" });
+    assert.equal(fresh.status, 200);
+    assert.equal(service.modelView().provider, "other");
+    assert.equal(service.modelView().thinking_level, "low");
+    // Validation fails before any configuration, default or credentials are changed.
+    const before = await readFile(join(app.dataDir, "model-providers.json"), "utf8");
+    const invalid = await call("/v1/model/providers/other", "PUT", { ...config, models: [{ id: "gamma", contextWindow: 1024, maxTokens: 2048 }], selectModel: "gamma" });
+    assert.equal(invalid.status, 400);
+    assert.equal(await readFile(join(app.dataDir, "model-providers.json"), "utf8"), before);
+    // Disk failure during default persistence rolls the channel and its credentials back.
+    const settingsPath = join(app.dataDir, "model-settings.json");
+    await mkdir(settingsPath + ".tmp");
+    const failed = await call("/v1/model/providers/other", "PUT", { ...config, models: [{ id: "gamma" }], apiKey: "new-secret", selectModel: "gamma" });
+    assert.equal(failed.status, 500);
+    assert.equal(service.modelView().model_id, "beta");
+    assert.equal(await readFile(join(app.dataDir, "model-providers.json"), "utf8"), before);
+    await rm(settingsPath + ".tmp", { recursive: true });
+    // Both the old default and its credential survive a fresh service runtime.
+    await service.shutdown();
+    service = await AnalysisService.create({ ...app, model: { provider: "openai", modelId: "gpt-5.2", thinkingLevel: "off" } });
+    assert.equal(service.modelView().provider, "other");
+    assert.equal(service.modelView().model_id, "beta");
+    assert.equal(service.modelView().thinking_level, "low");
+    assert.equal((await service.testModel()).ok, true);
+    assert.equal(auths.at(-1), "Bearer swap-secret");
+    // Failure to persist the catalogue also restores the old credential.
+    const cataloguePath = join(app.dataDir, "model-providers.json");
+    await rename(cataloguePath, cataloguePath + ".backup");
+    await mkdir(cataloguePath);
+    try {
+      await assert.rejects(service.saveProvider("other", ProviderWrite.parse({ ...config, apiKey: "wrong-key" }), false, { modelId: "alpha" }));
+      assert.equal(service.modelView().model_id, "beta");
+      assert.equal((await service.testModel()).ok, true);
+      assert.equal(auths.at(-1), "Bearer swap-secret");
+    } finally {
+      await rm(cataloguePath, { recursive: true });
+      await rename(cataloguePath + ".backup", cataloguePath);
+    }
+    // A malformed selection cannot hide unrelated unknown fields in a strict channel body.
+    assert.equal((await call("/v1/model/providers/gw", "PUT", { ...config, selectModel: 42 })).status, 400);
+    assert.equal((await call("/v1/model/providers/gw", "PUT", { ...config, selectModel: "alpha", typo: true })).status, 400);
+  } finally { await close(http); await close(upstream); await service?.shutdown(); await cleanup(app); }
 });
 
 test("provider validation rejects unsafe or ambiguous configurations and refuses corrupt stores", async () => {

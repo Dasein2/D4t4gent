@@ -547,7 +547,13 @@ export class AnalysisService {
     };
   }
 
-  async saveProvider(id: string, body: ProviderWrite, createOnly = false) {
+  async saveProvider(
+    id: string,
+    body: ProviderWrite,
+    createOnly = false,
+    /** Optionally save and select a model in this channel in the same operation. */
+    selection: { modelId?: string; thinkingLevel?: ThinkingLevel } = {},
+  ) {
     return this.serializeModel(async () => {
       this.assertModelEditable();
       id = ProviderId.parse(id);
@@ -563,25 +569,35 @@ export class AnalysisService {
         throw new AppError("INVALID_INPUT", "Endpoint changed: re-enter or clear the API key and private headers before saving");
       }
       const secret = { key: apiKey === null ? undefined : apiKey ?? oldSecret.key, headers: headers ?? oldSecret.headers };
-      const all = { ...this.providers.all(), [id]: config };
+      const previousProviders = this.providers.all();
+      const all = { ...previousProviders, [id]: config };
       const active = this.app.model.provider === id;
-      if (active && !config.models.some((m) => m.id === this.app.model.modelId)) {
-        throw new AppError("INVALID_INPUT", "Switch the default model before removing it from this channel");
+      if (selection.modelId !== undefined && !config.models.some((m) => m.id === selection.modelId)) {
+        throw new AppError("INVALID_INPUT", "请选择本次保存的模型列表中的模型作为默认模型。");
       }
-      // Validate using isolated runtime files; invalid drafts never overwrite the running catalogue.
-      const target = active ? this.app.model.modelId : config.models[0]!.id;
+      // Saving may remove the default only when the same request names its replacement.
+      if (active && !config.models.some((m) => m.id === this.app.model.modelId) && selection.modelId === undefined) {
+        throw new AppError("INVALID_INPUT", `「${this.app.model.modelId}」是当前默认模型。请保留它，或在保存时选择替代的默认模型。`);
+      }
+      const target = selection.modelId ?? (active ? this.app.model.modelId : config.models[0]!.id);
+      // Validate before touching persisted configuration or the running model.
       const handle = await this.validateProvider(all, id, target, secret);
-      // Synchronous mutations are serialized. Roll back if a disk write fails.
       const oldEncoded = this.providerKeys.get(id);
+      let saved = false;
       try {
         this.providerKeys.save(id, JSON.stringify(secret));
         this.providers.save(all);
+        saved = true;
+        if (selection.modelId !== undefined) {
+          await this.selectChannelInner(id, target, selection.thinkingLevel ?? this.app.model.thinkingLevel);
+        } else if (active) this.model = handle;
       } catch (error) {
+        // A failed switch must not leave a new catalogue paired with the old default settings.
+        if (saved) this.providers.save(previousProviders);
         if (oldEncoded) this.providerKeys.save(id, oldEncoded);
         else this.providerKeys.clear(id);
         throw error;
       }
-      if (active) this.model = handle;
       return this.providerCatalog();
     });
   }

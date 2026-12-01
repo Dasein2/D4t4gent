@@ -11,6 +11,7 @@ import { AppError, isAppError } from "../errors.js";
 import { AnalysisService, callerKey } from "../agent/service.js";
 import { SaveProfileRequest } from "../db/profiles-store.js";
 import { ModelPatch } from "../agent/model-settings.js";
+import { THINKING_LEVELS } from "../config.js";
 import { ChannelSelection } from "../agent/channels.js";
 import { TaskContextInput } from "../agent/task-context.js";
 import { toolCatalog } from "../agent/tools.js";
@@ -236,7 +237,16 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
   // the legacy model editor. These are global server settings, not caller-scoped session data.
   app.get("/v1/model/providers", (_req, res) => res.json(service.providerCatalog()));
   app.put("/v1/model/providers/:id", async (req, res) => {
-    res.json(await service.saveProvider(ProviderId.parse(req.params.id), ProviderWrite.parse(req.body)));
+    // Selecting the replacement default is part of the same save: two separate calls would each
+    // refuse while the other had not happened yet.
+    const raw = z.object({
+      selectModel: z.string().trim().min(1).max(200).optional(),
+      selectThinkingLevel: z.enum(THINKING_LEVELS).optional(),
+    }).parse(req.body ?? {});
+    // ProviderWrite is strict: the selection travels beside the channel body, not inside it.
+    const { selectModel: _model, selectThinkingLevel: _thinking, ...channel } = req.body ?? {};
+    res.json(await service.saveProvider(ProviderId.parse(req.params.id), ProviderWrite.parse(channel),
+      false, { modelId: raw.selectModel, thinkingLevel: raw.selectThinkingLevel }));
   });
   app.delete("/v1/model/providers/:id", async (req, res) => {
     res.json(await service.deleteProvider(ProviderId.parse(req.params.id)));
