@@ -1,4 +1,4 @@
--- Data Agent test fixture: MySQL 8
+-- D4t4gent test fixture: MySQL 8
 -- Source database is read-only for the analysis account; workspace is a separate database.
 
 CREATE DATABASE IF NOT EXISTS analytics CHARACTER SET utf8mb4;

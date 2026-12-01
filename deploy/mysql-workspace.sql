@@ -1,4 +1,4 @@
--- MySQL least-privilege setup for data-agent (run as root).
+-- MySQL least-privilege setup for D4t4gent (run as root).
 -- Replace :analyst, :password, :database and :workspace before running.
 --
 -- MySQL has no separate schema layer: the workspace is a second database, and the service checks

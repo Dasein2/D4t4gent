@@ -10,7 +10,7 @@ async function main(): Promise<void> {
   const server = app.listen(config.port, config.host, () => {
     const address = server.address();
     const where = typeof address === "object" && address ? `${address.address}:${address.port}` : String(config.port);
-    console.log(`data-agent listening on http://${where}`);
+    console.log(`D4t4gent listening on http://${where}`);
     console.log(`  model:    ${config.model.provider}/${config.model.modelId}`);
     console.log(`  data dir: ${config.dataDir}`);
     console.log(`  auth:     ${config.requireAuth ? "account login required (use HTTPS on a network)" : config.apiToken ? "bearer token required" : "OPEN (no DATA_AGENT_API_TOKEN set)"}`);
@@ -36,6 +36,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error("data-agent failed to start:", error);
+  console.error("D4t4gent failed to start:", error);
   process.exit(1);
 });

@@ -1,4 +1,4 @@
-# Local conformance environment for data-agent.
+# Local conformance environment for D4t4gent.
 #   docker compose -f docker-compose.test.yml up -d
 #   export DATA_AGENT_TEST_PG=postgres://ro_analyst:ro@127.0.0.1:55433/analytics
 #   export DATA_AGENT_TEST_MYSQL=mysql://ro_analyst:ro@127.0.0.1:53306/analytics

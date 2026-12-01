@@ -1,4 +1,4 @@
--- Data Agent test fixture: PostgreSQL
+-- D4t4gent test fixture: PostgreSQL
 -- Read-only analysis account + pre-provisioned workspace schema + sample data.
 
 CREATE ROLE ro_analyst LOGIN PASSWORD 'ro' NOSUPERUSER NOCREATEDB NOCREATEROLE;

@@ -276,7 +276,7 @@ async function deleteAccount(username: string) {
 
 function showHelp() {
   console.log(`
-📚 Data Agent 账户管理工具
+📚 D4t4gent 账户管理工具
 
 用法:
   npm run accounts <command> [options]

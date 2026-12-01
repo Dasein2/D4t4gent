@@ -1,4 +1,4 @@
--- PostgreSQL least-privilege setup for data-agent (run as a superuser / database owner).
+-- PostgreSQL least-privilege setup for D4t4gent (run as a superuser / database owner).
 -- Replace :analyst, :password, :database and :workspace before running.
 --
 -- The service never creates roles or schemas; it only verifies that the workspace is writable and

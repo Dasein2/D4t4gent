@@ -1,10 +1,10 @@
 # 通用服务器部署指南
 
-本指南适用于从代码仓库在一台新的 Linux 服务器上**全新部署** Data Agent，不依赖任何云厂商、已有服务器或个人 pi 配置。
+本指南适用于从代码仓库在一台新的 Linux 服务器上**全新部署** D4t4gent，不依赖任何云厂商、已有服务器或个人 pi 配置。
 
 ## 1. 部署形式与数据边界
 
-Data Agent 不是单个二进制可执行文件，而是 TypeScript / Node.js Web 服务：
+D4t4gent 不是单个二进制可执行文件，而是 TypeScript / Node.js Web 服务：
 
 ```text
 TypeScript 源码 → npm run build → dist/ 中的 JavaScript → Node.js 运行

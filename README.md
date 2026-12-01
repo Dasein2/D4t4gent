@@ -1,4 +1,4 @@
-# Data Agent
+# D4t4gent
 
 Headless database-analysis agent service. An HTTP client hands over a connection configuration
 (PostgreSQL, MySQL, Apache Doris or StarRocks, optionally through an SSH jump host) and an analysis
