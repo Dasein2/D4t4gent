@@ -385,9 +385,9 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
   // Authenticated session owners can choose configured models, not administer providers.
   // Do not expose operator paths, endpoint definitions or credential-source metadata.
   app.get("/v1/sessions/:id/models", (req, res) => {
-    const session = service.getSession(req.params.id, ownerOf(req));
+    const session = service.sessionSnapshot(req.params.id, ownerOf(req));
     res.json({ channels: service.channels().channels.map(({ id, name, source, ready, models }) =>
-      ({ id, name, source, ready, models })), active: session.snapshot().agent });
+      ({ id, name, source, ready, models })), active: session.agent });
   });
 
   // Session-scoped selection uses configured channels, never mutates operator defaults.

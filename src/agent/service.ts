@@ -6,10 +6,11 @@ import { SnapshotStore } from "../analysis/snapshots.js";
 import { checkLocalSize } from "../analysis/privacy.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import { completeSimple } from "@earendil-works/pi-ai/compat";
 import { redact, type AppConfig, type ModelConfig } from "../config.js";
 import { ConnectionConfig, type SessionCapabilities } from "../db/types.js";
-import { AppError } from "../errors.js";
+import { AppError, isAppError } from "../errors.js";
 import { DbSession } from "../db/session.js";
 import { assertTargetAllowed } from "../db/engines/index.js";
 import { normalizeHostKeyFingerprint, probeHostKeys, type HostKeyObservation } from "../db/ssh-tunnel.js";
@@ -147,6 +148,7 @@ export function callerKey(token: string, headerIdentity?: string): string {
  */
 export class AnalysisService {
   private readonly sessions = new Map<string, AnalysisSession>();
+  private readonly sessionTransitions = new Set<string>();
   private readonly broker: EventBroker;
   readonly history: HistoryStore;
   readonly profiles: ProfileStore;
@@ -823,10 +825,10 @@ export class AnalysisService {
     const model: ModelConfig = { ...baseline, thinkingLevel: selection?.thinkingLevel ?? baseline.thinkingLevel };
     const key = this.modelKeys.get(provider);
     if (provider !== this.envModel.provider) model.apiKey = undefined;
+    const managed = { providers: this.providers.all(), ...AnalysisService.providerSecret(this.providerKeys, provider) };
     const dir = await mkdtemp(join(tmpdir(), "data-agent-session-model-"));
     try {
-      const handle = await createModelHandle({ ...this.app, model }, key,
-        { providers: this.providers.all(), ...AnalysisService.providerSecret(this.providerKeys, provider) }, dir);
+      const handle = await createModelHandle({ ...this.app, model }, key, managed, dir);
       // Pin the composed provider in memory before deleting the temporary catalogue.
       // Runtime registration refreshes later; it must not lose the original session endpoint.
       const source = handle.runtime.getProvider(provider);
@@ -838,13 +840,49 @@ export class AnalysisService {
     } finally { await rm(dir, { recursive: true, force: true }); }
   }
 
+  /** Keep operations that replace or save the same session snapshot from racing across awaits. */
+  private async withSessionTransition<T>(id: string, ownerKey: string, run: () => Promise<T>): Promise<T> {
+    this.history.getSession(id, ownerKey);
+    if (this.sessionTransitions.has(id)) throw new AppError("SESSION_BUSY", "会话正在更新，请稍后重试。");
+    this.sessionTransitions.add(id);
+    try { return await run(); }
+    finally { this.sessionTransitions.delete(id); }
+  }
+
   async setSessionModel(sessionId: string, ownerKey: string, selection: ChannelSelectionRequest) {
-    const session = this.getSession(sessionId, ownerKey);
-    await session.changeModel(async () => (await this.sessionModel(selection)).handle, selection.thinkingLevel);
-    return session.snapshot();
+    return this.withSessionTransition(sessionId, ownerKey, async () => {
+      if (this.sessions.has(sessionId)) {
+        const session = this.getSession(sessionId, ownerKey);
+        await session.changeModel(async () => (await this.sessionModel(selection)).handle, selection.thinkingLevel);
+        return session.snapshot();
+      }
+      // A saved session only needs a model selection. The DB and transcript open on reconnect.
+      const { snapshot } = this.history.getSession(sessionId, ownerKey);
+      const requested = { ...selection, thinkingLevel: selection.thinkingLevel ?? snapshot.agent?.thinking_level };
+      const { handle, thinkingLevel } = await this.sessionModel(requested);
+      if (!handle.hasAuth) throw new AppError("MODEL_NOT_CONFIGURED", "目标渠道未配置凭证，请先在模型管理中配置。");
+      // Re-read after validation so a concurrent title or profile update isn't overwritten.
+      const { snapshot: latest } = this.history.getSession(sessionId, ownerKey);
+      const level = clampThinkingLevel(handle.model, thinkingLevel);
+      const chosen = { provider: handle.model.provider, modelId: handle.model.id, thinkingLevel: level };
+      const agent = latest.agent ?? {};
+      const contextWindow = handle.model.contextWindow;
+      const updated = { ...latest, agent: { ...agent, provider: chosen.provider, model: chosen.modelId,
+        thinking_level: level, selection: chosen, context_window: contextWindow,
+        context_usage: agent.context_usage ? { ...agent.context_usage, contextWindow,
+          percent: typeof agent.context_usage.tokens === "number" ? agent.context_usage.tokens / contextWindow * 100 : null } : null,
+      } };
+      this.history.saveSession(ownerKey, updated);
+      return updated;
+    });
   }
 
   async createSession(config: ConnectionConfig, ownerKey: string, sessionId?: string, profileId?: string): Promise<AnalysisSession> {
+    const create = () => this.createSessionInner(config, ownerKey, sessionId, profileId);
+    return sessionId ? this.withSessionTransition(sessionId, ownerKey, create) : create();
+  }
+
+  private async createSessionInner(config: ConnectionConfig, ownerKey: string, sessionId?: string, profileId?: string): Promise<AnalysisSession> {
     if (this.closed) throw new AppError("INTERNAL_ERROR", "Service is shutting down");
     const scope = businessContextScope(ownerKey, config);
     let files: BusinessContextFile[] | undefined;
@@ -862,20 +900,31 @@ export class AnalysisService {
       if (!selection && previous.snapshot.agent?.provider && previous.snapshot.agent?.model) {
         selection = { provider: previous.snapshot.agent.provider, modelId: previous.snapshot.agent.model };
       }
-      const active = this.sessions.get(sessionId);
-      if (active?.isBusy) throw new AppError("INVALID_INPUT", "Cancel the running task before reconnecting");
-      if (active) await this.closeSession(sessionId, ownerKey);
     }
     await this.sweepExpired();
-    if (this.sessions.size >= this.app.maxSessions) {
+    const active = sessionId ? this.sessions.get(sessionId) : undefined;
+    if (active?.isBusy) throw new AppError("SESSION_BUSY", "请等待当前任务结束后再恢复分析。");
+    if (this.sessions.size - Number(Boolean(active)) >= this.app.maxSessions) {
       throw new AppError(
         "SESSION_LIMIT_REACHED",
         `Service already holds ${this.sessions.size} sessions (limit ${this.app.maxSessions}); close one or retry later`,
       );
     }
-    const selected = await this.sessionModel(selection);
-    if ((selection || this.providers.get(this.app.model.provider)) && !selected.handle.hasAuth) {
+    const selected = await this.sessionModel(selection).catch((error: unknown) => {
+      if (selection && isAppError(error) && ["INVALID_INPUT", "MODEL_NOT_CONFIGURED"].includes(error.code)) {
+        throw new AppError("RECONNECT_MODEL_REQUIRED", "原模型已不可用，请选择替代模型后恢复分析。");
+      }
+      throw error;
+    });
+    if (selection && !selected.handle.hasAuth) {
+      throw new AppError("RECONNECT_MODEL_REQUIRED", "原模型缺少凭证，请选择可用模型后恢复分析。");
+    }
+    if (this.providers.get(this.app.model.provider) && !selected.handle.hasAuth) {
       throw new AppError("MODEL_NOT_CONFIGURED", "请先配置该会话模型的凭证；不会自动退回其他模型。");
+    }
+    if (active) {
+      if (active.isBusy) throw new AppError("SESSION_BUSY", "请等待当前任务结束后再恢复分析。");
+      await this.closeLiveSession(active);
     }
     files ??= this.businessContext.select(scope, config.businessContextIds ?? this.businessContext.getDefaults(scope));
     const session = await AnalysisSession.create({
@@ -1043,12 +1092,14 @@ export class AnalysisService {
   }
 
   async closeSession(sessionId: string, ownerKey: string): Promise<void> {
-    const session = this.getSession(sessionId, ownerKey);
-    this.sessions.delete(sessionId);
+    await this.withSessionTransition(sessionId, ownerKey, () => this.closeLiveSession(this.getSession(sessionId, ownerKey)));
+  }
+
+  private async closeLiveSession(session: AnalysisSession): Promise<void> {
+    this.sessions.delete(session.id);
     await session.close();
-    // No live session can resolve these tasks any more, so their in-memory event logs are dead
-    // weight. The ndjson log stays on disk and is still served by history reads.
-    this.dropSessionEvents(sessionId, ownerKey);
+    // The ndjson log stays on disk and is still served by history reads.
+    this.dropSessionEvents(session.id, session.ownerKey);
   }
 
   /** Release bounded-but-per-task memory once the tasks cannot be watched again. */
@@ -1065,6 +1116,10 @@ export class AnalysisService {
    * Unlike closeSession this also works for sessions that only exist in history.
    */
   async deleteSession(sessionId: string, ownerKey: string): Promise<void> {
+    await this.withSessionTransition(sessionId, ownerKey, () => this.deleteSessionInner(sessionId, ownerKey));
+  }
+
+  private async deleteSessionInner(sessionId: string, ownerKey: string): Promise<void> {
     const live = this.sessions.get(sessionId);
     if (live && live.ownerKey !== ownerKey) throw new AppError("NOT_FOUND", `Session ${sessionId} not found`);
     if (!live) this.history.getSession(sessionId, ownerKey);
@@ -1203,16 +1258,14 @@ export class AnalysisService {
     const now = Date.now();
     for (const [id, session] of this.sessions) {
       const expired = session.expiresAt.getTime() <= now;
-      if (!expired || session.isBusy) continue;
-      this.sessions.delete(id);
-      await session.close().catch(() => undefined);
-      this.dropSessionEvents(id, session.ownerKey);
+      if (!expired || session.isBusy || this.sessionTransitions.has(id)) continue;
+      await this.withSessionTransition(id, session.ownerKey, () => this.closeLiveSession(session)).catch(() => undefined);
     }
     const days = analysisOptions(this.app).retentionDays;
     if (days > 0) {
       for (const { id, owner, at } of this.history.retentionCandidates()) {
         const timestamp = Date.parse(at);
-        if (this.sessions.has(id) || !Number.isFinite(timestamp) || now - timestamp < days * 86_400_000) continue;
+        if (this.sessions.has(id) || this.sessionTransitions.has(id) || !Number.isFinite(timestamp) || now - timestamp < days * 86_400_000) continue;
         await this.deleteSession(id, owner);
       }
     }

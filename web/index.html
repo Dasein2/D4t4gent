@@ -517,6 +517,7 @@
     #btnCommands { display: none; }
     .chat-heading { flex-wrap: wrap; min-height: 0; padding: 8px 12px; gap: 6px; }
     .chat-heading-actions { width: 100%; justify-content: flex-start; }
+    .session-toolbar { flex-wrap: wrap; }
     .session-notice { max-width: 100%; white-space: normal; }
     #messages { padding: 14px 12px; }
     .empty-description { font-size: 12px; }
@@ -758,6 +759,7 @@
         <div class="session-toolbar" id="sessionToolbar" hidden>
           <button type="button" class="ghost" id="btnReconnect" hidden>恢复分析</button>
           <button type="button" class="ghost" id="btnClose" hidden>断开连接</button>
+          <button type="button" class="ghost" id="btnResumeModel" hidden>选择替代模型</button>
           <span id="analysisStatus" class="session-notice" role="status"></span>
         </div>
         <button class="ghost" id="btnTitle" title="根据当前对话生成会话标题" disabled>生成标题</button>
@@ -818,7 +820,7 @@
             <div class="model-picker-tabs"><button type="button" class="ghost" data-model-scope="enabled" aria-pressed="true">已限定</button><button type="button" class="ghost" data-model-scope="all" aria-pressed="false">全部</button></div>
             <input type="search" id="modelSearch" placeholder="筛选渠道或模型…" aria-label="筛选模型" autocomplete="off" />
             <div id="modelChoices" role="listbox" aria-label="当前会话模型"></div>
-            <div class="model-picker-note">仅切换当前会话 · 凭证在模型管理中配置</div>
+            <div class="model-picker-note" id="modelPickerNote"></div>
           </div>
         </div>
         <span class="model-provider" id="modelChipProvider"></span>
@@ -993,7 +995,21 @@ const assets = initAssets({
 const welcome = $("welcome");
 let pendingSessionId = null;
 const composerContext = initComposerContext({ api, state });
-const composer = initChatComposer({ api, state, context: composerContext, applySession, isOpening: () => Boolean(pendingSessionId), onError: (message) => setAnalysisStatus(message, true) });
+let recoveringSessionId = null;
+const composer = initChatComposer({ api, state, context: composerContext, applySession,
+  isOpening: () => Boolean(pendingSessionId || (recoveringSessionId && recoveringSessionId === state.sessionId)),
+  onError: (message) => setAnalysisStatus(message, true),
+  onOfflineModelSaved: () => {
+    setAnalysisStatus("会话模型已更新，点击「恢复分析」继续。");
+    void loadHistory();
+  },
+});
+$("btnResumeModel").onclick = () => composer.openModelPicker();
+
+function reportResumeModelError(error) {
+  setAnalysisStatus(error.message, true);
+  $("btnResumeModel").hidden = false;
+}
 let submittingTask = false;
 $("token").value = state.token;
 
@@ -1821,7 +1837,10 @@ $("btnSession").onclick = async () => {
     else showSession(session, []);
     void loadHistory();
   } catch (error) {
-    setStatus("connStatus", String(error.message || error), "err");
+    if (resumeId && state.sessionId === resumeId && !pendingSessionId && error.code === "RECONNECT_MODEL_REQUIRED") {
+      dialog.close();
+      reportResumeModelError(error);
+    } else setStatus("connStatus", String(error.message || error), "err");
   } finally {
     $("btnSession").disabled = false;
   }
@@ -1845,6 +1864,7 @@ function applySession(session) {
   setConnectionBadge(session);
   $("sessionToolbar").hidden = false;
   $("btnReconnect").hidden = state.sessionReady;
+  $("btnResumeModel").hidden = true;
   $("btnClose").hidden = !["ready", "unavailable"].includes(session.status);
   $("btnRefresh").disabled = false;
   setChatTitle(state.title);
@@ -3150,7 +3170,7 @@ async function deleteHistorySession(session) {
       composer.sessionChanged();
       state.hasConversation = false;
       $("btnSend").disabled = $("btnRefresh").disabled = true;
-      $("btnReconnect").hidden = $("btnClose").hidden = true;
+      $("btnReconnect").hidden = $("btnResumeModel").hidden = $("btnClose").hidden = true;
       $("sessionInfo").innerHTML = '<span class="k">当前状态</span><span>等待建立连接</span>';
       setConnectionBadge(null);
       clearTitleState();
@@ -3250,9 +3270,11 @@ async function openSession(id) {
 
 $("btnReconnect").onclick = async () => {
   const id = state.sessionId;
-  if (!id || pendingSessionId) return;
   const button = $("btnReconnect");
-  button.disabled = true;
+  if (!id || recoveringSessionId || pendingSessionId || button.disabled) return;
+  recoveringSessionId = id;
+  composer.update();
+  $("btnResumeModel").hidden = true;
   const selected = state.sessions.find((session) => session.session_id === id);
   const profile = state.profiles.find((entry) => entry.id === selected?.connection_profile_id);
   try {
@@ -3262,12 +3284,18 @@ $("btnReconnect").onclick = async () => {
     void loadHistory();
   } catch (error) {
     if (state.sessionId !== id || pendingSessionId) return;
-    setAnalysisStatus(error.message, true);
-    if (["RECONNECT_PROFILE_REQUIRED", "PROFILE_SECRET_STORAGE_DISABLED", "CONNECTION_FAILED", "SSH_HOST_KEY_UNPINNED", "SSH_HOST_KEY_MISMATCH"].includes(error.code)) {
-      openConnectionEditor(profile, id);
-      setStatus("connStatus", "请确认是原数据库连接，并补填所需凭据。", "info");
+    if (error.code === "RECONNECT_MODEL_REQUIRED") reportResumeModelError(error);
+    else {
+      setAnalysisStatus(error.message, true);
+      if (["RECONNECT_PROFILE_REQUIRED", "PROFILE_SECRET_STORAGE_DISABLED", "CONNECTION_FAILED", "SSH_HOST_KEY_UNPINNED", "SSH_HOST_KEY_MISMATCH"].includes(error.code)) {
+        openConnectionEditor(profile, id);
+        setStatus("connStatus", "请确认是原数据库连接，并补填所需凭据。", "info");
+      }
     }
-  } finally { button.disabled = false; }
+  } finally {
+    recoveringSessionId = null;
+    composer.update();
+  }
 };
 
 // ------------------------------------------------------------ custom selects

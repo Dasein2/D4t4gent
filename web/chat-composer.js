@@ -65,7 +65,7 @@ export async function copyText(text) {
   }
 }
 
-export function initChatComposer({ api, state, context, applySession, onError, isOpening = () => false }) {
+export function initChatComposer({ api, state, context, applySession, onError, onOfflineModelSaved, isOpening = () => false }) {
   const $ = (id) => document.getElementById(id);
   const goal = $("goal"), messages = $("messages"), chip = $("btnModelChip");
   const sources = new WeakMap();
@@ -110,11 +110,15 @@ export function initChatComposer({ api, state, context, applySession, onError, i
     $("composerClarifying").hidden = !reply;
     return Boolean(reply);
   }
+  const canChoose = () => Boolean(state.sessionId) && !state.taskId && !switching && !submitting && !isOpening();
   function update() {
     const replying = syncReply();
     context.update(!state.sessionId || !state.sessionReady || Boolean(state.taskId) || switching || submitting || isOpening());
-    chip.disabled = !state.sessionId || !state.sessionReady || Boolean(state.taskId) || switching || submitting;
-    chip.title = state.taskId ? "分析运行中，结束后可切换模型" : !state.sessionReady ? "恢复数据库连接后可切换模型" : "切换当前会话模型，不影响其他会话或全局默认";
+    chip.disabled = !canChoose();
+    $("btnResumeModel").disabled = chip.disabled;
+    $("btnReconnect").disabled = switching || Boolean(state.taskId) || isOpening();
+    $("modelPickerNote").textContent = state.sessionReady ? "仅切换当前会话 · 凭证在模型管理中配置" : "为当前会话保存模型，恢复分析后生效";
+    chip.title = state.taskId ? "分析运行中，结束后可切换模型" : !state.sessionReady ? "为这条历史会话选择恢复时使用的模型" : "切换当前会话模型，不影响其他会话或全局默认";
     const agent = state.session?.agent;
     $("modelChipName").textContent = switching ? "切换中…" : agent?.model || "选择模型";
     $("modelChipProvider").textContent = agent?.provider || "";
@@ -252,24 +256,34 @@ export function initChatComposer({ api, state, context, applySession, onError, i
   $("btnModelConfirmCancel").onclick = () => dialog.close("cancel");
   async function choose(provider, model) {
     const id = state.sessionId;
-    if (switching || submitting || state.taskId || !state.sessionReady || !id) return;
-    if (state.session?.agent?.provider === provider && state.session?.agent?.model === model.id) { closePicker(); return; }
+    if (!canChoose()) return;
+    if (state.sessionReady && state.session?.agent?.provider === provider && state.session?.agent?.model === model.id) { closePicker(); return; }
+    const stillViewing = () => state.sessionId === id && !isOpening();
     closePicker(); switching = true; update();
     try {
       // Refresh occupancy before comparison (another task/tab may have changed it).
       const { session } = await api(`/v1/sessions/${encodeURIComponent(id)}`);
-      if (state.sessionId !== id) return;
+      if (!stillViewing()) return;
       const warning = contextSwitchWarning(session.agent, model);
       if (warning && !(await confirmSwitch(warning))) return;
-      if (state.sessionId !== id) return;
+      if (!stillViewing()) return;
       const result = await api(`/v1/sessions/${encodeURIComponent(id)}/model`, { method: "POST", body: { provider, modelId: model.id } });
-      if (state.sessionId === id) applySession(result.session);
-    } catch (error) { if (state.sessionId === id) onError("模型切换失败：" + error.message); }
-    finally { switching = false; update(); }
+      if (stillViewing()) {
+        applySession(result.session);
+        if (result.session.status !== "ready") onOfflineModelSaved?.();
+      }
+    } catch (error) { if (stillViewing()) onError("模型切换失败：" + error.message); }
+    finally {
+      switching = false;
+      update();
+      if (stillViewing()) chip.focus({ preventScroll: true });
+    }
   }
-  chip.onclick = async () => {
-    if (!popover.hidden) { closePicker(); return; }
+  async function openModelPicker() {
+    if (!canChoose()) return;
+    if (!popover.hidden) { search.focus(); return; }
     const version = ++opening;
+    catalog = [];
     popover.hidden = false; chip.setAttribute("aria-expanded", "true");
     search.value = ""; list.replaceChildren(el("p", "muted", "读取模型…")); search.focus();
     try {
@@ -277,7 +291,8 @@ export function initChatComposer({ api, state, context, applySession, onError, i
       if (version !== opening) return;
       catalog = data.channels; renderChoices();
     } catch (error) { if (version === opening) list.replaceChildren(el("p", "warning-text", error.message)); }
-  };
+  }
+  chip.onclick = () => popover.hidden ? openModelPicker() : closePicker();
   search.oninput = renderChoices;
   for (const button of popover.querySelectorAll("[data-model-scope]")) button.onclick = () => {
     scope = button.dataset.modelScope;
@@ -293,10 +308,10 @@ export function initChatComposer({ api, state, context, applySession, onError, i
       event.preventDefault(); items[(current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
     } else if (event.key === "Enter" && document.activeElement === search) { event.preventDefault(); items[0].click(); }
   });
-  document.addEventListener("click", (event) => { if (!event.target.closest(".model-picker")) closePicker(); });
+  document.addEventListener("click", (event) => { if (!event.target.closest(".model-picker, #btnResumeModel")) closePicker(); });
   update(); resize();
   return {
-    update, sessionChanged, resize, attachMessage,
+    update, sessionChanged, resize, attachMessage, openModelPicker,
     setSubmitting(value) { submitting = value; update(); },
     setSource(body, source) {
       sources.set(body, source);

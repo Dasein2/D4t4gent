@@ -28,8 +28,10 @@ const close = async (server?: ReturnType<typeof createServer>) => {
 
 it("switches only the owned idle session, isolates credentials, hot-adds channels and restores selection after restart", async () => {
   const app = await testConfig(); app.allowModelEdit = true; app.budgets.taskTimeoutMs = 10000;
-  const original = DbSession.open; let nextId = 0;
+  app.profileSecretKey = "session-model-test-key";
+  const original = DbSession.open; let nextId = 0, databaseOpens = 0;
   DbSession.open = async (options) => {
+    databaseOpens++;
     const id = options.sessionId ?? `sess_model${++nextId}`; let closed = false;
     return { id, capabilitiesView: capabilities, engineProfile: getProfile("postgres"), scopesView: ["public"],
       expiresAt: new Date(Date.now() + 60000), touch() {},
@@ -57,19 +59,22 @@ it("switches only the owned idle session, isolates credentials, hot-adds channel
       apiKey: key, headers: { "X-Org": org }, models: [{ id: "same-name", reasoning: true, contextWindow: 128000, maxTokens: 16000 }, { id: "small", contextWindow: 16000, maxTokens: 4096 }] });
     await service.saveProvider("first", provider("first-key", "first-org"));
     await service.selectChannel("first", "same-name", "low");
-    const a = await service.createSession(connection, "alice");
+    const profile = service.profiles.save("alice", "fixture", connection, true);
+    const a = await service.createSession(connection, "alice", undefined, profile.id);
     const b = await service.createSession(connection, "alice");
     assert.notEqual((a as any).agent.modelRuntime, (b as any).agent.modelRuntime);
     // Added AFTER both sessions exist: selection does not require a DB reconnect.
     await service.saveProvider("second", provider("second-key", "second-org"));
     await service.saveProvider("missing", ProviderWrite.parse({ ...provider("unused", "missing"), apiKey: undefined }));
-    const base = await listen(http = createServer(await createHttpApp(service)));
-    const call = async (id: string, body: any, expected = 200, owner = "alice") => {
-      const res = await fetch(`${base}/v1/sessions/${id}/model`, { method: "POST", headers: {
+    let base = await listen(http = createServer(await createHttpApp(service)));
+    const request = async (id: string, suffix: string, expected: number, options: RequestInit = {}, owner = "alice") => {
+      const res = await fetch(`${base}/v1/sessions/${id}${suffix}`, { ...options, headers: {
         authorization: "Bearer test-token", "x-caller-id": owner, "content-type": "application/json",
-      }, body: JSON.stringify(body) });
+      } });
       const result = await res.json() as any; assert.equal(res.status, expected, JSON.stringify(result)); return result;
     };
+    const call = (id: string, body: any, expected = 200, owner = "alice") =>
+      request(id, "/model", expected, { method: "POST", body: JSON.stringify(body) }, owner);
     const listing = await fetch(`${base}/v1/sessions/${a.id}/models`, { headers: { authorization: "Bearer test-token", "x-caller-id": "alice" } });
     const catalogue = await listing.json() as any;
     assert.equal(listing.status, 200);
@@ -121,6 +126,49 @@ it("switches only the owned idle session, isolates credentials, hot-adds channel
     // Returning to the original channel after runtime refresh still resolves its endpoint.
     await service.setSessionModel(resumed.id, "alice", { provider: "first", modelId: "same-name" });
     assert.equal((await run(resumed, "back to first")).auth, "Bearer first-key");
+
+    // Close the session, then remove its pinned model while keeping the rest of the channel.
+    await service.renameSession(resumed.id, "alice", "Saved analysis");
+    await service.closeSession(resumed.id, "alice");
+    const before = service.history.getSession(resumed.id, "alice");
+    const savedTasks = service.history.listTasks(resumed.id, "alice");
+    app.allowModelEdit = true;
+    await service.saveProvider("first", { ...provider("first-key", "first-org"), models: [{ ...provider("first-key", "first-org").models[1]! }] }, false, { modelId: "small" });
+    app.allowModelEdit = false;
+    base = await listen(http = createServer(await createHttpApp(service)));
+    const count = databaseOpens;
+    const reconnect = (status: number, body?: unknown) => request(resumed.id, "/reconnect", status, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+    assert.equal((await reconnect(409)).error.code, "RECONNECT_MODEL_REQUIRED");
+    assert.deepEqual(service.history.getSession(resumed.id, "alice"), before);
+    const offline = await request(resumed.id, "/models", 200);
+    assert.equal(offline.active.model, "same-name");
+    assert.ok(offline.channels.find((c: any) => c.id === "first")?.models.every((m: any) => m.id !== "same-name"));
+    assert.equal((await request(resumed.id, "/models", 404, {}, "bob")).error.code, "NOT_FOUND");
+    await call(resumed.id, selection, 404, "bob");
+    await call(resumed.id, { provider: "first", modelId: "same-name" }, 400);
+    await call(resumed.id, { provider: "missing", modelId: "same-name" }, 503);
+    assert.deepEqual(service.history.getSession(resumed.id, "alice"), before);
+    const replacement = await call(resumed.id, selection);
+    assert.equal(replacement.session.status, "closed");
+    assert.equal(replacement.session.title, "Saved analysis");
+    assert.deepEqual(replacement.session.agent.selection, selection);
+    assert.equal(databaseOpens, count, "model changes and failed resumes do not open a database connection");
+    assert.equal(service.history.getSession(resumed.id, "alice").connectionProfileId, profile.id);
+    assert.deepEqual(service.history.listTasks(resumed.id, "alice"), savedTasks);
+    assert.equal(service.modelView().model_id, "small", "saving a historical session does not switch the global default");
+
+    await close(http); http = undefined;
+    await service.shutdown(); service = await AnalysisService.create(app);
+    base = await listen(http = createServer(await createHttpApp(service)));
+    await reconnect(400, { connection: { ...connection, database: "wrong-db" } });
+    const restored = await reconnect(200);
+    assert.equal(restored.session.session_id, resumed.id);
+    assert.equal(restored.session.status, "ready");
+    assert.equal(restored.session.agent.provider, "second");
+    assert.equal(restored.session.agent.model, "same-name");
+    const recoveredRequest = await run(service.getSession(resumed.id, "alice"), "recovered after model removal");
+    assert.equal(recoveredRequest.auth, "Bearer second-key");
+    assert.match(JSON.stringify(recoveredRequest.body.messages), /keep history/);
   } finally {
     release?.(); DbSession.open = original;
     await close(http); await service?.shutdown(); await close(upstream); await cleanup(app);
