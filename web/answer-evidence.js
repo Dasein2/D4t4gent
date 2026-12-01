@@ -20,7 +20,7 @@ export function splitAnswerEvidence(source) {
 }
 
 /** No model HTML is trusted; renderMarkdown must escape its inputs. Original text remains copyable. */
-export function renderAnswer(node, source, { renderMarkdown, status = "succeeded" }) {
+export function renderAnswer(node, source, { renderMarkdown, status = "succeeded", saveSql }) {
   const parts = splitAnswerEvidence(source);
   node.replaceChildren();
   node.className = "text final";
@@ -36,19 +36,43 @@ export function renderAnswer(node, source, { renderMarkdown, status = "succeeded
     const details = document.createElement("details"); details.className = "answer-sql";
     const summary = document.createElement("summary"); summary.textContent = "查看 SQL 依据";
     const content = document.createElement("div"); content.innerHTML = renderMarkdown(parts.sql.join("\n\n"));
-    details.append(summary, content); node.append(details);
+    details.append(summary, content);
+    if (saveSql) for (const fence of parts.sql) {
+      const lines = fence.split("\n");
+      const opening = lines.shift().trimStart().match(/^(`{3,}|~{3,})/)[0];
+      if (new RegExp("^ {0,3}" + opening[0] + "{" + opening.length + ",}\\s*$").test(lines.at(-1))) lines.pop();
+      const sql = lines.join("\n").trim();
+      if (sql) details.append(saveSqlButton(() => saveSql(sql)));
+    }
+    node.append(details);
   }
   return node;
 }
 
-export function attachResultEvidence(host, resultIds, openResult) {
-  if (!resultIds?.length || host.querySelector(".task-result-evidence")) return;
+function saveSqlButton(action) {
+  const button = document.createElement("button"); button.type = "button"; button.className = "ghost";
+  button.textContent = "保存到 SQL 库"; button.onclick = action;
+  return button;
+}
+
+export function attachResultEvidence(host, resultIds, openResult, { glossaryHits, saveResult } = {}) {
+  if ((!resultIds?.length && !glossaryHits?.length) || host.querySelector(".task-result-evidence")) return;
   const details = document.createElement("details"); details.className = "task-result-evidence";
-  const summary = document.createElement("summary"); summary.textContent = "查看数据依据 · " + new Set(resultIds).size + " 份结果";
+  const summary = document.createElement("summary"); summary.textContent = "查看数据依据 · " + new Set(resultIds ?? []).size + " 份结果";
   details.append(summary);
   const note = document.createElement("p"); note.textContent = "查看已保存的数据、原始 SQL 和执行时间；执行时间不等于数据更新时间。";
   details.append(note);
-  [...new Set(resultIds)].forEach((id, index) => {
+  for (const hit of glossaryHits ?? []) {
+    const line = document.createElement("p"); line.className = "glossary-hit";
+    line.textContent = `命中术语：${hit.matched} → ${hit.definition}${hit.expression ? " · " + hit.expression : ""}`;
+    details.append(line);
+  }
+  if (saveResult) for (const id of new Set(resultIds ?? [])) {
+    const button = saveSqlButton(() => saveResult(id));
+    button.setAttribute("aria-label", "保存结果 " + id + " 的 SQL 到 SQL 库");
+    details.append(button);
+  }
+  [...new Set(resultIds ?? [])].forEach((id, index) => {
     const button = document.createElement("button"); button.type = "button"; button.className = "ghost";
     button.textContent = "结果 " + (index + 1); button.title = id;
     button.onclick = () => openResult(id); details.append(button);

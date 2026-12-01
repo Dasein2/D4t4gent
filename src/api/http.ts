@@ -20,8 +20,13 @@ import { z } from "zod";
 import { ResultOperation } from "../analysis/operations.js";
 import { BusinessContextDraft, BusinessContextIds, BusinessContextImport } from "../business-context/types.js";
 import { contextSummary } from "../business-context/store.js";
+import { GlossaryDraft, GlossaryMatchRequest } from "../glossary/types.js";
+import { GLOSSARY_LIMITS } from "../glossary/store.js";
+import { RevisionRequest } from "../storage/revisions.js";
+import { SqlDraft } from "../sql-library/types.js";
 import { ProviderWrite, ProviderId } from "../agent/provider-store.js";
 import { accountAuth } from "./account-auth.js";
+import { auditLibrary } from "../audit.js";
 
 interface RequestIdentity {
   ownerKey: string;
@@ -584,7 +589,7 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
       page.columns = indexes.map(i => page.columns[i]!); page.rows = page.rows.map(r => indexes.map(i => r[i]));
     }
     const meta = await service.results.get(req.params.id);
-    res.json({ ...page, sessionId: meta?.sessionId, durationMs: meta?.durationMs, bytes: meta?.bytes, timezone: meta?.timezone, warnings: meta?.warnings, lineage: meta?.lineage, privacy: meta?.privacy });
+    res.json({ ...page, sessionId: meta?.sessionId, label: meta?.label, durationMs: meta?.durationMs, bytes: meta?.bytes, timezone: meta?.timezone, warnings: meta?.warnings, lineage: meta?.lineage, privacy: meta?.privacy });
   });
 
   // Streaming keeps a large export to one pass over the file instead of paging from the start.
@@ -634,6 +639,86 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
 
   // Resolve the library only through the authenticated caller's live session. Neither a raw
   // connection digest nor a path supplied by the client can select the storage directory.
+  app.get("/v1/sessions/:id/glossary", (req, res) => {
+    const session = service.getSession(req.params.id, ownerOf(req));
+    const q = typeof req.query.q === "string" ? req.query.q.slice(0, 120) : "";
+    res.json({ terms: service.glossary.list(session.businessContextScope, q), limits: GLOSSARY_LIMITS });
+  });
+  app.post("/v1/sessions/:id/glossary/match", (req, res) => {
+    const session = service.getSession(req.params.id, ownerOf(req));
+    const { text } = GlossaryMatchRequest.parse(req.body);
+    res.json({ matches: service.glossary.match(session.businessContextScope, text) });
+  });
+  app.post("/v1/sessions/:id/glossary", async (req, res) => {
+    const session = service.getSession(req.params.id, ownerOf(req));
+    const term = service.glossary.create(session.businessContextScope, GlossaryDraft.parse(req.body));
+    await auditLibrary(config.dataDir, { library: "glossary", action: "create", owner_key: session.ownerKey,
+      session_id: session.id, item_id: term.id, revision: term.revision, outcome: "ok" });
+    res.status(201).json({ term });
+  });
+  app.get("/v1/sessions/:id/glossary/:termId", (req, res) => {
+    const session = service.getSession(req.params.id, ownerOf(req));
+    res.json({ term: service.glossary.get(session.businessContextScope, req.params.termId) });
+  });
+  app.put("/v1/sessions/:id/glossary/:termId", async (req, res) => {
+    const session = service.getSession(req.params.id, ownerOf(req));
+    const { baseRevision, ...draft } = GlossaryDraft.extend({ baseRevision: RevisionRequest.shape.baseRevision }).parse(req.body);
+    const term = service.glossary.update(session.businessContextScope, req.params.termId, draft, baseRevision);
+    await auditLibrary(config.dataDir, { library: "glossary", action: "update", owner_key: session.ownerKey,
+      session_id: session.id, item_id: term.id, revision: term.revision, outcome: "ok" });
+    res.json({ term });
+  });
+  app.delete("/v1/sessions/:id/glossary/:termId", async (req, res) => {
+    const session = service.getSession(req.params.id, ownerOf(req));
+    const { baseRevision } = RevisionRequest.parse(req.body ?? req.query);
+    const term = service.glossary.delete(session.businessContextScope, req.params.termId, baseRevision);
+    await auditLibrary(config.dataDir, { library: "glossary", action: "delete", owner_key: session.ownerKey,
+      session_id: session.id, item_id: term.id, revision: term.revision, outcome: "ok" });
+    res.status(204).end();
+  });
+
+  app.get("/v1/sessions/:id/sql-library", (req, res) => {
+    const session = service.getSession(req.params.id, ownerOf(req));
+    const q = typeof req.query.q === "string" ? req.query.q.slice(0, 200) : "";
+    const group = typeof req.query.group === "string" ? req.query.group.slice(0, 50) : undefined;
+    res.json(service.sqlLibrary.list(session.businessContextScope, q, group));
+  });
+  app.post("/v1/sessions/:id/sql-library", async (req, res) => {
+    const session = service.getSession(req.params.id, ownerOf(req));
+    const draft = SqlDraft.parse(req.body);
+    if (draft.source) await service.validateSqlSource(session, draft.source);
+    const item = service.sqlLibrary.create(session.businessContextScope, draft, sql => session.db.validateSavedQuery(sql));
+    await auditLibrary(config.dataDir, { library: "sql-library", action: "create", owner_key: session.ownerKey,
+      session_id: session.id, item_id: item.id, revision: item.revision, outcome: "ok" });
+    res.status(201).json({ item });
+  });
+  app.get("/v1/sessions/:id/sql-library/:itemId", (req, res) => {
+    const session = service.getSession(req.params.id, ownerOf(req));
+    res.json({ item: service.sqlLibrary.get(session.businessContextScope, req.params.itemId) });
+  });
+  app.put("/v1/sessions/:id/sql-library/:itemId", async (req, res) => {
+    const session = service.getSession(req.params.id, ownerOf(req));
+    const body = SqlDraft.extend({ baseRevision: RevisionRequest.shape.baseRevision }).parse(req.body);
+    const { baseRevision, ...draft } = body;
+    const item = service.sqlLibrary.update(session.businessContextScope, req.params.itemId, draft, baseRevision,
+      sql => session.db.validateSavedQuery(sql));
+    await auditLibrary(config.dataDir, { library: "sql-library", action: "update", owner_key: session.ownerKey,
+      session_id: session.id, item_id: item.id, revision: item.revision, outcome: "ok" });
+    res.json({ item });
+  });
+  app.delete("/v1/sessions/:id/sql-library/:itemId", async (req, res) => {
+    const session = service.getSession(req.params.id, ownerOf(req));
+    const { baseRevision } = RevisionRequest.parse(req.body ?? req.query);
+    const item = service.sqlLibrary.delete(session.businessContextScope, req.params.itemId, baseRevision);
+    await auditLibrary(config.dataDir, { library: "sql-library", action: "delete", owner_key: session.ownerKey,
+      session_id: session.id, item_id: item.id, revision: item.revision, outcome: "ok" });
+    res.status(204).end();
+  });
+  app.post("/v1/sessions/:id/sql-library/:itemId/run", async (req, res) => {
+    const session = service.getSession(req.params.id, ownerOf(req));
+    res.json(await service.runLibrarySql(session, req.params.itemId));
+  });
+
   app.get("/v1/sessions/:id/business-context", (req, res) => {
     const session = service.getSession(req.params.id, ownerOf(req));
     const scope = session.businessContextScope;
@@ -701,7 +786,7 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
       () => res.status(404).end(),
     );
   });
-  for (const file of ["composer-context.js", "chat-composer.js", "explore.js", "charts.js", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "business-report.js"]) {
+  for (const file of ["composer-context.js", "chat-composer.js", "explore.js", "charts.js", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "glossary.js", "sql-library.js", "library-ui.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "business-report.js"]) {
     app.get("/" + file, (_req, res) => { void readFile(new URL(file, webRoot), "utf8").then(code => res.type(file.endsWith("css") ? "text/css" : "application/javascript").send(code), () => res.status(404).end()); });
   }
   // Vendored ECharts: served from this origin so the console needs no CDN and no build step.

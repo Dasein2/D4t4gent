@@ -19,7 +19,10 @@ import { ArtifactService } from "../artifacts/service.js";
 import { ArtifactStore } from "../artifacts/store.js";
 import { csvLine, UTF8_BOM } from "../artifacts/csv.js";
 import type { Artifact } from "../artifacts/types.js";
-import { auditExport } from "../audit.js";
+import { auditExport, auditLibrary } from "../audit.js";
+import { GlossaryStore } from "../glossary/store.js";
+import { SqlLibraryStore } from "../sql-library/store.js";
+import type { SqlLastRun, SqlDraft } from "../sql-library/types.js";
 import { EventBroker, type TaskEvent } from "./events.js";
 import { createModelHandle, type ModelHandle } from "./model.js";
 import { buildChannelCatalog, type ChannelCatalog, type ChannelSelectionRequest } from "./channels.js";
@@ -153,6 +156,8 @@ export class AnalysisService {
   readonly history: HistoryStore;
   readonly profiles: ProfileStore;
   readonly businessContext: BusinessContextStore;
+  readonly glossary: GlossaryStore;
+  readonly sqlLibrary: SqlLibraryStore;
   private readonly modelSettings: ModelSettingsStore;
   /** Snapshot of the environment model configuration; console overrides are layered on top. */
   private readonly envModel: ModelConfig;
@@ -191,6 +196,8 @@ export class AnalysisService {
     this.broker = new EventBroker(5_000, this.history);
     this.profiles = new ProfileStore(join(app.dataDir, "connections.json"), app.profileSecretKey);
     this.businessContext = new BusinessContextStore(join(app.dataDir, "business-context"), app.businessContext ?? DEFAULT_BUSINESS_CONTEXT_LIMITS);
+    this.glossary = new GlossaryStore(join(app.dataDir, "glossary"));
+    this.sqlLibrary = new SqlLibraryStore(join(app.dataDir, "sql-library"));
   }
 
   static async create(app: AppConfig): Promise<AnalysisService> {
@@ -940,6 +947,7 @@ export class AnalysisService {
       title: savedTitle,
       modelSelection: selection,
       businessContext: { scope, files },
+      glossary: this.glossary,
     });
     this.history.saveSession(ownerKey, session.snapshot(), connectionKey(config), { scope, files }, profileId);
     this.sessions.set(session.id, session);
@@ -1137,6 +1145,47 @@ export class AnalysisService {
     await rm(join(this.app.dataDir, "workspaces", sessionId), { recursive: true, force: true });
     this.history.deleteSession(sessionId, ownerKey);
     for (const task of tasks) this.broker.drop(task.id);
+  }
+
+  async validateSqlSource(session: AnalysisSession, source: NonNullable<SqlDraft["source"]>) {
+    const { task } = this.findTask(source.taskId, session.ownerKey);
+    const origin = this.history.getSession(source.sessionId, session.ownerKey);
+    if (task.session_id !== source.sessionId || origin.businessContext?.scope !== session.businessContextScope)
+      throw new AppError("INVALID_INPUT", "SQL 来源不属于当前连接。");
+    if (source.resultId) {
+      const meta = await this.results.get(source.resultId);
+      if (!meta || meta.sessionId !== source.sessionId || meta.taskId !== source.taskId || meta.error || meta.lineage)
+        throw new AppError("INVALID_INPUT", "SQL 来源结果不可用。");
+    }
+  }
+
+  async runLibrarySql(session: AnalysisSession, itemId: string) {
+    const scope = session.businessContextScope;
+    const item = this.sqlLibrary.get(scope, itemId);
+    const started = Date.now();
+    const audit = { library: "sql-library" as const, action: "run" as const, owner_key: session.ownerKey,
+      session_id: session.id, item_id: item.id, revision: item.revision };
+    const record = (lastRun: SqlLastRun) => {
+      try { this.sqlLibrary.recordRun(scope, item, lastRun); }
+      catch (error) { console.warn("Could not save SQL run metadata", error); }
+    };
+    let result: ResultMeta;
+    try {
+      result = await session.runSavedQuery(item.sql, item.name);
+    } catch (error) {
+      const code = isAppError(error) ? error.code : "INTERNAL_ERROR";
+      if (code !== "SESSION_BUSY") record({ at: new Date().toISOString(), status: "failed",
+        durationMs: Date.now() - started, errorCode: code });
+      await auditLibrary(this.app.dataDir, { ...audit, outcome: "error", code });
+      throw error;
+    }
+    const lastRun: SqlLastRun = { at: new Date().toISOString(), status: "succeeded", durationMs: result.durationMs,
+      rowCount: result.rowCount, resultId: result.id };
+    record(lastRun);
+    await auditLibrary(this.app.dataDir, { ...audit, outcome: "ok", result_id: result.id });
+    const { used, limit } = session.db.snapshot().queries;
+    return { result_id: result.id, row_count: result.rowCount, truncated: result.truncated, duration_ms: result.durationMs, lastRun,
+      queries_remaining: limit - used };
   }
 
   // ------------------------------------------------------------------- tasks

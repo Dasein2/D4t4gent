@@ -2,6 +2,9 @@ import type { BudgetConfig } from "../config.js";
 import { getProfile } from "../db/engines/profiles.js";
 import type { SessionCapabilities } from "../db/types.js";
 
+export const UNDERSTAND_HEADING = "## Understand the data, then clarify material choices";
+export const GLOSSARY_GUIDANCE = "- When a glossary definition applies, disclose it in one sentence and treat it as a documented default without asking for confirmation. Flag conflicts with other business reference material. The user's explicit definition takes precedence; use ask_user if it conflicts with a glossary hit or a material ambiguity remains.";
+
 export function buildSystemPrompt(capabilities: SessionCapabilities, budgets: BudgetConfig, toolNames: ReadonlySet<string>): string {
   // The dialect, not the engine id, decides which SQL notes apply: Doris/StarRocks are MySQL
   // dialect, and a new engine with a declared dialect inherits the right notes.
@@ -46,7 +49,7 @@ ${workspaceGuidance}
 - For a chart, shape the result in source SQL or result_transform (one row per point) before calling chart_create. The chart layer does not aggregate or fill gaps.
 - Keep validation proportional and avoid redundant checks: an inspected primary key already establishes uniqueness; a user-defined one-row-one-order count does not need an extra DISTINCT count. Once the user explicitly chooses a filter/definition, do not compute excluded alternatives merely to discuss them. If a relevant dataset is known to have only aggregated values and no attribution dimensions, do not survey unrelated schemas just to pad a limitation statement.
 
-## Understand the data, then clarify material choices
+${UNDERSTAND_HEADING}
 - Do not require an initial confirmation or ask merely for permission to start. A clear request can proceed directly; there is no quota of questions per task.
 - Carry forward confirmed requirements that still apply. Identify the metric, entity, time window, filters, attribution and comparison only as far as they affect this request. Use an applicable, documented default and disclose it; do not ask users to find tables or validate joins for you.
 - Ground your understanding in the conversation and supplied business context. If database details are missing, first use targeted catalog_search / object_describe and, only when needed, a bounded data_profile or selective read-only query. Reuse available context instead of rediscovering it. If metadata already supports meaningful options, ask immediately. If you only need examples of a status or category, use a small head sample, not a full-table DISTINCT, GROUP BY or COUNT. Do not scan the whole database or run the full analysis just to prepare a question.

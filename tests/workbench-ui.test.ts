@@ -18,7 +18,9 @@ it("all eagerly imported console modules are served over HTTP, including progres
     const urls = [...page.matchAll(/^import[^\n]+from "(\/[^"\n]+)";/gm)].map(match => match[1]!);
     assert.ok(urls.includes("/task-progress.js"));
     assert.ok(urls.includes("/answer-evidence.js"));
-    for (const url of urls) {
+    const workbench = await fetch(base + "/workbench.js").then(res => res.text());
+    assert.match(workbench, /业务知识[\s\S]*术语库[\s\S]*SQL 库/);
+    for (const url of [...urls, "/glossary.js", "/sql-library.js", "/library-ui.js"]) {
       const response = await fetch(base + url);
       assert.equal(response.status, 200, url);
       assert.match(response.headers.get("content-type")!, /javascript/, url);
@@ -29,6 +31,18 @@ it("all eagerly imported console modules are served over HTTP, including progres
     await new Promise<void>(resolve => server.close(() => resolve()));
     await service.shutdown(); await cleanup(app);
   }
+});
+
+it("library requests become stale after a session switch or reconnect", async () => {
+  const source = await readFile(new URL("../web/library-ui.js", import.meta.url), "utf8");
+  const context = createContext({ state: { sessionReady: true, sessionId: "sess_first", session: { created_at: "one" } } });
+  runInContext(source.replaceAll("export function", "function"), context);
+  runInContext('const view = libraryScope(state, "glossary"); view.changed(); const first = view.capture()', context);
+  assert.equal(runInContext("first.isCurrent()", context), true);
+  runInContext('state.sessionId = "sess_next"; view.changed(); state.sessionId = "sess_first"; view.changed()', context);
+  assert.equal(runInContext("first.isCurrent()", context), false, "switching back does not revive an in-flight response");
+  runInContext('const reconnected = view.capture(); state.session.created_at = "two"; view.changed()', context);
+  assert.equal(runInContext("reconnected.isCurrent()", context), false);
 });
 
 it("catalog qualifies names using the engine delimiter and escapes embedded delimiters", async () => {
@@ -55,7 +69,7 @@ it("console and workbench modules parse, and chart downloads retain live authent
   const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
   assert.ok(script);
   new Script(script.replace(/^import[^\n]*;\s*$/gm, ""));
-  for (const file of ["charts.js", "explore.js", "workbench.js", "business-context.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js"]) {
+  for (const file of ["charts.js", "explore.js", "workbench.js", "business-context.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "glossary.js", "sql-library.js", "library-ui.js"]) {
     const source = await readFile(new URL("../web/" + file, import.meta.url), "utf8");
     new Script(source.replace(/^import[^\n]*;\s*$/gm, "").replace(/export (?=(?:async )?function)/g, ""));
   }

@@ -25,6 +25,29 @@ export interface ExportAuditEvent {
   client?: string | null;
 }
 
+export interface LibraryAuditEvent {
+  library: "glossary" | "sql-library";
+  action: "create" | "update" | "delete" | "run";
+  owner_key: string;
+  session_id: string;
+  item_id: string;
+  revision: string;
+  outcome: "ok" | "error";
+  code?: string;
+  result_id?: string;
+}
+
+export async function auditLibrary(dataDir: string, event: LibraryAuditEvent): Promise<void> {
+  const line = JSON.stringify({ at: new Date().toISOString(), ...event });
+  try {
+    const directory = join(dataDir, "audit");
+    await mkdir(directory, { recursive: true });
+    await appendFile(join(directory, "libraries.ndjson"), `${line}\n`, { encoding: "utf8", mode: 0o600 });
+  } catch {
+    console.warn(`library audit write failed: ${line}`);
+  }
+}
+
 export async function auditExport(dataDir: string, event: ExportAuditEvent): Promise<void> {
   const line = JSON.stringify({ action: "export", at: new Date().toISOString(), ...event });
   try {

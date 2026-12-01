@@ -108,6 +108,20 @@ test("answer evidence is collapsed, source text is escaped by the renderer and r
   assert.deepEqual(opened, ["res_a"]);
 });
 
+test("glossary evidence renders snapshots as text and saves exact fenced SQL", async () => {
+  const host = new Element("div"), saved: string[] = [];
+  const context = createContext({ document: doc, host, saved });
+  const source = await readFile(new URL("../web/answer-evidence.js", import.meta.url), "utf8");
+  runInContext(source.replace(/export function/g, "function"), context);
+  runInContext(`renderAnswer(host, "~~~sql\\nSELECT '<x>';\\n~~~", { renderMarkdown: () => "", saveSql: sql => saved.push(sql) });
+    attachResultEvidence(host, [], () => {}, { glossaryHits: [{ matched: "近期", definition: "<业务释义>" }] });`, context);
+  host.querySelector(".answer-sql")!.children.at(-1)!.onclick!();
+  assert.deepEqual(saved, ["SELECT '<x>';"]);
+  const hit = host.querySelector(".glossary-hit")!;
+  assert.match(hit.textContent, /命中术语：近期 → <业务释义>/);
+  assert.equal(hit.innerHTML, "");
+});
+
 test("analysis prompt requires proportional work, stop rules and keeps correctness checks", async () => {
   const source = await readFile(new URL("../src/agent/prompts.ts", import.meta.url), "utf8");
   for (const text of ["Stop using tools once", "JOIN cardinality", "Single value:", "Why-question:", "SQL and tool traces", "no quota of questions", "Do not paste SQL", "full report is appropriate only when requested"]) assert.ok(source.includes(text), text);

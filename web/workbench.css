@@ -223,6 +223,35 @@ main.assets-collapsed { --asset-width: 48px; }
     user-select: none;
   }
 }
+.knowledge-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding-bottom: 8px; margin-bottom: 12px; border-bottom: 1px solid var(--border); }
+.knowledge-tabs button { font-size: 12px; padding: 3px 8px; min-height: 28px; }
+.knowledge-tabs [aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.library-panel { container-type: inline-size; overflow-wrap: anywhere; }
+.library-panel > p { margin: 4px 0 8px; }
+.library-toolbar, .library-actions, .library-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.library-toolbar input { flex: 1 1 140px; width: auto; }
+.library-toolbar select { flex: 1 1 100px; width: auto; }
+.library-toolbar button, .library-actions button { padding: 3px 8px; font-size: 12px; min-height: 28px; }
+.library-status { font-size: 12px; overflow-wrap: anywhere; }
+.library-status:empty { display: none; }
+.library-status span { display: block; }
+.glossary-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.25fr) 32px minmax(0, 1fr) auto; gap: 7px; align-items: start; padding: 8px 0; border-top: 1px solid var(--border); font-size: 12px; }
+.glossary-columns { color: var(--muted); border-top: 0; }
+.library-tags span { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0 5px; background: var(--surface-subtle); }
+.library-sql-row { display: flex; align-items: center; gap: 4px; border-top: 1px solid var(--border); padding: 5px 0; }
+.library-sql-row .result-item { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.library-sql-row > button:last-child { flex: none; }
+.library-dialog pre { max-height: 40dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.library-dialog label > :is(input:not([type="checkbox"]),textarea) { display: block; margin-top: 3px; }
+.library-dialog header h2 { overflow-wrap: anywhere; min-width: 0; }
+.glossary-hit { overflow-wrap: anywhere; }
+@container (max-width: 550px) {
+  .glossary-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; }
+  .glossary-columns { display: none; }
+  .glossary-row > span, .glossary-row > code:not(:empty) { flex: 1 0 100%; }
+  .glossary-row > code:empty { display: none; }
+  .glossary-row time { flex: 1; }
+}
 .bc-header, .bc-row, .bc-option { display: flex; align-items: center; gap: 6px; }
 .bc-header h3, .bc-file { flex: 1; min-width: 0; }
 .bc-header button, .bc-row button { font-size: 12px; padding: 4px 8px; min-height: 28px; white-space: nowrap; }

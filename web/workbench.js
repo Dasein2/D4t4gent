@@ -1,5 +1,7 @@
 import { initBusinessContext } from "/business-context.js";
 import { initCatalog } from "/catalog.js";
+import { initGlossary } from "/glossary.js";
+import { initSqlLibrary } from "/sql-library.js";
 
 const el = (tag, cls, text) => {
   const n = document.createElement(tag);
@@ -8,7 +10,7 @@ const el = (tag, cls, text) => {
   return n;
 };
 
-export function initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport }) {
+export function initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport, openSource }) {
   let results = [],
     artifacts = [];
   const context = el("aside", "context-panel");
@@ -27,7 +29,7 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
     ["results", "结果"],
     ["charts", "图表"],
     ["session", "上下文"],
-    ["business", "业务资料"],
+    ["business", "业务知识"],
   ]) {
     const button = el("button", "ghost", title);
     button.setAttribute("aria-controls", "context-" + key);
@@ -65,7 +67,29 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
     localStorage.setItem(contextCollapseKey, String(collapsed));
   };
   tabs.append(collapseButton);
-  const businessContext = initBusinessContext({ api, state, panel: sections.business, trigger: document.querySelector("#btnBusinessContext") });
+  const knowledgeTabs = el("div", "knowledge-tabs"), knowledge = [];
+  sections.business.append(knowledgeTabs);
+  for (const [key, title] of [["documents", "业务资料"], ["glossary", "术语库"], ["sql-library", "SQL 库"]]) {
+    const panel = el("div"), button = el("button", "ghost", title);
+    panel.id = "knowledge-" + key;
+    panel.hidden = knowledge.length > 0;
+    button.type = "button";
+    button.setAttribute("aria-controls", panel.id);
+    button.setAttribute("aria-pressed", String(!panel.hidden));
+    button.onclick = () => {
+      for (const entry of knowledge) {
+        entry.panel.hidden = entry.panel !== panel;
+        entry.button.setAttribute("aria-pressed", String(entry.panel === panel));
+      }
+    };
+    knowledge.push({ button, panel });
+    knowledgeTabs.append(button);
+    sections.business.append(panel);
+  }
+  const businessContext = initBusinessContext({ api, state, panel: knowledge[0].panel, trigger: document.querySelector("#btnBusinessContext") });
+  const glossary = initGlossary({ api, state, panel: knowledge[1].panel });
+  const sqlLibrary = initSqlLibrary({ api, state, panel: knowledge[2].panel, openResult, openSource,
+    onRun: result => { updateBudget(result); void refreshContext(); } });
   const budget = el("div", "budget-strip");
   budget.setAttribute("role", "status");
   document.querySelector("#taskbar").after(budget);
@@ -285,6 +309,8 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
   let displayedSession = null;
   function sessionChanged() {
     businessContext.sessionChanged();
+    glossary.sessionChanged();
+    sqlLibrary.sessionChanged();
     catalog.sessionChanged();
     if (displayedSession !== state.sessionId) {
       timeline.replaceChildren();
@@ -424,5 +450,6 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
     updateBudget,
     updateUsage,
     toolEvent,
+    saveSqlEvidence: sqlLibrary.saveEvidence,
   };
 }

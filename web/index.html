@@ -972,7 +972,7 @@ const state = {
 const { downloadFile, artifactTable, buildChartCard, renderArtifactInto, ensureEcharts } = createCharts({ api, state, authHeaders, escapeHtml, cellToString, openRef, refreshContext: () => workbench.refreshContext() });
 const exploreResult = createExplorer({ api, downloadFile, refreshContext: () => workbench.refreshContext() });
 const renderBusinessReport = createBusinessReports({ api, openRef, ensureEcharts });
-const workbench = initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport });
+const workbench = initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport, openSource: openSqlSource });
 // Both rails resize from their seam; the collapse toggles stay the shortcut to 0-width.
 initRailResize({ main: document.querySelector("main") });
 const renderProcessEvent = createProcessRenderer({ escapeHtml, renderMarkdown, openResult, statusNote });
@@ -1145,7 +1145,7 @@ function api(path, options = {}) {
       try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
       if (!res.ok) {
         if (res.status === 401 && state.account && !path.startsWith("/v1/auth/")) reloadAfterAccountChange();
-        throw Object.assign(new Error(data?.error?.message || "HTTP " + res.status), { status: res.status, code: data?.error?.code });
+        throw Object.assign(new Error(data?.error?.message || "HTTP " + res.status), { status: res.status, code: data?.error?.code, details: data?.error?.details });
       }
       return data;
     });
@@ -2438,7 +2438,8 @@ function showAnswer(source, status = "succeeded") {
   if (!source?.trim()) return;
   ensureAssistant();
   if (!state.answerNode) state.answerNode = document.createElement("div");
-  renderAnswer(state.answerNode, source, { renderMarkdown, status });
+  const saveSql = workbench.saveSqlEvidence && sqlEvidenceAction(state.sessionId, state.taskId, state.taskMeta?.goal);
+  renderAnswer(state.answerNode, source, { renderMarkdown, status, saveSql: saveSql && (sql => saveSql({ sql })) });
   // Answer precedes the collapsed technical history, while the status stays above it.
   state.assistantEl.insertBefore(state.answerNode, state.activity.root);
   composer.setSource(state.assistantEl, source);
@@ -2542,7 +2543,11 @@ function handleEvent(event) {
       const trailingAnswer = finalAnswer && state.trailingText && state.lastSegmentText.trim() === finalAnswer;
       if (trailingAnswer) state.lastTextNode?.remove();
       if (finalAnswer) showAnswer(finalAnswer, data.status);
-      attachResultEvidence(state.assistantEl, data.results, openResult);
+      const evidence = workbench.saveSqlEvidence && sqlEvidenceAction(state.sessionId, event.task_id || state.taskId, state.taskMeta?.goal);
+      if (evidence) state.assistantEl.dataset.evidenceTask = event.task_id || state.taskId;
+      attachResultEvidence(state.assistantEl, data.results, openResult, {
+        glossaryHits: data.glossary_hits ?? state.taskMeta?.glossary_hits, saveResult: evidence && (resultId => evidence({ resultId })),
+      });
       if (Array.isArray(data.artifacts)) {
         for (const artifactId of data.artifacts) void renderArtifactInto(state.assistantEl, artifactId);
       }
@@ -2679,8 +2684,26 @@ function ensureAssistantText() {
  * That is what keeps the picture in the console, the downloaded SVG and any later snapshot identical,
  * and it means clicking "switch to line" needs no model round trip (the alternate option is stored).
  */
-async function openResult(resultId) {
-  return exploreResult(resultId);
+async function openResult(resultId, options) {
+  return exploreResult(resultId, options);
+}
+
+function sqlEvidenceAction(sessionId, taskId, name) {
+  return entry => {
+    if (!state.sessionReady || state.sessionId !== sessionId) {
+      setAnalysisStatus("请恢复来源会话的数据库连接后保存 SQL。", true);
+      return;
+    }
+    void workbench.saveSqlEvidence({ sessionId, taskId, name, ...entry });
+  };
+}
+
+async function openSqlSource({ sessionId, taskId }) {
+  if (state.sessionId !== sessionId) await openSession(sessionId);
+  if (state.sessionId !== sessionId) return;
+  const target = document.querySelector(`[data-evidence-task="${CSS.escape(taskId)}"]`);
+  if (target) target.scrollIntoView({ block: "center" });
+  else setAnalysisStatus("来源任务已不可用。", true);
 }
 
 function cellToString(cell) {
@@ -3195,6 +3218,8 @@ function showSession(session, tasks) {
     showUserTurn(task);
     const body = addMessage("assistant", { taskId: task.id, text: task.answer || "" });
     body.replaceChildren();
+    body.dataset.evidenceTask = task.id;
+    const evidence = sqlEvidenceAction(session.session_id, task.id, task.goal);
     if (task.activity?.messages || task.activity?.tool_calls) {
       createTaskActivity(body, {
         task, load: () => api("/v1/tasks/" + encodeURIComponent(task.id) + "/activity"),
@@ -3204,10 +3229,10 @@ function showSession(session, tasks) {
     for (const question of task.clarifications ?? []) clarificationCard(body, question);
     if (task.answer) {
       const answer = document.createElement("div");
-      renderAnswer(answer, task.answer, { renderMarkdown, status: task.status || "succeeded" });
+      renderAnswer(answer, task.answer, { renderMarkdown, status: task.status || "succeeded", saveSql: sql => evidence({ sql }) });
       body.insertBefore(answer, body.firstChild);
     }
-    attachResultEvidence(body, task.results, openResult);
+    attachResultEvidence(body, task.results, openResult, { glossaryHits: task.glossary_hits, saveResult: resultId => evidence({ resultId }) });
     if (task.error) body.append(statusNote(task.error.code + ": " + task.error.message, "error"));
     for (const artifactId of task.artifacts || []) void renderArtifactInto(body, artifactId);
     for (const resultId of task.business_results ?? []) void renderBusinessReport(body, resultId);

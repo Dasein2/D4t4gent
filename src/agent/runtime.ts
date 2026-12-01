@@ -22,6 +22,9 @@ import type { ModelHandle } from "./model.js";
 import type { HistoryStore } from "./history.js";
 import { taskActivity, type ActivitySummary } from "./task-activity.js";
 import { generateSessionTitle, type GeneratedSessionTitle } from "./session-title.js";
+import type { GlossaryStore } from "../glossary/store.js";
+import type { GlossaryHit } from "../glossary/types.js";
+import { withGlossaryPrompt } from "../glossary/match.js";
 import { businessContextPrompt, contextSummary } from "../business-context/store.js";
 import type { BusinessContextFile } from "../business-context/types.js";
 import { promptWithContext, type TaskContext } from "./task-context.js";
@@ -39,6 +42,7 @@ export interface TaskUsage {
 
 export interface TaskRecord {
   context?: TaskContext;
+  glossary_hits?: GlossaryHit[];
   id: string;
   session_id: string;
   goal: string;
@@ -103,6 +107,7 @@ export class AnalysisSession {
     readonly businessContextScope: string,
     private readonly contextRef: { files: BusinessContextFile[]; prompt: string },
     private readonly history?: HistoryStore,
+    private readonly glossary?: GlossaryStore,
   ) {}
 
   readonly createdAt = new Date();
@@ -110,6 +115,7 @@ export class AnalysisSession {
   private closed = false;
   private draining = false;
   private changingModel = false;
+  private runningSavedQuery = false;
   private modelSelection?: { provider: string; modelId: string; thinkingLevel?: ThinkingLevel };
   private current?: TaskRecord;
   private clarificationTimer?: ReturnType<typeof setTimeout>;
@@ -138,6 +144,7 @@ export class AnalysisSession {
     broker: EventBroker;
     ownerKey: string;
     history?: HistoryStore;
+    glossary?: GlossaryStore;
     sessionId?: string;
     title?: string;
     modelSelection?: { provider: string; modelId: string; thinkingLevel?: ThinkingLevel };
@@ -188,10 +195,11 @@ export class AnalysisSession {
               ? { ...message, toolsAdded: message.toolsAdded.filter(tool => !SOURCE_TOOLS.has(tool.name)) } : message) };
           });
           pi.on("before_agent_start", (event) => {
-            if (contextRef.files.length) {
-              // Provider-only projection. Don't keep obsolete reference bodies in Pi's transcript.
-              return { systemPrompt: event.systemPrompt + "\n\n## Business Context\n" + contextRef.prompt };
-            }
+            // Provider-only projection. Do not retain reference bodies in Pi’s transcript.
+            const hits = sessionRef.current?.glossary_hits;
+            if (!contextRef.files.length && !hits?.length) return;
+            const base = contextRef.files.length ? event.systemPrompt + "\n\n## Business Context\n" + contextRef.prompt : event.systemPrompt;
+            return { systemPrompt: withGlossaryPrompt(base, hits) };
           });
         }],
       });
@@ -227,6 +235,7 @@ export class AnalysisSession {
       options.businessContext.scope,
       contextRef,
       options.history,
+      options.glossary,
     );
     if (options.sessionId) {
       for (const task of options.history?.listTasks(db.id, options.ownerKey) ?? []) analysis.tasks.set(task.id, task);
@@ -273,7 +282,17 @@ export class AnalysisSession {
   }
 
   get isBusy(): boolean {
-    return this.changingModel || this.draining || this.current?.status === "waiting_for_user" || !this.agent.isIdle;
+    return this.runningSavedQuery || this.changingModel || this.draining || this.current?.status === "waiting_for_user" || !this.agent.isIdle;
+  }
+
+  async runSavedQuery(sql: string, label: string) {
+    if (this.closed) throw new AppError("SESSION_CLOSED", "Session is closed");
+    if (this.isBusy) throw new AppError("SESSION_BUSY", "当前会话正在执行，请稍后再试。");
+    this.runningSavedQuery = true;
+    try {
+      this.db.validateSavedQuery(sql);
+      return await this.db.query(sql, { label });
+    } finally { this.runningSavedQuery = false; }
   }
 
   /** Reserve the session before any asynchronous credential/catalogue work. */
@@ -398,6 +417,7 @@ export class AnalysisSession {
   submit(goal: string, options: { maxTurns?: number; context?: TaskContext } = {}): TaskRecord {
     if (this.closed) throw new AppError("SESSION_CLOSED", "Session is closed");
     if (this.changingModel) throw new AppError("SESSION_BUSY", "正在切换模型，请稍后发送。");
+    if (this.runningSavedQuery) throw new AppError("SESSION_BUSY", "正在运行已保存的 SQL，请稍后发送。");
     if (this.stagedQuestion || this.current?.status === "waiting_for_user")
       throw new AppError("SESSION_BUSY", "请先回答或取消当前分析的追问。");
     const snapshot = this.db.snapshot();
@@ -412,7 +432,9 @@ export class AnalysisSession {
       if (!parent.answer?.trim() || ["queued", "running", "waiting_for_user"].includes(parent.status))
         throw new AppError("INVALID_INPUT", "请选择当前会话中已有最终回答的消息");
     }
+    const hits = this.glossary?.match(this.businessContextScope, goal);
     const record: TaskRecord = {
+      ...(hits?.length && { glossary_hits: hits }),
       ...(context && { context }),
       id: TASK_ID(),
       session_id: this.id,
@@ -700,6 +722,7 @@ export class AnalysisSession {
       execution_ms: task.execution_ms,
       waiting_ms: task.waiting_ms,
       clarifications: task.clarifications,
+      glossary_hits: task.glossary_hits,
       activity: task.activity,
       turns: task.turns,
       usage: task.usage,
@@ -775,7 +798,7 @@ export class AnalysisSession {
       this.finishTask(item.record);
     }
     await this.cancelTask();
-    while (this.draining || this.changingModel) await new Promise((resolve) => setTimeout(resolve, 10));
+    while (this.draining || this.changingModel || this.runningSavedQuery) await new Promise((resolve) => setTimeout(resolve, 10));
     this.agent.dispose();
     await this.db.close().catch(() => undefined);
     this.history?.saveSession(this.ownerKey, this.snapshot());

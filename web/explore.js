@@ -17,7 +17,7 @@ const cell = (value) =>
 export function createExplorer({ api, downloadFile, refreshContext = () => {} }) {
   let dialog,
     sequence = 0;
-  return async function openResult(id) {
+  return async function openResult(id, { expiredMessage } = {}) {
     sequence++;
     dialog?.close();
     dialog?.remove();
@@ -209,7 +209,7 @@ export function createExplorer({ api, downloadFile, refreshContext = () => {} })
         render();
         viewport.scrollTop = 0;
       } catch (error) {
-        if (token === sequence) status.textContent = error.message;
+        if (token === sequence) status.textContent = error.code === "RESULT_NOT_FOUND" && expiredMessage ? expiredMessage : error.message;
       } finally {
         if (token === sequence) viewport.removeAttribute("aria-busy");
       }

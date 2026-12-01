@@ -22,10 +22,8 @@ Source data remains read-only; local analysis does not open another source extra
 See [使用与配置说明](docs/readonly-bi-workbench.md) and [实施/验收记录](docs/readonly-bi-roadmap.md)
 for safety boundaries, API examples, defaults and test limitations.
 
-After connecting, use **业务资料** in the workbench to manage Markdown definitions and **业务上下文**
-next to the chat input to apply documents once per session or save them as connection defaults.
-See [业务资料与会话上下文](docs/readonly-bi-workbench.md#业务资料与会话上下文) for versioning,
-limits and API details.
+After connecting, open **业务知识** in the workbench. **业务资料** manages Markdown definitions; use **业务上下文** next to the chat input to apply those documents. **术语库** matches the new question and records the definitions in its evidence. **SQL 库** saves and runs read-only queries, including SQL saved from answer evidence. Both libraries are private to the account and connection. SQL is stored in plaintext; avoid saving sensitive literals.
+See [业务资料与会话上下文](docs/readonly-bi-workbench.md#业务资料与会话上下文) and the [library implementation plan](docs/glossary-and-sql-library-plan.md) for details.
 
 ## Quick start
 
