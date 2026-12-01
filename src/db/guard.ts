@@ -28,6 +28,8 @@ export interface GuardOptions {
   workspace?: string;
   /** Identifier prefix reserved for analysis workspaces of all sessions. */
   reservedPrefix?: string;
+  /** Opt-in policy for saved SQL; legacy query callers keep their existing behavior. */
+  savedQuery?: boolean;
 }
 
 export interface GuardResult {
@@ -320,14 +322,58 @@ export class GuardParseError extends Error {
   }
 }
 
-function parseTables(engine: EngineKind, sql: string): string[] {
+function parseTables(engine: EngineKind, sql: string): string[] | undefined {
   try {
     // Note: node-sql-parser's tableList covers the SQL string form; the AST overload is
     // broken in the bundled build ("r.trim is not a function"), so always pass SQL.
     const parser = new Parser();
     return parser.tableList(sql, { database: getProfile(engine).dialect }) as string[];
   } catch {
-    return [];
+    return undefined;
+  }
+}
+
+function containsParameterPlaceholder(value: unknown, seen = new Set<object>()): boolean {
+  if (!value || typeof value !== "object" || seen.has(value)) return false;
+  seen.add(value);
+  if (Array.isArray(value)) return value.some(item => containsParameterPlaceholder(item, seen));
+  const node = value as Record<string, unknown>;
+  if ((node.type === "origin" && node.value === "?") || node.type === "param" ||
+      (node.type === "var" && node.prefix === "$" && typeof node.name === "number")) return true;
+  return Object.values(node).some(item => containsParameterPlaceholder(item, seen));
+}
+
+/** Saved-query validation also needs metadata statements that tableList omits (DESC/SHOW). */
+function parseSavedQuery(engine: EngineKind, sql: string): string[] | undefined {
+  const parser = new Parser(), database = getProfile(engine).dialect;
+  try {
+    const { ast, tableList } = parser.parse(sql, { database });
+    if (containsParameterPlaceholder(ast)) return undefined;
+    const statements = Array.isArray(ast) ? ast : [ast];
+    if (statements.length !== 1) return undefined;
+    const refs = tableList.filter(ref => ref !== "show::null::null");
+    const add = (db: unknown, table: unknown, action: string) => {
+      if (typeof table === "string" && table) refs.push(`${action}::${typeof db === "string" && db ? db : "null"}::${table}`);
+    };
+    for (const statement of statements as unknown as Array<Record<string, unknown>>) {
+      if (statement.type === "desc") add(null, statement.table, "describe");
+      if (statement.type !== "show") continue;
+      const table = statement.table;
+      if (table && typeof table === "object") {
+        const ref = table as Record<string, unknown>;
+        add(ref.db, ref.table, "show");
+      }
+      const from = statement.from;
+      if (Array.isArray(from)) for (const value of from) {
+        if (value && typeof value === "object") {
+          const ref = value as Record<string, unknown>;
+          add(ref.db, ref.table, "show");
+        }
+      }
+    }
+    return refs;
+  } catch {
+    return undefined;
   }
 }
 
@@ -432,9 +478,15 @@ export function guardSql(sql: string, options: GuardOptions): GuardResult {
     }
   }
 
-  const tables = parseTables(options.engine, trimmed);
+  const parsedTables = options.savedQuery ? parseSavedQuery(options.engine, trimmed) : parseTables(options.engine, trimmed);
+  const tables = parsedTables ?? [];
   result.tables = tables;
-  result.parsed = tables.length > 0 || kind === "select";
+  result.parsed = options.savedQuery ? parsedTables !== undefined : tables.length > 0 || kind === "select";
+  if (options.savedQuery) {
+    if (["values", "table"].includes(firstWord)) return { ...result, code: "SQL_FORBIDDEN_STATEMENT", reason: "SQL 库只支持 SELECT、SHOW 和 DESCRIBE。" };
+    if (kind === "explain") return { ...result, code: "SQL_FORBIDDEN_STATEMENT", reason: "SQL 库不支持 EXPLAIN。" };
+    if (!result.parsed) return { ...result, code: "SQL_DIALECT_ERROR", reason: "无法解析当前数据库方言的 SQL。" };
+  }
 
   const reservedPrefix = (options.reservedPrefix ?? RESERVED_PREFIX_DEFAULT).toLowerCase();
   const allowed = new Set(options.allowedScopes.map((scope) => scope.toLowerCase()));
@@ -443,11 +495,12 @@ export function guardSql(sql: string, options: GuardOptions): GuardResult {
   for (const ref of tables) {
     const { scope, name } = unquoteTableRef(ref);
     if (scope && !allowed.has(scope)) {
-      if (scope.startsWith(reservedPrefix) && scope !== options.workspace?.toLowerCase()) {
+      if (options.savedQuery || (scope.startsWith(reservedPrefix) && scope !== options.workspace?.toLowerCase())) {
         return {
           ...result,
           code: "SQL_SCOPE_VIOLATION",
-          reason: `Object "${scope}.${name}" belongs to another analysis workspace`,
+          reason: options.savedQuery ? `Object "${scope}.${name}" is outside the current connection scope`
+            : `Object "${scope}.${name}" belongs to another analysis workspace`,
         };
       }
       warnings.push(`References schema/database "${scope}" outside the declared scope; the database account decides access.`);

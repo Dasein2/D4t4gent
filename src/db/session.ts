@@ -341,6 +341,14 @@ export class DbSession {
     return next;
   }
 
+  validateSavedQuery(sql: string): void {
+    this.assertSourceAvailable();
+    const result = guardSql(sql, { engine: this.config.engine, allowedScopes: this.allowedScopes,
+      workspace: this.capabilities.workspaceName, savedQuery: true });
+    if (!result.ok) throw new AppError("INVALID_INPUT", result.reason ?? "SQL 不符合只读规则。",
+      { code: result.code, reason: result.reason });
+  }
+
   private guard(sql: string, options?: { requireSelect?: boolean }): GuardResult {
     if (this.capabilities === undefined) throw new AppError("INTERNAL_ERROR", "Session is not ready");
     const result = guardSql(sql, {

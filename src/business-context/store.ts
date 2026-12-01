@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ConnectionConfig } from "../db/types.js";
 import { normalizeHostKeyFingerprint } from "../db/ssh-tunnel.js";
 import { AppError, isAppError } from "../errors.js";
+import { asPromptJson, estimateTokens } from "../prompt/reference.js";
 import { BusinessContextDraft, BusinessContextId, BusinessContextIds, BusinessContextImport, type BusinessContextFile } from "./types.js";
 
 export interface BusinessContextLimits {
@@ -35,29 +36,17 @@ export function businessContextScope(owner: string, config: ConnectionConfig): s
 }
 
 const reference = ({ name, content }: BusinessContextDraft) => ({ name, markdown: content });
-const asPromptJson = (value: unknown) => JSON.stringify(value).replace(/</g, "\\u003c");
-
-/**
- * Deliberately rough, but language-aware: CJK text is close to one token per character while Latin
- * text averages about four characters per token. Counting raw UTF-8 bytes / 4 under-reported Chinese
- * documents by roughly 25%, which made the number shown in the console disagree with the bill.
- */
-const CJK_TEXT = /[\u2e80-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef\uac00-\ud7af]/gu;
-function estimateTokens(file: BusinessContextDraft): number {
-  const text = asPromptJson(reference(file));
-  const cjk = text.match(CJK_TEXT)?.length ?? 0;
-  return Math.ceil(cjk + (Buffer.byteLength(text, "utf8") - cjk * 3) / 4);
-}
+const documentTokens = (file: BusinessContextDraft) => estimateTokens(asPromptJson(reference(file)));
 
 function assertSelectionBudget(files: BusinessContextFile[], limit: number): void {
-  const tokens = files.reduce((sum, file) => sum + estimateTokens(file), 0);
+  const tokens = files.reduce((sum, file) => sum + documentTokens(file), 0);
   if (tokens > limit) {
     throw new AppError("INVALID_INPUT", `选用文档合计约 ${tokens} tokens，超过 ${limit} 上限。请选择更少的文档。`);
   }
 }
 
 export function contextSummary({ content, ...file }: BusinessContextFile) {
-  return { ...file, estimatedTokens: estimateTokens({ name: file.name, content }) };
+  return { ...file, estimatedTokens: documentTokens({ name: file.name, content }) };
 }
 
 /** Markdown is stored verbatim in atomic JSON records (one file per document). */
@@ -116,7 +105,7 @@ export class BusinessContextStore {
     if (value.content.length > this.limits.documentChars) {
       throw new AppError("INVALID_INPUT", `文档正文 ${value.content.length.toLocaleString()} 字符，超过 ${this.limits.documentChars.toLocaleString()} 字符上限。请精简或拆成多篇。`);
     }
-    const tokens = estimateTokens(value);
+    const tokens = documentTokens(value);
     if (tokens > this.limits.documentTokens) {
       throw new AppError("INVALID_INPUT", `单篇文档约 ${tokens} tokens，超过 ${this.limits.documentTokens} 上限。请精简或拆成多篇。`);
     }

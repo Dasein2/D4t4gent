@@ -109,6 +109,28 @@ describe("guardSql rejections", () => {
   });
 });
 
+describe("saved SQL guard policy", () => {
+  it("accepts only parseable read-only SELECT/SHOW/DESCRIBE statements", () => {
+    const strict: GuardOptions = { engine: "mysql", allowedScopes: ["app"] , savedQuery: true };
+    assert.equal(guardSql("SELECT * FROM app.orders", strict).ok, true);
+    assert.equal(guardSql("SELECT 1", strict).ok, true);
+    assert.equal(guardSql("SHOW TABLES", strict).ok, true);
+    assert.equal(guardSql("SHOW COLUMNS FROM orders", strict).ok, true);
+    assert.equal(guardSql("DESCRIBE orders", strict).ok, true);
+    assert.equal(guardSql("EXPLAIN SELECT 1", strict).code, "SQL_FORBIDDEN_STATEMENT");
+    assert.equal(guardSql("VALUES (1)", strict).code, "SQL_FORBIDDEN_STATEMENT");
+  });
+
+  it("rejects unparsable and out-of-scope saved SQL before it reaches the database", () => {
+    const strict: GuardOptions = { engine: "postgres", allowedScopes: ["public"], savedQuery: true };
+    assert.equal(guardSql("SELECT * FROM other.orders", strict).code, "SQL_SCOPE_VIOLATION");
+    assert.equal(guardSql("SELECT * FROM", strict).code, "SQL_DIALECT_ERROR");
+    assert.equal(guardSql("SELECT ?", { engine: "mysql", allowedScopes: [], savedQuery: true }).code, "SQL_DIALECT_ERROR");
+    assert.equal(guardSql("SELECT {{start_date}}", { engine: "postgres", allowedScopes: [], savedQuery: true }).code, "SQL_DIALECT_ERROR");
+    assert.equal(guardSql("SELECT 1; SELECT 2", strict).code, "SQL_MULTIPLE_STATEMENTS");
+  });
+});
+
 describe("guardSql engine mapping", () => {
   // Doris and StarRocks are not MySQL, but they are MySQL dialect. The guard takes the four-value
   // engine id and maps it through the profile, so no new engine branch is needed here.
