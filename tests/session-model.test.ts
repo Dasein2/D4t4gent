@@ -108,6 +108,22 @@ it("switches only the owned idle session, isolates credentials, hot-adds channel
     const small = await call(a.id, { provider: "second", modelId: "small" });
     assert.equal(small.session.agent.model, "small"); assert.equal(small.session.agent.thinking_level, "off");
     assert.equal((await run(a, "keep history")).body.model, "small");
+    // Thinking strength is a session switch, not a console edit: pi re-clamps it to the model, an
+    // invalid level is rejected, and another caller cannot touch it.
+    const think = (level: unknown, expected = 200, owner = "alice") =>
+      request(a.id, "/thinking", expected, { method: "POST", body: JSON.stringify({ level }) }, owner);
+    assert.equal((await think("max")).session.agent.thinking_level, "off", "a non-reasoning model clamps every level to off");
+    assert.equal((await think("turbo", 400)).error.code, "INVALID_INPUT");
+    assert.equal((await think("high", 404, "bob")).error.code, "NOT_FOUND");
+    await call(a.id, { provider: "second", modelId: "same-name" });
+    // `max`/`xhigh` only exist when the model declares a mapping, so a plain reasoning model lands on high.
+    assert.equal((await think("max")).session.agent.thinking_level, "high");
+    assert.equal((await run(a, "think harder")).body.reasoning_effort, "high");
+    release = undefined;
+    const running = a.submit("hold"); await until(() => !!release);
+    assert.equal((await think("low", 409)).error.code, "SESSION_BUSY");
+    release!(); await until(() => !!running.finished_at);
+    assert.equal(service.modelView().thinking_level, "low", "a session switch never edits the console default");
     assert.equal((await readFile(join(app.dataDir, "pi", "models.json"), "utf8")).includes("second-key"), false);
     const transcriptDir = join(app.dataDir, "conversations", a.id);
     const transcript = await readFile(join(transcriptDir, (await readdir(transcriptDir)).find((f) => f.endsWith(".jsonl"))!), "utf8");

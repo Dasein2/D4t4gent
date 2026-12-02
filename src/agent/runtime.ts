@@ -296,8 +296,7 @@ export class AnalysisSession {
   }
 
   /** Reserve the session before any asynchronous credential/catalogue work. */
-  async changeModel(resolve: () => Promise<ModelHandle>, thinkingLevel?: ThinkingLevel): Promise<void> {
-    if (this.closed) throw new AppError("SESSION_CLOSED", "Session is closed");
+  async changeModel(resolve: () => Promise<ModelHandle>, thinkingLevel?: ThinkingLevel): Promise<void> {    if (this.closed) throw new AppError("SESSION_CLOSED", "Session is closed");
     if (this.isBusy) throw new AppError("SESSION_BUSY", "请等待当前任务结束后再切换模型。");
     this.changingModel = true;
     try {
@@ -335,6 +334,22 @@ export class AnalysisSession {
         throw error;
       }
     } finally { this.changingModel = false; }
+  }
+
+  /**
+   * Changes how hard this session's model thinks. pi clamps the request to the levels the model
+   * declares, and the effective level is recorded on the snapshot so a reconnect keeps it instead of
+   * falling back to the console default. Nothing here touches other sessions or the global default.
+   */
+  setThinkingLevel(level: ThinkingLevel): void {
+    if (this.closed) throw new AppError("SESSION_CLOSED", "Session is closed");
+    if (this.isBusy) throw new AppError("SESSION_BUSY", "请等待当前任务结束后再调整思考强度。");
+    this.agent.setThinkingLevel(level, { persist: false });
+    const model = this.agent.model as { id?: string; provider?: string } | undefined;
+    if (model?.provider && model.id) {
+      this.modelSelection = { provider: model.provider, modelId: model.id, thinkingLevel: this.agent.thinkingLevel as ThinkingLevel };
+    }
+    this.history?.saveSession(this.ownerKey, this.snapshot());
   }
 
   businessContextSelection() {

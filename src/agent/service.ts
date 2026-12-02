@@ -857,31 +857,56 @@ export class AnalysisService {
   }
 
   async setSessionModel(sessionId: string, ownerKey: string, selection: ChannelSelectionRequest) {
+    return this.withSessionTransition(sessionId, ownerKey, () => this.setSessionModelInner(sessionId, ownerKey, selection));
+  }
+
+  /**
+   * Thinking strength belongs to the session, exactly like the model: the console/env level only
+   * seeds a new session (pi falls back to `medium` when nothing is configured), and an existing
+   * transcript keeps the level it was created with. A session that pinned `medium` therefore needs
+   * this switch — editing the console default cannot reach it.
+   */
+  async setSessionThinking(sessionId: string, ownerKey: string, thinkingLevel: ThinkingLevel) {
     return this.withSessionTransition(sessionId, ownerKey, async () => {
-      if (this.sessions.has(sessionId)) {
+      const live = this.sessions.get(sessionId);
+      if (live) {
         const session = this.getSession(sessionId, ownerKey);
-        await session.changeModel(async () => (await this.sessionModel(selection)).handle, selection.thinkingLevel);
+        session.setThinkingLevel(thinkingLevel);
         return session.snapshot();
       }
-      // A saved session only needs a model selection. The DB and transcript open on reconnect.
+      // A saved session records the level a reconnect would compute, so clamping stays visible.
       const { snapshot } = this.history.getSession(sessionId, ownerKey);
-      const requested = { ...selection, thinkingLevel: selection.thinkingLevel ?? snapshot.agent?.thinking_level };
-      const { handle, thinkingLevel } = await this.sessionModel(requested);
-      if (!handle.hasAuth) throw new AppError("MODEL_NOT_CONFIGURED", "目标渠道未配置凭证，请先在模型管理中配置。");
-      // Re-read after validation so a concurrent title or profile update isn't overwritten.
-      const { snapshot: latest } = this.history.getSession(sessionId, ownerKey);
-      const level = clampThinkingLevel(handle.model, thinkingLevel);
-      const chosen = { provider: handle.model.provider, modelId: handle.model.id, thinkingLevel: level };
-      const agent = latest.agent ?? {};
-      const contextWindow = handle.model.contextWindow;
-      const updated = { ...latest, agent: { ...agent, provider: chosen.provider, model: chosen.modelId,
-        thinking_level: level, selection: chosen, context_window: contextWindow,
-        context_usage: agent.context_usage ? { ...agent.context_usage, contextWindow,
-          percent: typeof agent.context_usage.tokens === "number" ? agent.context_usage.tokens / contextWindow * 100 : null } : null,
-      } };
-      this.history.saveSession(ownerKey, updated);
-      return updated;
+      const pinned = snapshot.agent?.selection;
+      const provider = pinned?.provider ?? snapshot.agent?.provider ?? this.app.model.provider;
+      const modelId = pinned?.modelId ?? snapshot.agent?.model ?? this.app.model.modelId;
+      return this.setSessionModelInner(sessionId, ownerKey, { provider, modelId, thinkingLevel });
     });
+  }
+
+  private async setSessionModelInner(sessionId: string, ownerKey: string, selection: ChannelSelectionRequest) {
+    if (this.sessions.has(sessionId)) {
+      const session = this.getSession(sessionId, ownerKey);
+      await session.changeModel(async () => (await this.sessionModel(selection)).handle, selection.thinkingLevel);
+      return session.snapshot();
+    }
+    // A saved session only needs a model selection. The DB and transcript open on reconnect.
+    const { snapshot } = this.history.getSession(sessionId, ownerKey);
+    const requested = { ...selection, thinkingLevel: selection.thinkingLevel ?? snapshot.agent?.thinking_level };
+    const { handle, thinkingLevel } = await this.sessionModel(requested);
+    if (!handle.hasAuth) throw new AppError("MODEL_NOT_CONFIGURED", "目标渠道未配置凭证，请先在模型管理中配置。");
+    // Re-read after validation so a concurrent title or profile update isn't overwritten.
+    const { snapshot: latest } = this.history.getSession(sessionId, ownerKey);
+    const level = clampThinkingLevel(handle.model, thinkingLevel);
+    const chosen = { provider: handle.model.provider, modelId: handle.model.id, thinkingLevel: level };
+    const agent = latest.agent ?? {};
+    const contextWindow = handle.model.contextWindow;
+    const updated = { ...latest, agent: { ...agent, provider: chosen.provider, model: chosen.modelId,
+      thinking_level: level, selection: chosen, context_window: contextWindow,
+      context_usage: agent.context_usage ? { ...agent.context_usage, contextWindow,
+        percent: typeof agent.context_usage.tokens === "number" ? agent.context_usage.tokens / contextWindow * 100 : null } : null,
+    } };
+    this.history.saveSession(ownerKey, updated);
+    return updated;
   }
 
   async createSession(config: ConnectionConfig, ownerKey: string, sessionId?: string, profileId?: string): Promise<AnalysisSession> {

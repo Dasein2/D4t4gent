@@ -401,6 +401,13 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
     res.json({ session: await service.setSessionModel(req.params.id, ownerOf(req), selection) });
   });
 
+  // Thinking strength is per session too: the console default only seeds new sessions, so changing
+  // an existing transcript's level happens here rather than through a global model edit.
+  app.post("/v1/sessions/:id/thinking", async (req, res) => {
+    const { level } = z.object({ level: z.enum(THINKING_LEVELS) }).parse(req.body ?? {});
+    res.json({ session: await service.setSessionThinking(req.params.id, ownerOf(req), level) });
+  });
+
   app.get("/v1/sessions/:id/tasks", (req, res) => {
     res.json({ tasks: service.listTasksWithActivity(req.params.id, ownerOf(req)) });
   });
