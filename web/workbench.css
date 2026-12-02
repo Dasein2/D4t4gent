@@ -552,6 +552,18 @@ dialog header button:last-child { margin-left: auto; }
 #composer .model-star { flex: none; border: 0; background: transparent; box-shadow: none; padding: 4px 8px; font-size: 16px; color: var(--muted); }
 #composer .model-star[aria-pressed="true"] { color: var(--accent); }
 .model-picker-note { border-top: 1px solid var(--border); padding-top: 7px; font-size: 11px; color: var(--muted); }
+/* Thinking strength: a session-scoped switch beside the model chip, not a global setting. */
+.thinking-picker { position: relative; min-width: 0; }
+#composer .thinking-chip { gap: 5px; }
+#composer .thinking-chip[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }
+.thinking-popover { left: auto; right: 0; width: min(232px, calc(100vw - 64px)); }
+#thinkingChoices { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow: auto; }
+#composer .thinking-option { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; width: 100%; padding: 7px 8px; border: 0; background: transparent; box-shadow: none; text-align: left; border-radius: var(--radius-sm); }
+#composer .thinking-option:hover { background: var(--surface-hover); }
+#composer .thinking-option[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); }
+.thinking-option-id { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.thinking-option-label { font-size: 11px; color: var(--muted); }
+#composer .thinking-option[aria-selected="true"] .thinking-option-label { color: inherit; }
 .model-confirm { width: min(460px, calc(100vw - 32px)); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 20px; background: var(--panel); color: var(--text); }
 .model-confirm::backdrop { background: rgba(15, 23, 42, .32); }
 #modelConfirmText { white-space: pre-wrap; line-height: 1.8; font-size: 13px; }
@@ -594,6 +606,8 @@ dialog header button:last-child { margin-left: auto; }
 @media (max-width: 760px) {
   #composer { padding: 10px; }
   .composer-meta, .model-provider, #composer .composer-hint { display: none; }
+  /* The level itself is the useful part on a narrow screen, so keep it inside its chip. */
+  #composer .thinking-chip .composer-meta { display: inline; }
   #modelChipName { max-width: 180px; }
   #composer .composer-actions { gap: 5px; }
 }

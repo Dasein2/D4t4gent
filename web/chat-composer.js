@@ -25,6 +25,17 @@ export function contextSwitchWarning(agent = {}, target = {}) {
 
 const compactTokens = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
+/** Thinking levels in pi's order, with the wording the console already uses for reasoning. */
+const THINKING_CHOICES = [
+  { id: "off", label: "关闭推理" },
+  { id: "minimal", label: "最低限度推理" },
+  { id: "low", label: "低强度推理" },
+  { id: "medium", label: "中等强度推理" },
+  { id: "high", label: "高强度推理" },
+  { id: "xhigh", label: "极高强度推理" },
+  { id: "max", label: "最大强度推理" },
+];
+
 export function renderContextMeter(root, agent) {
   root.hidden = !agent;
   if (!agent) return;
@@ -72,15 +83,17 @@ export function initChatComposer({ api, state, context, applySession, onError, o
   const drafts = new Map();
   let displayedSession;
   let reply;
-  let editing = false, previousDraft = "", switching = false, submitting = false, opening = 0;
+  let editing = false, previousDraft = "", switching = false, submitting = false, opening = 0, thinking = false;
   let catalog = [], scope = "enabled", stars = new Set();
   try { stars = new Set(JSON.parse(localStorage.getItem("data-agent-model-prefs") || "[]")); } catch { /* optional storage */ }
   const key = (provider, model) => JSON.stringify([provider, model]);
   const popover = $("modelPopover"), search = $("modelSearch"), list = $("modelChoices");
+  const thinkChip = $("btnThinking"), thinkPopover = $("thinkingPopover"), thinkList = $("thinkingChoices"), thinkNote = $("thinkingNote");
   const dialog = $("modelConfirm");
   const confirmText = $("modelConfirmText");
   const confirmOk = $("btnModelConfirm");
   const closePicker = () => { opening++; popover.hidden = true; chip.setAttribute("aria-expanded", "false"); };
+  const closeThinking = () => { thinkPopover.hidden = true; thinkChip.setAttribute("aria-expanded", "false"); };
   function resize() {
     goal.style.height = "auto";
     goal.style.height = Math.min(200, Math.max(32, goal.scrollHeight)) + "px";
@@ -111,6 +124,47 @@ export function initChatComposer({ api, state, context, applySession, onError, o
     return Boolean(reply);
   }
   const canChoose = () => Boolean(state.sessionId) && !state.taskId && !switching && !submitting && !isOpening();
+  // Changing strength touches the session's next request only, so it follows the model chip's rules.
+  const canThink = () => canChoose() && !thinking;
+  /** The chip shows the session's effective level: what pi will actually send, not the console default. */
+  function renderThinkingChip(agent) {
+    const level = agent?.thinking_level;
+    $("modelThinking").textContent = level ? "思考 · " + level : "思考";
+    thinkChip.disabled = !canThink();
+    thinkChip.title = !state.sessionId ? "先打开或新建会话，再调整思考强度"
+      : state.taskId ? "分析运行中，结束后可调整思考强度"
+      : "调整当前会话的思考强度，不影响其他会话或控制台默认";
+  }
+  function renderThinkingChoices() {
+    const current = state.session?.agent?.thinking_level;
+    thinkList.replaceChildren(...THINKING_CHOICES.map((choice) => {
+      const selected = choice.id === current;
+      const row = el("button", "thinking-option");
+      row.type = "button";
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", String(selected));
+      row.append(el("span", "thinking-option-id", (selected ? "\u2713 " : "") + choice.id),
+        el("span", "thinking-option-label", choice.label));
+      row.onclick = () => void chooseThinking(choice.id);
+      return row;
+    }));
+  }
+  async function chooseThinking(level) {
+    if (!canThink()) return;
+    if (level === state.session?.agent?.thinking_level) { closeThinking(); return; }
+    const id = state.sessionId;
+    const stillViewing = () => state.sessionId === id && !isOpening();
+    closeThinking(); thinking = true; update();
+    try {
+      const result = await api(`/v1/sessions/${encodeURIComponent(id)}/thinking`, { method: "POST", body: { level } });
+      if (!stillViewing()) return;
+      applySession(result.session);
+      const effective = result.session?.agent?.thinking_level;
+      // pi clamps to what the model declares; say so instead of silently showing a different level.
+      if (effective && effective !== level) onError(`模型不支持 ${level}，当前会话已使用 ${effective}。`);
+    } catch (error) { if (stillViewing()) onError("思考强度调整失败：" + error.message); }
+    finally { thinking = false; update(); }
+  }
   function update() {
     const replying = syncReply();
     context.update(!state.sessionId || !state.sessionReady || Boolean(state.taskId) || switching || submitting || isOpening());
@@ -122,7 +176,7 @@ export function initChatComposer({ api, state, context, applySession, onError, o
     const agent = state.session?.agent;
     $("modelChipName").textContent = switching ? "切换中…" : agent?.model || "选择模型";
     $("modelChipProvider").textContent = agent?.provider || "";
-    $("modelThinking").textContent = agent?.thinking_level ? "思考 · " + agent.thinking_level : "";
+    renderThinkingChip(agent);
     renderContextMeter($("modelContext"), agent);
     messages.classList.toggle("task-running", Boolean(state.taskId));
     $("btnSend").hidden = Boolean(state.taskId) && !replying;
@@ -144,6 +198,7 @@ export function initChatComposer({ api, state, context, applySession, onError, o
       previousDraft = draft?.previousDraft || "";
       $("composerEditing").hidden = !editing;
       closePicker();
+      closeThinking();
       if (dialog.open) dialog.close("cancel");
       resize();
     }
@@ -309,6 +364,27 @@ export function initChatComposer({ api, state, context, applySession, onError, o
     } else if (event.key === "Enter" && document.activeElement === search) { event.preventDefault(); items[0].click(); }
   });
   document.addEventListener("click", (event) => { if (!event.target.closest(".model-picker, #btnResumeModel")) closePicker(); });
+  thinkChip.onclick = () => {
+    if (!thinkPopover.hidden) { closeThinking(); return; }
+    if (!canThink()) return;
+    closePicker();
+    renderThinkingChoices();
+    const agent = state.session?.agent;
+    const model = agent?.model ? (agent.provider ? agent.provider + "/" : "") + agent.model : "当前模型";
+    thinkNote.textContent = model + " · 只影响当前会话；不支持的档位会被收敛，新建会话沿用控制台默认。";
+    thinkPopover.hidden = false; thinkChip.setAttribute("aria-expanded", "true");
+    thinkList.querySelector('[role="option"][aria-selected="true"]')?.focus({ preventScroll: true });
+  };
+  thinkPopover.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") { event.preventDefault(); closeThinking(); thinkChip.focus({ preventScroll: true }); return; }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const items = [...thinkList.querySelectorAll('[role="option"]')];
+    if (!items.length) return;
+    event.preventDefault();
+    const current = items.indexOf(document.activeElement);
+    items[(current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
+  });
+  document.addEventListener("click", (event) => { if (!event.target.closest(".thinking-picker")) closeThinking(); });
   update(); resize();
   return {
     update, sessionChanged, resize, attachMessage, openModelPicker,

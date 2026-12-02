@@ -837,7 +837,13 @@
         <button type="button" class="ghost" id="btnBusinessContext" aria-haspopup="dialog" disabled>业务上下文</button>
         <button type="button" class="ghost" id="btnSteer" disabled hidden>插入指令</button>
         <span class="composer-spacer"></span>
-        <span class="composer-meta" id="modelThinking"></span>
+        <div class="thinking-picker">
+          <button type="button" class="model-chip thinking-chip" id="btnThinking" aria-haspopup="listbox" aria-expanded="false" aria-controls="thinkingChoices" disabled>💡<span class="composer-meta" id="modelThinking">思考</span><span class="model-chip-chevron" aria-hidden="true">⌃</span></button>
+          <div class="model-popover thinking-popover" id="thinkingPopover" hidden>
+            <div id="thinkingChoices" role="listbox" aria-label="思考强度"></div>
+            <div class="model-picker-note" id="thinkingNote">只影响当前会话；模型不支持的档位会被自动收敛，新建会话沿用控制台默认。</div>
+          </div>
+        </div>
         <div class="context-meter" id="modelContext" hidden>
           <span>上下文</span><progress aria-label="模型上下文用量" hidden></progress>
           <span class="context-meter-value"></span><span class="context-meter-status" role="status"></span>

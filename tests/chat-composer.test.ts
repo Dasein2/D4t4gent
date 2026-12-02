@@ -117,3 +117,16 @@ test("composer parses and retains IME guards, draft-only editing, new-message su
     assert.equal((html.match(new RegExp(`id="${id}"`, "g")) || []).length, 1);
   }
 });
+
+test("thinking strength is a session-scoped switch in the composer, not a static label", () => {
+  new Script(source.replace(/export (?=(?:async )?function)/g, ""));
+  for (const id of ["btnThinking", "thinkingPopover", "thinkingChoices", "thinkingNote", "modelThinking"]) {
+    assert.equal((html.match(new RegExp(`id="${id}"`, "g")) || []).length, 1);
+  }
+  // The chip renders the level Pi will actually send, and opens a menu of every level.
+  assert.match(source, /思考 · " \+ level/);
+  assert.match(source, /const THINKING_CHOICES = \[[\s\S]*关闭推理[\s\S]*高强度推理/);
+  assert.match(source, /\/v1\/sessions\/\$\{encodeURIComponent\(id\)\}\/thinking/);
+  // A clamped level is reported instead of silently ignored.
+  assert.match(source, /模型不支持 \$\{level\}/);
+});
