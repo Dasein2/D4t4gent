@@ -119,3 +119,11 @@ test("duplicate IDs are rejected locally with a readable message", async () => {
   assert.equal(m.calls.some((c) => c.method === "PUT"), false);
   assert.match(m.node("mmStatus").textContent, /不能重复/);
 });
+
+test("thinking map renders default / disabled / custom controls per level over a hidden JSON source", async () => {
+  const m = await manager();
+  const html = String(m.node("mmEditor").innerHTML);
+  for (const level of ["off", "high"]) assert.match(html, new RegExp('data-level="' + level + '" data-mode="default"'));
+  assert.match(html, /data-tl-mode="off"[^>]*>已禁用/);
+  assert.match(html, /<textarea data-field="thinkingLevelMap" hidden>/);
+});

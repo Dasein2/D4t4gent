@@ -435,6 +435,8 @@
   .select-option .check { width: 13px; height: 13px; opacity: 0; }
   .select-option.selected .check { opacity: 1; }
   .select-option .opt-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .select-option.disabled { opacity: .45; cursor: not-allowed; }
+  .select-option.disabled.active { background: transparent; }
 
   /* Project-owned model workspace. Constrained panel geometry also works on small servers/laptops. */
   #panelModel, #modelManager, .mm-layout, .mm-layout > *, #mmEditor { min-width: 0; }
@@ -817,7 +819,7 @@
       <div class="composer-actions">
         <div id="scopeControl" class="scope-control">
           <button type="button" class="model-chip" id="scopeToggle" aria-haspopup="dialog" aria-expanded="false" aria-controls="scopePicker" disabled>
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v13c0 4 16 4 16 0V5M4 11c0 4 16 4 16 0"/></svg><span id="scopeName">选择数据库</span><span class="model-chip-chevron" aria-hidden="true">⌃</span>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v13c0 4 16 4 16 0V5M4 11c0 4 16 4 16 0"/></svg><span id="scopeName">选择数据库</span><svg class="icon chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
           <div id="scopePicker" class="context-picker scope-picker" role="dialog" aria-label="选择目标库或 Schema" hidden>
             <input id="scopeSearch" type="search" autocomplete="off" placeholder="搜索数据库或 Schema…" aria-label="搜索数据库或 Schema" />
@@ -825,7 +827,7 @@
           </div>
         </div>
         <div class="model-picker">
-          <button type="button" class="model-chip" id="btnModelChip" aria-haspopup="listbox" aria-expanded="false" aria-controls="modelChoices" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="3"/><path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"/></svg><span id="modelChipName">选择模型</span><span class="model-chip-chevron" aria-hidden="true">⌃</span></button>
+          <button type="button" class="model-chip" id="btnModelChip" aria-haspopup="listbox" aria-expanded="false" aria-controls="modelChoices" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="3"/><path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"/></svg><span id="modelChipName">选择模型</span><svg class="icon chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
           <div class="model-popover" id="modelPopover" hidden>
             <div class="model-picker-tabs"><button type="button" class="ghost" data-model-scope="enabled" aria-pressed="true">已限定</button><button type="button" class="ghost" data-model-scope="all" aria-pressed="false">全部</button></div>
             <input type="search" id="modelSearch" placeholder="筛选渠道或模型…" aria-label="筛选模型" autocomplete="off" />
@@ -838,7 +840,7 @@
         <button type="button" class="ghost" id="btnSteer" disabled hidden>插入指令</button>
         <span class="composer-spacer"></span>
         <div class="thinking-picker">
-          <button type="button" class="model-chip thinking-chip" id="btnThinking" aria-haspopup="listbox" aria-expanded="false" aria-controls="thinkingChoices" disabled>💡<span class="composer-meta" id="modelThinking">思考</span><span class="model-chip-chevron" aria-hidden="true">⌃</span></button>
+          <button type="button" class="model-chip thinking-chip" id="btnThinking" aria-haspopup="listbox" aria-expanded="false" aria-controls="thinkingChoices" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/><path d="M19 16l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7.7-2Z"/></svg><span class="composer-meta" id="modelThinking">思考</span><svg class="icon chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
           <div class="model-popover thinking-popover" id="thinkingPopover" hidden>
             <div id="thinkingChoices" role="listbox" aria-label="思考强度"></div>
             <div class="model-picker-note" id="thinkingNote">只影响当前会话；模型不支持的档位会被自动收敛，新建会话沿用控制台默认。</div>
@@ -3385,12 +3387,16 @@ function enhanceSelect(select) {
     trigger.setAttribute("aria-label", label.textContent.trim());
     label.addEventListener("click", (event) => { event.preventDefault(); trigger.focus(); });
   }
+  let signature = "";
   const sync = () => {
     const option = select.selectedOptions[0];
     trigger.querySelector(".select-value").textContent = option ? option.textContent : "";
     trigger.title = option ? option.textContent : "";
     trigger.disabled = select.disabled;
-    if (openSelect === select) closeSelectMenu(true);
+    // An unrelated attribute or node write must not slam an open menu shut; close only when what it shows changed.
+    const next = [...select.options].map((o) => o.value + "\u0000" + o.textContent + "\u0000" + o.disabled).join("\u0001") + "|" + select.selectedIndex + "|" + select.disabled;
+    if (openSelect === select && next !== signature) closeSelectMenu(true);
+    signature = next;
   };
   selectSync.set(select, sync);
   // Options are rebuilt via innerHTML in several loaders; property writes go through the patched
@@ -3438,7 +3444,7 @@ function openSelectMenu(select, trigger) {
 
   selectMenu.setAttribute("aria-label", trigger.getAttribute("aria-label") || "");
   selectMenu.innerHTML = [...select.options].map((option, index) =>
-    '<div class="select-option' + (index === select.selectedIndex ? " selected" : "") + '" role="option"' +
+    '<div class="select-option' + (index === select.selectedIndex ? " selected" : "") + (option.disabled ? " disabled" : "") + '" role="option"' + (option.disabled ? ' aria-disabled="true"' : "") +
       ' id="select-opt-' + index + '" data-index="' + index + '" aria-selected="' + (index === select.selectedIndex) + '"' +
       ' style="--i:' + Math.min(index, 10) + '"' + (option.title ? ' title="' + escapeHtml(option.title) + '"' : "") + '>' +
       '<svg class="icon check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 13 4 4 10-10" /></svg>' +
@@ -3502,6 +3508,7 @@ function commitActive() {
   if (!openSelect || activeIndex < 0) return;
   const select = openSelect;
   const option = select.options[activeIndex];
+  if (option?.disabled) return;
   const trigger = openTrigger;
   closeSelectMenu();
   trigger?.focus();
@@ -3529,7 +3536,10 @@ document.addEventListener("keydown", (event) => {
 });
 window.addEventListener("resize", () => closeSelectMenu(true));
 window.addEventListener("scroll", (event) => {
-  if (openSelect && !selectMenu.contains(event.target)) closeSelectMenu(true);
+  if (!openSelect || selectMenu.contains(event.target)) return;
+  // Only a scroll that moves the trigger detaches the fixed menu; streaming chat output or an unrelated panel scrolling must not close it.
+  const target = event.target;
+  if (target instanceof Node && target.contains(openTrigger)) closeSelectMenu(true);
 }, true);
 document.querySelectorAll("select").forEach(enhanceSelect);
 void initAccount();

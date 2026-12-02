@@ -39,7 +39,7 @@ export function initModelManager({ api, enhanceSelect, onChange }) {
       <div class="mm-model-top"><span class="mm-model-label">模型</span><button class="ghost danger" data-remove-model type="button" aria-label="删除此模型">移除</button></div>
       <div class="grid-2"><label>模型 ID<input data-field="id" value="${esc(m.id)}" placeholder="API 中的模型标识" /></label><label>显示名称<input data-field="name" value="${esc(m.name)}" placeholder="可选" /></label></div>
       <div class="grid-3"><label>上下文窗口<input data-field="contextWindow" type="number" min="1024" value="${m.contextWindow}" /></label><label>最大输出<input data-field="maxTokens" type="number" min="64" value="${m.maxTokens}" /></label><div class="mm-checks"><label class="checkbox-label"><input type="checkbox" data-field="reasoning" ${m.reasoning ? "checked" : ""} />支持思考</label><label class="checkbox-label"><input type="checkbox" data-field="image" ${m.input?.includes("image") ? "checked" : ""} />支持图片输入</label></div></div>
-      <details><summary>模型兼容性与思考映射</summary><label>compat（JSON，可选）<textarea data-field="compat" rows="2" placeholder='{"supportsDeveloperRole":false}'>${m.compat ? esc(JSON.stringify(m.compat, null, 2)) : ""}</textarea></label><label>thinkingLevelMap（JSON，可选）<textarea data-field="thinkingLevelMap" rows="2" placeholder='{"xhigh":"xhigh","max":"max"}'>${m.thinkingLevelMap ? esc(JSON.stringify(m.thinkingLevelMap, null, 2)) : ""}</textarea></label></details>
+      <details><summary>模型兼容性与思考映射</summary><label>compat（JSON，可选）<textarea data-field="compat" rows="2" placeholder='{"supportsDeveloperRole":false}'>${m.compat ? esc(JSON.stringify(m.compat, null, 2)) : ""}</textarea></label>${thinkingMapEditor(m.thinkingLevelMap)}</details>
     </div>`;
   }
   function edit(provider) {
@@ -148,8 +148,61 @@ export function initModelManager({ api, enhanceSelect, onChange }) {
   root.addEventListener("input", (event) => {
     markDirty(event);
     if (event.target.matches('[data-field="id"]')) syncTargets();
+    if (event.target.matches("[data-tl-value]")) syncThinkingMap(event.target.closest(".mm-tl"));
   });
-  root.addEventListener("change", markDirty);
+  const pickBoxes = () => [...root.querySelectorAll("#mmDiscovered input[type=checkbox]")];
+  function syncPicked() {
+    const boxes = pickBoxes(), picked = boxes.filter((box) => box.checked).length;
+    if ($("mmPicked")) $("mmPicked").textContent = picked ? "已勾选 " + picked + " / " + boxes.length + " 个" : "未勾选";
+    if ($("mmAddDiscovered")) $("mmAddDiscovered").disabled = !picked;
+    if ($("mmPickAll")) $("mmPickAll").textContent = boxes.length && picked === boxes.length ? "取消全选" : "全选";
+  }
+  // Thinking map editor in pi-web's shape: default = unset, disabled = null, custom = upstream value.
+  // The hidden textarea stays the JSON source of truth, so draft() and the saved payload are unchanged.
+  const TL_COLORS = { off: "#64748b", minimal: "#6b7280", low: "#60a5fa", medium: "#a78bfa", high: "#f472b6", xhigh: "#fb923c", max: "#ef4444" };
+  function thinkingMapEditor(map) {
+    const rows = (catalog?.thinking_levels ?? []).map((level) => {
+      const value = map?.[level];
+      const mode = value === null ? "off" : typeof value === "string" ? "custom" : "default";
+      const on = (name) => `aria-pressed="${mode === name}"`;
+      return `<div class="mm-tl-row" data-level="${esc(level)}" data-mode="${mode}"><span class="mm-tl-name"><i style="--tl:${TL_COLORS[level] || "#94a3b8"}"></i>${esc(level)}</span>` +
+        `<span class="mm-seg" role="group" aria-label="${esc(level)} 状态"><button type="button" data-tl-mode="default" ${on("default")}>默认</button><button type="button" data-tl-mode="off" ${on("off")}>已禁用</button></span>` +
+        `<span class="mm-seg"><button type="button" data-tl-mode="custom" ${on("custom")}>自定义</button><input data-tl-value type="text" maxlength="40" placeholder="${esc(level)}" aria-label="${esc(level)} 的上游取值" value="${mode === "custom" ? esc(value) : ""}" ${mode === "custom" ? "" : "disabled"} /></span></div>`;
+    }).join("");
+    const json = map && Object.keys(map).length ? esc(JSON.stringify(map)) : "";
+    return `<div class="mm-tl"><div class="mm-tl-title">思考等级映射</div>${rows}<div class="hint">默认：沿用 pi 内置规则；已禁用：该档位不可选；自定义：映射为上游参数值，留空则与档位同名。xhigh / max 默认不启用，选「自定义」才会开启。</div><textarea data-field="thinkingLevelMap" hidden>${json}</textarea></div>`;
+  }
+  function syncThinkingMap(editor) {
+    const map = {};
+    for (const row of editor.querySelectorAll(".mm-tl-row")) {
+      const { level, mode } = row.dataset;
+      if (mode === "off") map[level] = null;
+      else if (mode === "custom") map[level] = row.querySelector("[data-tl-value]").value.trim() || level;
+    }
+    editor.querySelector('[data-field="thinkingLevelMap"]').value = Object.keys(map).length ? JSON.stringify(map) : "";
+  }
+  root.addEventListener("change", (event) => {
+    markDirty(event);
+    if (event.target.closest("#mmDiscovered")) syncPicked();
+    if (event.target.matches("[data-tl-value]")) syncThinkingMap(event.target.closest(".mm-tl"));
+  });
+  root.addEventListener("click", (event) => {
+    const mode = event.target.closest("[data-tl-mode]");
+    if (mode) {
+      const row = mode.closest(".mm-tl-row"), input = row.querySelector("[data-tl-value]");
+      row.dataset.mode = mode.dataset.tlMode;
+      for (const button of row.querySelectorAll("[data-tl-mode]")) button.setAttribute("aria-pressed", String(button === mode));
+      input.disabled = mode.dataset.tlMode !== "custom";
+      syncThinkingMap(row.closest(".mm-tl"));
+      dirty = true; editedModelRows.add(row.closest(".mm-model"));
+      if (!input.disabled) input.focus();
+      return;
+    }
+    if (!event.target.closest("#mmPickAll")) return;
+    const boxes = pickBoxes(), all = boxes.length > 0 && boxes.every((box) => box.checked);
+    for (const box of boxes) box.checked = !all;
+    syncPicked();
+  });
   root.addEventListener("click", async (event) => {
     const button = event.target.closest("button");
     if (!button || busy || !catalog) return;
@@ -194,7 +247,7 @@ export function initModelManager({ api, enhanceSelect, onChange }) {
       discovered = (await api("/v1/model/providers/" + encodeURIComponent(id) + "/discover", { method: "POST", body })).models;
       const present = new Set([...root.querySelectorAll('[data-field="id"]')].map((n) => n.value.trim()));
       $("mmDiscovered").hidden = false;
-      $("mmDiscovered").innerHTML = '<div class="hint">勾选后点击「添加勾选模型」，会自动填入 ID、名称和接口提供的参数，可直接保存。缺失参数使用可调整的默认值，不代表接口已确认这些能力。</div><div class="mm-discovery-list">' + discovered.filter((m) => !present.has(m.id)).map((m, i) => `<label class="checkbox-label"><input type="checkbox" value="${esc(m.id)}" />${esc(m.name || m.id)}</label>`).join("") + '</div><button id="mmAddDiscovered" class="ghost">添加勾选模型</button>';
+      $("mmDiscovered").innerHTML = '<div class="hint">勾选后点击「添加勾选模型」，会自动填入 ID、名称和接口提供的参数，可直接保存。缺失参数使用可调整的默认值，不代表接口已确认这些能力。</div><div class="mm-discovery-list">' + discovered.filter((m) => !present.has(m.id)).map((m, i) => `<label class="checkbox-label"><input type="checkbox" value="${esc(m.id)}" />${esc(m.name || m.id)}</label>`).join("") + '</div><div class="mm-discovery-bar"><span class="hint" id="mmPicked">未勾选</span><span class="mm-discovery-actions"><button type="button" id="mmPickAll" class="ghost">全选</button><button type="button" id="mmAddDiscovered" class="primary" disabled>添加勾选模型</button></span></div>';
       status("获取到 " + discovered.length + " 个模型（已有模型不重复显示）", "ok");
     });
     if (button.id === "mmAddDiscovered") {

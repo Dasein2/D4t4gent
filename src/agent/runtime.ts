@@ -8,6 +8,7 @@ import {
   SettingsManager,
   type AgentSession,
 } from "@earendil-works/pi-coding-agent";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type { AppConfig, ThinkingLevel } from "../config.js";
 import type { ConnectionConfig } from "../db/types.js";
 import { DbSession, type DbOperation } from "../db/session.js";
@@ -395,6 +396,7 @@ export class AnalysisSession {
         model: String((this.agent.model as { id?: string } | undefined)?.id ?? "unknown"),
         provider: this.agent.model?.provider ?? null,
         thinking_level: this.agent.thinkingLevel,
+        thinking_levels: this.agent.model ? getSupportedThinkingLevels(this.agent.model) : null,
         context_window: this.agent.model?.contextWindow ?? null,
         selection: this.modelSelection ?? null,
         turns: this.turns,

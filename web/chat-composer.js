@@ -136,8 +136,12 @@ export function initChatComposer({ api, state, context, applySession, onError, o
       : "调整当前会话的思考强度，不影响其他会话或控制台默认";
   }
   function renderThinkingChoices() {
-    const current = state.session?.agent?.thinking_level;
-    thinkList.replaceChildren(...THINKING_CHOICES.map((choice) => {
+    const agent = state.session?.agent;
+    const current = agent?.thinking_level;
+    // Offer only what the model declares (the server clamps anyway); keep the active level visible.
+    const supported = Array.isArray(agent?.thinking_levels) ? agent.thinking_levels : null;
+    const choices = supported ? THINKING_CHOICES.filter((choice) => supported.includes(choice.id) || choice.id === current) : THINKING_CHOICES;
+    thinkList.replaceChildren(...choices.map((choice) => {
       const selected = choice.id === current;
       const row = el("button", "thinking-option");
       row.type = "button";

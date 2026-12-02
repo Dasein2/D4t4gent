@@ -35,13 +35,13 @@ D4t4gent 使用 pi SDK 调用模型，但**不依赖 pi CLI 的个人配置目�
 
 ### 高级兼容性
 
-渠道和模型可配置 `compat` JSON（目前支持标量配置项，如 `supportsDeveloperRole`、`supportsReasoningEffort`、`maxTokensField`、`thinkingFormat`）。模型可额外配置 `thinkingLevelMap`，例如：
+渠道和模型可配置 `compat` JSON（目前支持标量配置项，如 `supportsDeveloperRole`、`supportsReasoningEffort`、`maxTokensField`、`thinkingFormat`）。模型的「模型兼容性与思考映射」里，每个思考档位（off 到 max）都可以单独设为「默认 / 已禁用 / 自定义」：默认表示不写入该档位，沿用 pi 内置规则；已禁用写入 `null`，该档位不可选；自定义写入上游参数值，留空则与档位同名。底层仍是 `thinkingLevelMap` JSON，例如：
 
 ```json
 {"minimal": null, "low": "low", "high": "high", "xhigh": "xhigh", "max": "max"}
 ```
 
-只有上游真的支持时才声明扩展档位。SDK 会把不支持的档位限制到模型的可用范围。这里只描述已验证的兼容差异，不自动推测。
+`xhigh` 和 `max` 默认不启用，必须选「自定义」才会开启，且只有上游真的支持时才这样做。会话里的思考菜单只列出当前模型可用的档位。SDK 会把不支持的档位限制到模型的可用范围。这里只描述已验证的兼容差异，不自动推测。
 
 ## 持久化与迁移
 

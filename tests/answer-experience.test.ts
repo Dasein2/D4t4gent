@@ -104,7 +104,7 @@ test("answer evidence is collapsed, source text is escaped by the renderer and r
   assert.equal(details.open, false); assert.match(details.children[1]!.innerHTML, /&lt;script>/);
   runInContext('attachResultEvidence(host, ["res_a", "res_a", "res_b"], openResult); attachResultEvidence(host, ["res_a"], openResult)', context);
   assert.equal(host.children.length, 1); assert.equal(host.children[0]!.open, false);
-  assert.match(host.textContent, /2 份结果/); host.children[0]!.children[2]!.onclick!();
+  assert.match(host.textContent, /2 份结果/); host.querySelector(".evidence-action")!.onclick!();
   assert.deepEqual(opened, ["res_a"]);
 });
 

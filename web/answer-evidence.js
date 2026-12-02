@@ -67,15 +67,19 @@ export function attachResultEvidence(host, resultIds, openResult, { glossaryHits
     line.textContent = `命中术语：${hit.matched} → ${hit.definition}${hit.expression ? " · " + hit.expression : ""}`;
     details.append(line);
   }
-  if (saveResult) for (const id of new Set(resultIds ?? [])) {
-    const button = saveSqlButton(() => saveResult(id));
-    button.setAttribute("aria-label", "保存结果 " + id + " 的 SQL 到 SQL 库");
-    details.append(button);
-  }
+  const list = document.createElement("div"); list.className = "evidence-results";
   [...new Set(resultIds ?? [])].forEach((id, index) => {
-    const button = document.createElement("button"); button.type = "button"; button.className = "ghost";
-    button.textContent = "结果 " + (index + 1); button.title = id;
-    button.onclick = () => openResult(id); details.append(button);
+    const row = document.createElement("div"); row.className = "evidence-result";
+    const name = document.createElement("span"); name.className = "evidence-result-name"; name.textContent = "结果 " + (index + 1); name.title = id;
+    const open = document.createElement("button"); open.type = "button"; open.className = "evidence-action"; open.textContent = "查看数据";
+    open.setAttribute("aria-label", "查看结果 " + (index + 1) + " 的数据"); open.onclick = () => openResult(id);
+    row.append(name, open);
+    if (saveResult) {
+      const save = saveSqlButton(() => saveResult(id)); save.className = "evidence-action";
+      save.setAttribute("aria-label", "保存结果 " + (index + 1) + " 的 SQL 到 SQL 库"); row.append(save);
+    }
+    list.append(row);
   });
+  if (list.children.length) details.append(list);
   host.append(details);
 }
