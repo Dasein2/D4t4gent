@@ -105,8 +105,8 @@ pipeline {
           def deploy = params.DEPLOY_ENV
 
           // 各环境配置写在这里；新增环境只需加一条 else if。
-          // httpsPort  对外 HTTPS 端口（nginx 终结 TLS）
-          // httpPort   80，仅用于 301 跳转到 HTTPS；留空则不映射 80
+          // httpsPort  对外 HTTPS 端口（nginx 终结 TLS）。这是唯一对外入口。
+          //            不映射 80：宿主机 80 常被占用，也不需要 HTTP 跳转。
           // debugPort  应用 HTTP 直连端口，绑 127.0.0.1，仅供调试 / SSH 隧道
           def cfg = [:]
           if (deploy == 'test') {
@@ -114,15 +114,14 @@ pipeline {
                    user: 'user',
                    path: '/home/user/projects/D4t4gen',
                    port: '22',
-                   httpsPort: '8443',
-                   httpPort: '80',
+                   httpsPort: '8786',
                    debugPort: '12231',
                    network: 'hk2-test_default',
                    sshCred: '617dbaf7-721b-4638-9ec6-12ae9c54778d']
           } else if (deploy == 'prod') {
             // 生产机未配置：故意留空，选了会报缺哪几项。
             cfg = [host: '', user: '', path: '', port: '22',
-                   httpsPort: '', httpPort: '', debugPort: '',
+                   httpsPort: '', debugPort: '',
                    network: '', sshCred: '']
           }
 
@@ -143,7 +142,6 @@ pipeline {
             env.DEPLOY_PATH    = cfg.path
             env.DEPLOY_PORT    = cfg.port
             env.HTTPS_PORT     = cfg.httpsPort
-            env.HTTP_PORT      = cfg.httpPort
             env.DEBUG_PORT     = cfg.debugPort
             env.DOCKER_NETWORK = cfg.network
             env.SSH_CRED_ID    = cfg.sshCred
@@ -170,7 +168,6 @@ pipeline {
             if (!(env.DEPLOY_USER    ==~ env.SAFE_CHARS)) { bad << 'DEPLOY_USER' }
             if (!(env.HTTPS_PORT     ==~ env.SAFE_CHARS)) { bad << 'HTTPS_PORT' }
             if (!(env.DOCKER_NETWORK ==~ env.SAFE_CHARS)) { bad << 'DOCKER_NETWORK' }
-            if (env.HTTP_PORT  && !(env.HTTP_PORT  ==~ env.SAFE_CHARS)) { bad << 'HTTP_PORT' }
             if (env.DEBUG_PORT && !(env.DEBUG_PORT ==~ env.SAFE_CHARS)) { bad << 'DEBUG_PORT' }
           }
           if (bad) {
@@ -382,7 +379,6 @@ COMPOSE_FILE='${env.COMPOSE_FILE}'
 COMPOSE_PROJECT='${env.COMPOSE_PROJECT}'
 IMAGE_REF='${env.IMAGE_REF}'
 HTTPS_PORT='${env.HTTPS_PORT}'
-HTTP_PORT='${env.HTTP_PORT}'
 DEBUG_PORT='${env.DEBUG_PORT}'
 DOCKER_NETWORK='${env.DOCKER_NETWORK}'
 
@@ -412,6 +408,20 @@ if ! grep -qE '^[[:space:]]*image:' "\$COMPOSE_FILE"; then
   echo "\$COMPOSE_FILE 里缺少 image: 段，无法拉取已构建的镜像" >&2
   exit 1
 fi
+
+# 端口占用预检：宿主机 80/443 等常被既有服务占用，等到 compose up 才报错会浪费一次构建。
+# 只看"是否被本项目以外的东西占用"：本项目已有容器复用同一端口是正常的。
+port_owner() {
+  docker ps --format '{{.Names}} {{.Ports}}' 2>/dev/null | grep -E ":$1->" | awk '{print \$1}' | head -1
+}
+for p in "\$HTTPS_PORT" "\$DEBUG_PORT"; do
+  [ -n "\$p" ] || continue
+  OWNER=\$(port_owner "\$p")
+  if [ -n "\$OWNER" ] && [ "\$OWNER" != "\${COMPOSE_PROJECT}-https-1" ] && [ "\$OWNER" != "\${COMPOSE_PROJECT}-data-agent-1" ]; then
+    echo "宿主机端口 \$p 已被容器 \$OWNER 占用，请改用其他端口（cfg 里的 httpsPort / debugPort）" >&2
+    exit 1
+  fi
+done
 
 # .env.prod 关键项检查：注释掉或留空的项等同于未设置。
 # 账号模式（REQUIRE_AUTH=1）下缺少 PROFILE_SECRET_KEY 会让服务启动即退出。
@@ -443,7 +453,6 @@ export D4T4GENT_IMAGE="\$IMAGE_REF"
 export D4T4GENT_HTTPS_PORT="\$HTTPS_PORT"
 export D4T4GENT_DEBUG_PORT="\$DEBUG_PORT"
 export D4T4GENT_NETWORK="\$DOCKER_NETWORK"
-if [ -n "\$HTTP_PORT" ]; then export D4T4GENT_HTTP_PORT="\$HTTP_PORT"; fi
 docker compose -p "\$COMPOSE_PROJECT" -f "\$COMPOSE_FILE" config --quiet
 # 两个镜像一起拉：应用 + nginx。nginx 用的是公共镜像，目标机若无法访问 Docker Hub，
 # 需预先 docker load 或改用内网镜像（D4T4GENT_NGINX_IMAGE 覆盖）。
@@ -491,7 +500,6 @@ fi
 
 docker inspect --format '{{range \$k, \$v := .NetworkSettings.Networks}}{{\$k}} {{end}}' "\$CID" | sed 's/^/已加入网络：/'
 echo "HTTPS 入口：https://<主机>:\$HTTPS_PORT/"
-if [ -n "\$HTTP_PORT" ]; then echo "HTTP 入口：http://<主机>:\$HTTP_PORT/ （301 跳转到 HTTPS）"; fi
 if [ -n "\$PREV" ] && [ "\$PREV" != "\$IMAGE_REF" ]; then
   echo "上一版本镜像：\$PREV"
   echo "回滚：cd \$DEPLOY_PATH && D4T4GENT_IMAGE=\$PREV docker compose -p \$COMPOSE_PROJECT -f \$COMPOSE_FILE up -d --no-deps data-agent"
@@ -549,7 +557,6 @@ set -eu
 cd '${env.DEPLOY_PATH}'
 COMPOSE='docker compose -p ${env.COMPOSE_PROJECT} -f ${env.COMPOSE_FILE}'
 HTTPS_PORT='${env.HTTPS_PORT}'
-HTTP_PORT='${env.HTTP_PORT}'
 
 CID=\$(\$COMPOSE ps -q data-agent)
 [ -n "\$CID" ] || { echo '应用容器未运行' >&2; exit 1; }
@@ -576,15 +583,6 @@ if command -v openssl >/dev/null 2>&1; then
   else
     echo "端口 \${HTTPS_PORT} 未提供 TLS" >&2
     exit 1
-  fi
-fi
-
-# HTTP 端口只做跳转放行检查，失败不判整体失败。
-if [ -n "\$HTTP_PORT" ]; then
-  if docker exec "\$NGX" wget -q -S -O /dev/null "http://127.0.0.1/healthz" 2>&1 | grep -q '200'; then
-    echo 'http healthz=200 (已放行)'
-  else
-    echo 'http healthz 非 200（不影响 HTTPS）'
   fi
 fi
 
