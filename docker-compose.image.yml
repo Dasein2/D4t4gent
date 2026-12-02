@@ -5,9 +5,9 @@
 #   https       nginx 反向代理，终结 TLS，对外提供 HTTPS
 #
 # 端口：
-#   8443 → HTTPS（可用 D4T4GENT_HTTPS_PORT 覆盖）
-#   80   → HTTP，仅用于 301 跳到 HTTPS（可用 D4T4GENT_HTTP_PORT 覆盖；设为空则需自行删掉该映射）
+#   8786 → HTTPS（可用 D4T4GENT_HTTPS_PORT 覆盖）。这是唯一对外入口。
 #   127.0.0.1:12231 → 应用直连，仅供调试 / SSH 隧道，不对外
+#   不映射 80：宿主机 80 常被其他服务占用，且这里也不需要 HTTP 跳转。
 #
 # 证书（宿主机，相对部署目录）：
 #   ssl/ip.crt   证书
@@ -64,13 +64,13 @@ services:
       start_period: 10s
 
   https:
-    image: ${D4T4GENT_NGINX_IMAGE:-nginx:1.27-alpine}
+    image: ${D4T4GENT_NGINX_IMAGE:-nginx:1.30.8-alpine}
     depends_on:
       data-agent:
         condition: service_healthy
     ports:
-      - "${D4T4GENT_HTTPS_PORT:-8443}:443"
-      - "${D4T4GENT_HTTP_PORT:-80}:80"
+      # 只暴露 HTTPS 一个端口；nginx 配置里也不再监听 80。
+      - "${D4T4GENT_HTTPS_PORT:-8786}:443"
     networks:
       - app_net
     volumes:
