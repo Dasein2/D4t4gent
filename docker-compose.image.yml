@@ -6,14 +6,18 @@
 #   D4T4GENT_IMAGE=<registry>/library/d4t4gent:main-<commit> \
 #     docker compose -f docker-compose.image.yml -p data-agent up -d
 #
-# D4T4GENT_IMAGE must be the tag CI pushed for this revision (never rely on a stale local tag). The
-# file deliberately carries no image-build section: no Dockerfile or source tree exists here.
+# CI supplies three variables and nothing else is edited on the target host:
+#   D4T4GENT_IMAGE   the tag that CI pushed for this revision
+#   D4T4GENT_BIND    host address to publish on (default 127.0.0.1)
+#   D4T4GENT_PORT    host port to publish on (default 8787); the container always listens on 8787
+#   D4T4GENT_NETWORK existing external network to join (default hk2-test_default)
+# The file deliberately carries no image-build section: no Dockerfile or source tree exists here.
 #
-# The published port is bound to loopback on purpose: account mode issues Secure `__Host-` cookies,
+# The published port defaults to loopback on purpose: account mode issues Secure `__Host-` cookies,
 # which a browser only stores over HTTPS, and a direct 0.0.0.0 binding would let any client forge
 # X-Forwarded-For and bypass the login rate limit. Terminate TLS in front of it (see README, or the
 # Caddy/Nginx snippets in docs/) and keep DATA_AGENT_TRUST_PROXY unset unless that proxy is the only
-# way in. Override D4T4GENT_BIND when 8787 is already taken on the host.
+# way in. CI publishes on 0.0.0.0 because the host is reached by IP, not by a local proxy.
 #
 # Set DATA_AGENT_ALLOW_MODEL_EDIT=1 to configure independent channels in the web console.
 # No pi directory mount is required; see docs/model-management.md.
@@ -26,7 +30,13 @@ services:
       DATA_AGENT_HOST: 0.0.0.0
       DATA_AGENT_PORT: "8787"
     ports:
-      - "${D4T4GENT_BIND:-127.0.0.1:8787}:8787"
+      # Publish side only: the image HEALTHCHECK, the CI smoke test and D4T4GENT_PORT read inside the
+      # container stay on 8787 no matter which host port is chosen.
+      - "${D4T4GENT_BIND:-127.0.0.1}:${D4T4GENT_PORT:-8787}:8787"
+    networks:
+      - default
+      # Compose only joins this network, it never creates it; the deploy script checks it exists.
+      - shared
     volumes:
       - data-agent-data:/data
     user: node
@@ -60,3 +70,10 @@ services:
 
 volumes:
   data-agent-data:
+
+networks:
+  shared:
+    # `name` is required: without it Compose would prefix the project name (data-agent_hk2-test_default)
+    # and join nothing.
+    name: ${D4T4GENT_NETWORK:-hk2-test_default}
+    external: true
