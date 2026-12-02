@@ -1,25 +1,32 @@
-# Generic single-host deployment; setup and sizing: docs/deployment.md.
-#   cp .env.example .env.prod   # configure production auth and a stable encryption key
-#   docker compose -p data-agent up -d --build
+# Image-based single-host deployment (CI builds the image, the target host only pulls and runs it).
+# Use this file when docker-compose.yml must not compile the image on the target machine. Setup and
+# sizing: docs/deployment.md.
+#
+#   cp .env.example .env.prod   # configure production auth, a stable encryption key and the model
+#   D4T4GENT_IMAGE=<registry>/library/d4t4gent:main-<commit> \
+#     docker compose -f docker-compose.image.yml -p data-agent up -d
+#
+# D4T4GENT_IMAGE must be the tag CI pushed for this revision (never rely on a stale local tag). The
+# file deliberately carries no image-build section: no Dockerfile or source tree exists here.
 #
 # The published port is bound to loopback on purpose: account mode issues Secure `__Host-` cookies,
 # which a browser only stores over HTTPS, and a direct 0.0.0.0 binding would let any client forge
 # X-Forwarded-For and bypass the login rate limit. Terminate TLS in front of it (see README, or the
 # Caddy/Nginx snippets in docs/) and keep DATA_AGENT_TRUST_PROXY unset unless that proxy is the only
-# way in.
+# way in. Override D4T4GENT_BIND when 8787 is already taken on the host.
 #
 # Set DATA_AGENT_ALLOW_MODEL_EDIT=1 to configure independent channels in the web console.
 # No pi directory mount is required; see docs/model-management.md.
 services:
   data-agent:
-    build: .
+    image: ${D4T4GENT_IMAGE:-39.170.26.156:8443/library/d4t4gent:main}
     env_file: [.env.prod]
     environment:
       DATA_AGENT_DATA_DIR: /data
       DATA_AGENT_HOST: 0.0.0.0
       DATA_AGENT_PORT: "8787"
     ports:
-      - "127.0.0.1:8787:8787"
+      - "${D4T4GENT_BIND:-127.0.0.1:8787}:8787"
     volumes:
       - data-agent-data:/data
     user: node
