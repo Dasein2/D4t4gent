@@ -1,44 +1,40 @@
-# Image-based single-host deployment (CI builds the image, the target host only pulls and runs it).
-# Use this file when docker-compose.yml must not compile the image on the target machine. Setup and
-# sizing: docs/deployment.md.
+# 由 CI（Jenkinsfile）推送的镜像部署：目标机只拉取已构建好的镜像，不在目标机上编译。
 #
-#   cp .env.example .env.prod   # configure production auth, a stable encryption key and the model
-#   D4T4GENT_IMAGE=<registry>/library/d4t4gent:main-<commit> \
-#     docker compose -f docker-compose.image.yml -p data-agent up -d
+# 组成：
+#   data-agent  应用本体，只跑 HTTP（应用无原生 TLS），仅在内部网络暴露 8787
+#   https       nginx 反向代理，终结 TLS，对外提供 HTTPS
 #
-# CI supplies three variables and nothing else is edited on the target host:
-#   D4T4GENT_IMAGE   the tag that CI pushed for this revision
-#   D4T4GENT_BIND    host address to publish on (default 127.0.0.1)
-#   D4T4GENT_PORT    host port to publish on (default 8787); the container always listens on 8787
-#   D4T4GENT_NETWORK existing external network to join (default hk2-test_default)
-# The file deliberately carries no image-build section: no Dockerfile or source tree exists here.
+# 端口：
+#   8443 → HTTPS（可用 D4T4GENT_HTTPS_PORT 覆盖）
+#   80   → HTTP，仅用于 301 跳到 HTTPS（可用 D4T4GENT_HTTP_PORT 覆盖；设为空则需自行删掉该映射）
+#   127.0.0.1:12231 → 应用直连，仅供调试 / SSH 隧道，不对外
 #
-# The published port defaults to loopback on purpose: account mode issues Secure `__Host-` cookies,
-# which a browser only stores over HTTPS, and a direct 0.0.0.0 binding would let any client forge
-# X-Forwarded-For and bypass the login rate limit. Terminate TLS in front of it (see README, or the
-# Caddy/Nginx snippets in docs/) and keep DATA_AGENT_TRUST_PROXY unset unless that proxy is the only
-# way in. CI publishes on 0.0.0.0 because the host is reached by IP, not by a local proxy.
+# 证书（宿主机，相对部署目录）：
+#   ssl/ip.crt   证书
+#   ssl/ip.key   私钥
+# 挂载为只读；路径可用 D4T4GENT_SSL_DIR 覆盖。
 #
-# Set DATA_AGENT_ALLOW_MODEL_EDIT=1 to configure independent channels in the web console.
-# No pi directory mount is required; see docs/model-management.md.
+# 手动用法（在部署目录下执行，目录内需有 .env.prod 与 ssl/）：
+#   D4T4GENT_IMAGE='<仓库>:<tag>' docker compose -p data-agent -f docker-compose.image.yml up -d
+#
+# 注意：
+#   - 数据卷名 data-agent-data 与 docker-compose.yml 相同，配合 -p data-agent 可继续使用已有数据。
+#   - .env.prod 里必须有 DATA_AGENT_TRUST_PROXY=1，否则应用拿不到真实客户端 IP，
+#     登录限流会把所有用户当成同一个来源（nginx 的地址）。
+
 services:
   data-agent:
-    image: ${D4T4GENT_IMAGE:-39.170.26.156:8443/library/d4t4gent:main}
+    image: ${D4T4GENT_IMAGE:?请设置 D4T4GENT_IMAGE，例如 registry.example.com/library/d4t4gent:1-abc1234}
     env_file: [.env.prod]
     environment:
       DATA_AGENT_DATA_DIR: /data
       DATA_AGENT_HOST: 0.0.0.0
       DATA_AGENT_PORT: "8787"
     ports:
-      # Publish side only: the image HEALTHCHECK, the CI smoke test and D4T4GENT_PORT read inside the
-      # container stay on 8787 no matter which host port is chosen.
-      - "${D4T4GENT_BIND:-127.0.0.1}:${D4T4GENT_PORT:-8787}:8787"
+      # 只绑回环：外部访问一律走 https 服务。调试时用 SSH 隧道。
+      - "127.0.0.1:${D4T4GENT_PORT:-12231}:8787"
     networks:
-      # Only the CI-provided external network. The service must not ask Compose for a project-scoped
-      # network: on hosts whose Docker default address pools are exhausted ("all predefined address
-      # pools have been fully subnetted") creating data-agent_default fails and the deploy dies after
-      # a successful pull.
-      - shared
+      - app_net
     volumes:
       - data-agent-data:/data
     user: node
@@ -49,11 +45,7 @@ services:
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
-    # A running task is cancelled on SIGTERM and recorded as TASK_INTERRUPTED, so give it room to
-    # persist that record instead of being killed outright.
     stop_grace_period: 30s
-    # Defaults allow 20 sessions x 512 MB results; without a ceiling a burst of large exports can
-    # take down the host. Size this to the box, not to the application defaults.
     deploy:
       resources:
         limits:
@@ -69,13 +61,56 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 10s
+
+  https:
+    image: ${D4T4GENT_NGINX_IMAGE:-nginx:1.27-alpine}
+    depends_on:
+      data-agent:
+        condition: service_healthy
+    ports:
+      - "${D4T4GENT_HTTPS_PORT:-8443}:443"
+      - "${D4T4GENT_HTTP_PORT:-80}:80"
+    networks:
+      - app_net
+    volumes:
+      - ./deploy/nginx-d4t4gent.conf:/etc/nginx/conf.d/default.conf:ro
+      # 证书目录由运维放在部署目录下，只读挂载。
+      - ${D4T4GENT_SSL_DIR:-./ssl}/ip.crt:/etc/nginx/ssl/ip.crt:ro
+      - ${D4T4GENT_SSL_DIR:-./ssl}/ip.key:/etc/nginx/ssl/ip.key:ro
+    read_only: true
+    tmpfs:
+      # nginx 运行时写入这些目录，只读根文件系统下必须给内存盘。
+      - /var/cache/nginx:size=64m
+      - /var/run:size=8m
+      - /tmp:size=16m
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    stop_grace_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+          cpus: "0.5"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      # 用 https + -k：自签证书无法通过链校验，这里只探活。
+      test: ["CMD", "wget", "-q", "--no-check-certificate", "-O", "/dev/null", "https://127.0.0.1/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  app_net:
+    # hk2-test 项目的网络是预先存在的，Compose 只加入、不创建。
+    external: true
+    name: ${D4T4GENT_NETWORK:-hk2-test_default}
 
 volumes:
   data-agent-data:
-
-networks:
-  shared:
-    # `name` is required: without it Compose would prefix the project name (data-agent_hk2-test_default)
-    # and join nothing.
-    name: ${D4T4GENT_NETWORK:-hk2-test_default}
-    external: true
