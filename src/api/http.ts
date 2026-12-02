@@ -789,6 +789,18 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
   for (const file of ["composer-context.js", "chat-composer.js", "explore.js", "charts.js", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "glossary.js", "sql-library.js", "library-ui.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "business-report.js"]) {
     app.get("/" + file, (_req, res) => { void readFile(new URL(file, webRoot), "utf8").then(code => res.type(file.endsWith("css") ? "text/css" : "application/javascript").send(code), () => res.status(404).end()); });
   }
+  // Brand assets are an explicit allowlist: a fixed filename can never escape `web/brand`.
+  const brandTypes: Record<string, string> = { png: "image/png", svg: "image/svg+xml", ico: "image/x-icon" };
+  for (const file of ["icon-32.png", "icon-180.png", "icon-512.png", "lockup.png", "lockup.svg", "lockup-dark.svg", "lockup-bar.svg", "lockup-bar-dark.svg", "mark.svg", "favicon.ico"]) {
+    app.get("/brand/" + file, (_req, res) => {
+      void readFile(new URL("brand/" + file, webRoot)).then(
+        (data) => res.type(brandTypes[file.slice(file.lastIndexOf(".") + 1)]!).setHeader("cache-control", "public, max-age=3600, must-revalidate").send(data),
+        () => res.status(404).end(),
+      );
+    });
+  }
+  // Browsers ask for /favicon.ico on their own; serve the same ICO the pages link to.
+  app.get("/favicon.ico", (_req, res) => { void readFile(new URL("brand/favicon.ico", webRoot)).then((ico) => res.type("image/x-icon").setHeader("cache-control", "public, max-age=3600, must-revalidate").send(ico), () => res.status(404).end()); });
   // Vendored ECharts: served from this origin so the console needs no CDN and no build step.
   app.get("/vendor/echarts.min.js", (_req, res) => {
     void readFile(new URL("vendor/echarts.min.js", webRoot)).then(

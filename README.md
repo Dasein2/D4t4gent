@@ -1,18 +1,80 @@
-# D4t4gent
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="web/brand/lockup-dark.svg" />
+    <img src="web/brand/lockup.svg" alt="D4t4gent" width="420" />
+  </picture>
+</p>
 
-Headless database-analysis agent service. An HTTP client hands over a connection configuration
-(PostgreSQL, MySQL, Apache Doris or StarRocks, optionally through an SSH jump host) and an analysis
-goal; the service drives a pi agent session that explores the catalog, writes SQL, collects results
-and can persist intermediate views — while source data stays read-only.
+<p align="center">
+  <strong>Ask a business question. Get an audited, read-only SQL answer.</strong><br />
+  Self-hosted database-analysis agent for PostgreSQL, MySQL, Apache Doris and StarRocks.
+</p>
 
-- Agent runtime: [`@earendil-works/pi-coding-agent`](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)
-  (no kernel changes; only public SDK, custom tools and prompt configuration).
-- Database layer: own engine abstraction (`src/db/engines/`), pinned connection, read-only proof,
-  server-side cancellation on a second connection. Per-engine differences are declared as data in
-  `src/db/engines/profiles.ts`; the tool layer never branches on the engine id.
-- Access control: `source_access = read_only` is enforced by the database account **and** a
-  read-only transaction (or, on engines that have none, by analysing the account's grants); the SQL
-  guard is defence in depth, never the only boundary.
+<p align="center">
+  <img alt="Node.js 24 or newer" src="https://img.shields.io/badge/Node.js-%E2%89%A524-339933?logo=nodedotjs&logoColor=white" />
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white" />
+  <img alt="Docker ready" src="https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white" />
+  <img alt="Source access: read-only" src="https://img.shields.io/badge/source%20access-read--only-059669" />
+  <img alt="Model tools: 23" src="https://img.shields.io/badge/model%20tools-23-2563EB" />
+</p>
+
+D4t4gent is a headless analysis service with a browser console. An HTTP client sends a connection
+configuration (optionally through a pinned SSH jump host) and a natural-language goal; the service
+drives a [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) agent session that
+explores the catalog, writes SQL, cites saved results and charts, and keeps every answer traceable.
+The source database stays read-only, and one login never sees another account's connection, glossary
+or saved SQL.
+
+## Highlights
+
+- **Read-only by construction.** `source_access = read_only` is enforced by the database account
+  **and** a read-only transaction (or, on engines that have none, by analysing the account's grants).
+  The SQL guard is defence in depth, never the only boundary.
+- **Evidence, not prose only.** Saved results, SQL, execution time and chart refs are collapsed into
+  an evidence panel, so a number can be traced back to the query that produced it.
+- **Your wording, captured once.** The private **术语库** maps business terms and synonyms to explicit
+  definitions and records which snapshot a task used; the **SQL 库** saves, groups and re-runs
+  read-only queries, including SQL taken from an answer.
+- **Private by default.** Accounts, connections, history, glossaries and SQL libraries are scoped to
+  the account and database connection. Model credentials never reach a model or the browser.
+- **Operable.** Docker image, one data volume, backup/restore guidance, SSE task streaming with
+  resume, query/turn budgets, timeouts and server-side cancellation.
+- **Agent runtime:** only the public SDK, custom tools and prompt configuration — no kernel changes.
+- **Database layer:** own engine abstraction (`src/db/engines/`), pinned connection, declared
+  per-engine profiles (`src/db/engines/profiles.ts`); the tool layer never branches on the engine id.
+
+## Documentation
+
+| Guide | What it covers |
+| --- | --- |
+| [使用与配置说明](docs/readonly-bi-workbench.md) | Workbench, API examples, defaults and limits |
+| [通用服务器部署指南](docs/deployment.md) | Fresh install, HTTPS, resource limits, backups, upgrades |
+| [独立模型管理](docs/model-management.md) | Project-owned model channels, credentials, migration |
+| [术语库与 SQL 库](docs/glossary-and-sql-library-plan.md) | Private libraries, matching rules, accepted scope |
+| [账户管理](docs/账户管理指南.md) | Login, roles, saved connections and private history |
+| [安全模型与验收](docs/readonly-bi-roadmap.md) | Read-only proof, audit boundaries, acceptance record |
+| [工具路由评测](docs/tool-routing-eval.md) | Model tool-routing cases and glossary A/B setup |
+| [体验验收](docs/analysis-experience-acceptance.md) | Answer-quality checks and known limitations |
+
+## Table of contents
+
+- [Highlights](#highlights)
+- [Read-only BI workbench](#read-only-bi-workbench)
+- [Quick start](#quick-start)
+- [Account login and private connections](#account-login-and-private-connections)
+- [Server deployment](#server-deployment)
+- [HTTP API](#http-api)
+- [Experience acceptance](#experience-acceptance)
+- [Agent tools](#agent-tools)
+- [Charts and artifacts](#charts-and-artifacts)
+- [Security model](#security-model)
+- [History and saved connections](#history-and-saved-connections)
+- [Result storage](#result-storage)
+- [Testing](#testing)
+- [Layout](#layout)
+- [Known limitations (P0)](#known-limitations-p0)
+- [Contributing](#contributing)
+- [License](#license)
 
 ## Read-only BI workbench
 
@@ -35,6 +97,10 @@ npm run dev                 # http://127.0.0.1:8787  → web console at / (resta
 
 Model environment variables use the `DATA_AGENT_MODEL_*` prefix on purpose: `PI_*` is already used
 by the pi harness itself and would collide.
+
+> **Brand assets.** Everything in `web/brand/` (SVG and PNG lockups, icons, `favicon.ico`, the social
+> preview) is generated from vector geometry by `scripts/brand/build-brand.mjs`; `logo.png` is the original
+> raster artwork. Edit `scripts/brand/geometry.mjs` and rerun the script (it needs Chrome or Edge; the font tooling is listed in its header).
 
 **Independent model management:** open **模型配置 → 模型管理** to create, edit, test and select
 project-owned channels with multiple models. Credentials and configuration survive restarts without
@@ -676,3 +742,25 @@ tests/                   unit + integration
   PNG renderer, no scheduled refresh and no dashboard composition yet.
 - The console is a debugging surface, not a product UI. Server profiles and history use local
   filesystem storage; production operators must provide backups, retention and suitable access control.
+
+## Contributing
+
+1. `npm install` installs the pinned toolchain; Node.js 24 or newer is required.
+2. `npm run check` type-checks, `npm test` runs the unit/HTTP suite, and `npm run test:integration:local`
+   boots the PGlite fixture for PostgreSQL conformance.
+3. Keep behaviour changes covered by tests and the read-only boundary intact: no new write path to
+   the source database, and no credential in logs, answers or browser storage.
+4. Run the console locally (`npm run dev`) before changing UI behaviour; `tests/console-layout.test.ts`
+   and `tests/workbench-ui.test.ts` guard the layout and module wiring.
+
+Issues and pull requests are welcome. For anything that changes the security model, the storage format
+or the API contract, open an issue first so the migration and rollback path can be reviewed together.
+
+## License
+
+No license file is included in this repository yet, so the code remains "all rights reserved" until a
+license is chosen. Add a `LICENSE` file before distributing the project or accepting outside
+contributions at scale.
+
+Brand artwork in `logo.png` and `web/brand/` is part of this project; do not reuse the marks for an
+unrelated product. The wordmark outlines derive from Montserrat Bold (SIL OFL 1.1).
