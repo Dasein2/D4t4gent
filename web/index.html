@@ -1163,6 +1163,9 @@ function api(path, options = {}) {
 
 function setStatus(id, text, kind) {
   const el = $(id);
+  // A status sink that no longer exists in the markup must not turn into "Cannot set properties of
+  // null" — that replaces the real message with a TypeError nobody can act on.
+  if (!el) { console.warn("[status] missing #" + id + ": " + text); return; }
   el.textContent = text;
   el.className = "status " + (kind || "info");
 }
@@ -2748,7 +2751,9 @@ $("btnSteer").onclick = async () => {
   try { await api("/v1/tasks/" + state.taskId + "/steer", { method: "POST", body: { text } }); } catch (error) { alert(error.message); }
 };
 
-api("/healthz").then((health) => { $("modelBadge").textContent = "model: " + health.model; }).catch(() => {});
+// The header badge was dropped with the modern shell; writing to it (or to any stale id) used to
+// throw "Cannot set properties of null" and mask the real panel status. Keep a liveness probe only.
+api("/healthz").catch(() => {});
 
 $("token").addEventListener("change", () => { saveToken(); void initProfiles(); void loadHistory(); void loadModel(); void loadTools(); });
 
@@ -2831,7 +2836,6 @@ function renderModel(view) {
     '<span class="k">key 文件</span><span title="' + escapeHtml(keyStore(view).path || "") + '">' + escapeHtml(keyStoreText(view)) + "</span>";
   $("btnModelSave").disabled = !view.editable || view.api_key_source === "managed";
   $("btnModelReset").disabled = !view.editable;
-  $("modelBadge").textContent = "model: " + view.provider + "/" + view.model_id;
   // Re-render from the cached catalogue so the active channel stays highlighted without a refetch.
   if (state.channels) renderChannels(state.channels);
   setStatus("modelStatus", view.editable ? "可编辑；保存后新会话生效" : (view.edit_disabled_reason || "只读"), view.editable ? "info" : "err");
