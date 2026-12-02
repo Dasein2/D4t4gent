@@ -1,4 +1,6 @@
-# syntax=docker/dockerfile:1
+# Deliberately no `# syntax=docker/dockerfile:1`: nothing here needs the external frontend image
+# (multi-stage, COPY --chown and HEALTHCHECK are all core syntax), and pinning it makes every build
+# depend on a registry mirror staying up — a 503 there fails the whole pipeline before it starts.
 # `node:sqlite` is still experimental in Node 24 and its API may change between minors, so pin the
 # version instead of tracking `24-alpine`; re-test before bumping.
 FROM node:24.14-alpine AS build
