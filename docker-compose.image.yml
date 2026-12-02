@@ -34,8 +34,10 @@ services:
       # container stay on 8787 no matter which host port is chosen.
       - "${D4T4GENT_BIND:-127.0.0.1}:${D4T4GENT_PORT:-8787}:8787"
     networks:
-      - default
-      # Compose only joins this network, it never creates it; the deploy script checks it exists.
+      # Only the CI-provided external network. The service must not ask Compose for a project-scoped
+      # network: on hosts whose Docker default address pools are exhausted ("all predefined address
+      # pools have been fully subnetted") creating data-agent_default fails and the deploy dies after
+      # a successful pull.
       - shared
     volumes:
       - data-agent-data:/data
