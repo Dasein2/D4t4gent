@@ -326,13 +326,29 @@ export function initAssets({ list, search, toggle, groupButton, onCreateSession,
   // Dragging a saved connection onto a folder is the only way to regroup several assets quickly;
   // the connection's credentials never leave the service, only its group label changes.
   let dragging = null;
+  let draggedRow = null;
+  let dragPreview = null;
   let dropGhost = null;
+  let pendingRender = false;
   function clearDropTargets() {
     for (const node of [...list.querySelectorAll(".asset-drop-target")]) node.classList.remove("asset-drop-target");
   }
   function removeDropGhost() {
     dropGhost?.remove();
     dropGhost = null;
+  }
+  function finishDrag() {
+    dragging = null;
+    draggedRow?.classList.remove("asset-dragging");
+    draggedRow = null;
+    dragPreview?.remove();
+    dragPreview = null;
+    clearDropTargets();
+    removeDropGhost();
+    if (pendingRender) {
+      pendingRender = false;
+      render();
+    }
   }
   // "未分组" only exists while some connection sits there, so offer it as a target while dragging,
   // otherwise a connection dragged out of its folder could never be put back.
@@ -353,24 +369,31 @@ export function initAssets({ list, search, toggle, groupButton, onCreateSession,
   function makeDraggable(rowEl, profile) {
     rowEl.draggable = true;
     rowEl.addEventListener("dragstart", (event) => {
+      finishDrag();
+      menu.close();
       dragging = profile;
+      draggedRow = rowEl;
       rowEl.classList.add("asset-dragging");
       event.dataTransfer.effectAllowed = "move";
       event.dataTransfer.setData("text/plain", profile.name);
+      dragPreview = element("div", "asset-drag-preview", profile.name);
+      dragPreview.setAttribute("aria-hidden", "true");
+      document.body.append(dragPreview);
+      event.dataTransfer.setDragImage(dragPreview, 12, 16);
       ensureDropGhost();
     });
-    rowEl.addEventListener("dragend", () => {
-      dragging = null;
-      rowEl.classList.remove("asset-dragging");
-      clearDropTargets();
-      removeDropGhost();
-    });
+    rowEl.addEventListener("dragend", finishDrag);
   }
   function acceptDrop(node, group) {
     if (!group.key.startsWith("group:")) return;
     const target = group.key === "group:" ? "" : group.key.slice("group:".length);
     node.addEventListener("dragover", (event) => {
       if (!dragging) return;
+      if ((dragging.group || "") === target) {
+        event.dataTransfer.dropEffect = "none";
+        clearDropTargets();
+        return;
+      }
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
       if (!node.classList.contains("asset-drop-target")) {
@@ -386,17 +409,20 @@ export function initAssets({ list, search, toggle, groupButton, onCreateSession,
       if (!dragging) return;
       event.preventDefault();
       const profile = dragging;
-      dragging = null;
-      clearDropTargets();
-      removeDropGhost();
+      finishDrag();
       if ((profile.group || "") === target) return;
+      expanded.set(group.key, true);
       void onMoveToGroup(profile, target);
     });
   }
 
   function render() {
+    if (dragging) {
+      pendingRender = true;
+      return;
+    }
+    finishDrag();
     menu.close(menu.containsFocus());
-    dropGhost = null;
     const focusKey = document.activeElement?.dataset?.assetFocus;
     const query = search.value.trim().toLowerCase();
     const matches = (...parts) => parts.join(" ").toLowerCase().includes(query);

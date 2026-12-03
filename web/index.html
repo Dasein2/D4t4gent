@@ -1500,8 +1500,6 @@ function removeLegacyProfile(name) {
   localStorage.setItem(PROFILE_KEY, JSON.stringify(legacyProfiles().filter((item) => item.name !== name).map(({ localOnly, ...item }) => item)));
 }
 
-// Folders created through the sidebar live in this browser until a connection joins them; from then
-// on the service carries the name, so the same folder shows up on every device that signs in.
 const EXTRA_GROUPS_KEY = "data-agent-asset-groups-v1";
 function extraGroups() {
   try {
@@ -1517,6 +1515,10 @@ function knownGroups() {
     .sort((a, b) => a.localeCompare(b, "zh-CN"));
 }
 
+function rememberConnectionGroups(...names) {
+  localStorage.setItem(EXTRA_GROUPS_KEY, JSON.stringify([...new Set([...extraGroups(), ...names.filter(Boolean)])]));
+}
+
 function fillGroupOptions(current) {
   const select = $("profileGroup");
   const names = knownGroups();
@@ -1527,14 +1529,14 @@ function fillGroupOptions(current) {
 
 async function createConnectionGroup(name) {
   if (knownGroups().includes(name)) throw new Error("已存在同名分组");
-  localStorage.setItem(EXTRA_GROUPS_KEY, JSON.stringify([...new Set([...extraGroups(), name])]));
+  rememberConnectionGroups(name);
   renderAssets();
 }
 
 async function moveConnectionToGroup(profile, group) {
   const target = group || "";
-  if ((profile.group || "") === target) return;
-  if (group) localStorage.setItem(EXTRA_GROUPS_KEY, JSON.stringify([...new Set([...extraGroups(), group])]));
+  const source = profile.group || "";
+  if (source === target) return;
   if (profile.localOnly) {
     const updated = legacyProfiles().map((entry) => entry.name === profile.name ? { ...entry, group: target } : entry);
     localStorage.setItem(PROFILE_KEY, JSON.stringify(updated.map(({ localOnly, ...entry }) => entry)));
@@ -1542,6 +1544,7 @@ async function moveConnectionToGroup(profile, group) {
     // Only the group label moves: the service keeps the stored credentials as they are.
     await api("/v1/connections/profiles/" + encodeURIComponent(profile.name), { method: "PATCH", body: { group: target } });
   }
+  rememberConnectionGroups(source, target);
   await initProfiles();
 }
 
@@ -1555,7 +1558,7 @@ async function deleteConnectionGroup(name) {
 
 async function renameConnectionGroup(from, to) {
   const entries = readProfiles();
-  if (entries.some((profile) => profile.group === to)) throw new Error("已存在同名分组");
+  if (knownGroups().includes(to)) throw new Error("已存在同名分组");
   const members = entries.filter((profile) => (profile.group || "") === from);
   if (!members.length && !extraGroups().includes(from)) throw new Error("找不到该连接分组");
   if (members.some((profile) => !profile.localOnly)) {
@@ -1567,9 +1570,8 @@ async function renameConnectionGroup(from, to) {
       localNames.has(profile.name) && (profile.group || "") === from ? { ...profile, group: to } : profile);
     localStorage.setItem(PROFILE_KEY, JSON.stringify(updated));
   }
-  // Keep the browser's own folder list in step so an emptied folder keeps its new name.
-  const local = extraGroups();
-  if (local.includes(from)) localStorage.setItem(EXTRA_GROUPS_KEY, JSON.stringify([...new Set(local.map((name) => name === from ? to : name))]));
+  const local = extraGroups().filter((name) => name !== from);
+  localStorage.setItem(EXTRA_GROUPS_KEY, JSON.stringify([...new Set([...local, to])]));
   await initProfiles();
 }
 

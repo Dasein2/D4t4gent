@@ -127,8 +127,8 @@ main.assets-collapsed { --asset-width: 48px; }
 /* Dragging a connection onto a folder regroups it; the folder itself is the drop target. */
 .asset-connection > .asset-row[draggable="true"] { cursor: grab; }
 .asset-row.asset-dragging { opacity: .45; }
+.asset-drag-preview { position: fixed; left: -1000px; top: 0; max-width: 220px; padding: 7px 12px; border: 1px solid var(--accent-border); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); box-shadow: var(--shadow-sm); font-size: 13px; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 .asset-group.asset-drop-target > .asset-row > .asset-summary { background: var(--accent-soft); color: var(--accent); }
-.asset-group.asset-drop-target > .asset-row::after { content: "移动到此分组"; margin-left: 6px; color: var(--accent); font-size: 11px; }
 .asset-group.asset-drop-target { border-radius: var(--radius-md); box-shadow: inset 0 0 0 1px var(--accent-border); }
 .asset-group.asset-drop-target > .asset-group-children { background: var(--accent-soft); border-radius: var(--radius-sm); }
 .asset-drop-ghost > .asset-row > .asset-summary { color: var(--muted); cursor: default; }

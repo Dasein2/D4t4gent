@@ -394,10 +394,10 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
       { name: "聚焦提问", run: () => document.querySelector("#goal").focus() },
       { name: "打开图表工作台", run: () => void showDashboard() },
       { name: "刷新数据目录", run: () => void browseCatalog(true) },
-      {
+      ...(!state.account || state.account.role === "admin" ? [{
         name: "模型配置",
         run: () => document.querySelector("#tabModel").click(),
-      },
+      }] : []),
       ...results.map((r) => ({
         name: "结果 · " + (r.label || r.id),
         run: () => openResult(r.id),

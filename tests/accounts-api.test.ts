@@ -90,6 +90,11 @@ test("account cookies isolate profiles and history, and saved credentials suppor
     const bob = await login("bob", "fixture-bob-password");
     await call("/connections", 401, { cookie: bob, headers: { "x-data-agent-account": "admin" } });
     await call("/model/providers", 403, { cookie: bob });
+    await call("/model", 403, { cookie: bob });
+    await call("/model", 403, { cookie: bob, method: "PUT", body: { modelId: "unauthorized-model" } });
+    await call("/model", 403, { cookie: bob, method: "DELETE" });
+    await call("/model/providers/unauthorized", 403, { cookie: bob, method: "PUT", body: {} });
+    await call("/model/select", 403, { cookie: bob, method: "POST", body: { provider: "openai", modelId: "gpt-5.2" } });
     await call("/model/providers", 200, { cookie: admin });
     const profilePath = "/connections/profiles/analytics";
     await call(profilePath, 403, { cookie: admin, method: "PUT", body: { connection }, headers: { "sec-fetch-site": "same-site" } });

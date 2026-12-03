@@ -45,6 +45,65 @@ it("library requests become stale after a session switch or reconnect", async ()
   assert.equal(runInContext("reconnected.isCurrent()", context), false);
 });
 
+it("the command palette exposes model configuration only to administrators and legacy operators", async () => {
+  const source = await readFile(new URL("../web/workbench.js", import.meta.url), "utf8");
+  const start = source.indexOf('  const command = el("dialog", "command-dialog");');
+  const end = source.indexOf('  document.querySelector("#btnTheme")', start);
+  assert.ok(start >= 0 && end > start);
+  const elements = new Map<string, any>();
+  const keyboardHandlers: Array<(event: any) => void> = [];
+  let modelOpens = 0;
+  function element(tag: string, className = "", textContent = "") {
+    const node: any = {
+      tag, className, textContent, value: "", open: false, children: [],
+      setAttribute() {},
+      append(...children: any[]) { this.children.push(...children); },
+      replaceChildren() { this.children = []; },
+      showModal() { this.open = true; },
+      close() { this.open = false; },
+      focus() {},
+      click() { this.onclick?.(); },
+      addEventListener(name: string, handler: () => void) { this["on" + name] = handler; },
+      querySelector() { return this.children[0]; },
+    };
+    if (className) elements.set(className, node);
+    return node;
+  }
+  const trigger = element("button");
+  const state: { account: { username: string; role: string } | null; sessions: unknown[] } = {
+    account: { username: "bob", role: "user" }, sessions: [],
+  };
+  const context = createContext({
+    state, results: [], el: element,
+    document: {
+      body: { append() {} },
+      querySelector: (selector: string) => selector === "#btnCommands" ? trigger : { click: () => { modelOpens++; } },
+      addEventListener: (name: string, handler: (event: any) => void) => {
+        if (name === "keydown") keyboardHandlers.push(handler);
+      },
+    },
+  });
+  runInContext(source.slice(start, end), context);
+  const labels = () => elements.get("command-list").children.map((item: any) => item.textContent) as string[];
+  trigger.click();
+  assert.deepEqual(labels(), ["聚焦提问", "打开图表工作台", "刷新数据目录"]);
+  let prevented = false;
+  elements.get("command-dialog").close();
+  keyboardHandlers[0]!({ ctrlKey: true, key: "k", preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(labels().includes("模型配置"), false);
+  state.account = { username: "admin", role: "admin" };
+  trigger.click();
+  elements.get("command-list").children.find((item: any) => item.textContent === "模型配置").click();
+  assert.equal(modelOpens, 1);
+  state.account = { username: "bob", role: "user" };
+  trigger.click();
+  assert.equal(labels().includes("模型配置"), false);
+  state.account = null;
+  trigger.click();
+  assert.equal(labels().includes("模型配置"), true);
+});
+
 it("catalog qualifies names using the engine delimiter and escapes embedded delimiters", async () => {
   const source = await readFile(new URL("../web/catalog.js", import.meta.url), "utf8");
   const context = createContext();
