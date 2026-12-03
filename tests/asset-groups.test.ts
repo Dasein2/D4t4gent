@@ -42,6 +42,7 @@ function workspace(options: {
   browser?: Profile[];
   groups?: string[];
   storage?: Map<string, string>;
+  account?: string;
 } = {}) {
   const storage = options.storage ?? new Map([
     [profileKey, JSON.stringify(options.browser ?? [])],
@@ -50,7 +51,9 @@ function workspace(options: {
   let server = structuredClone(options.server ?? []);
   let failure: Error | undefined;
   const requests: Request[] = [];
-  const state = { account: null, profiles: structuredClone(server) };
+  const state: { account: { username: string } | null; profiles: Profile[] } = {
+    account: options.account ? { username: options.account } : null, profiles: structuredClone(server),
+  };
   const context = createContext({
     state,
     localStorage: {
@@ -88,6 +91,7 @@ function workspace(options: {
     },
     rename: (from: string, to: string) => call("renameConnectionGroup", from, to),
     delete: (name: string) => call("deleteConnectionGroup", name),
+    create: (name: string) => call("createConnectionGroup", name),
     tree: () => JSON.parse(runInContext(`JSON.stringify(buildAssetGroups(readProfiles(), [], new Set(), new Set(), extraGroups())
       .map(group => ({ key: group.key, title: group.title, connections: group.assets.map(asset => asset.title) })))`, context)) as Group[],
     reload: () => workspace({ server, storage }),
@@ -175,6 +179,20 @@ test("only explicitly deleting an emptied folder removes it after reload", async
   await assert.rejects(view.delete("目标分组"), /分组内还有连接/);
   await view.delete("来源分组");
   assert.deepEqual(view.reload().tree(), [{ key: "group:目标分组", title: "目标分组", connections: [saved.name] }]);
+});
+
+test("empty folders are stored per account, so another login in the same browser never sees or deletes them", async () => {
+  const storage = new Map<string, string>();
+  const admin = workspace({ storage, account: "admin" });
+  const analyst = workspace({ storage, account: "analyst" });
+  await admin.create("管理员分组");
+  assert.deepEqual(analyst.tree(), []);
+  await analyst.create("分析师分组");
+  assert.deepEqual(admin.tree().map((group) => group.title), ["管理员分组"]);
+  await admin.delete("管理员分组");
+  assert.deepEqual(admin.tree(), []);
+  assert.deepEqual(analyst.tree().map((group) => group.title), ["分析师分组"]);
+  assert.ok(![...storage.keys()].includes(groupKey), "an account never writes the shared unscoped key");
 });
 
 test("renaming a folder to an existing empty folder rejects without changing either folder", async () => {

@@ -85,7 +85,10 @@ export function initChatComposer({ api, state, context, applySession, onError, o
   let reply;
   let editing = false, previousDraft = "", switching = false, submitting = false, opening = 0, thinking = false;
   let catalog = [], scope = "enabled", stars = new Set();
-  try { stars = new Set(JSON.parse(localStorage.getItem("data-agent-model-prefs") || "[]")); } catch { /* optional storage */ }
+  // Favourites live in browser storage, so they are keyed by account like the asset pins.
+  const prefsKey = () => state.account ? "data-agent-model-prefs:" + encodeURIComponent(state.account.username) : "data-agent-model-prefs";
+  const loadStars = () => { try { stars = new Set(JSON.parse(localStorage.getItem(prefsKey()) || "[]")); } catch { stars = new Set(); } };
+  loadStars();
   const key = (provider, model) => JSON.stringify([provider, model]);
   const popover = $("modelPopover"), search = $("modelSearch"), list = $("modelChoices");
   const thinkChip = $("btnThinking"), thinkPopover = $("thinkingPopover"), thinkList = $("thinkingChoices"), thinkNote = $("thinkingNote");
@@ -297,7 +300,7 @@ export function initChatComposer({ api, state, context, applySession, onError, o
         star.onclick = () => {
           const id = key(channel.id, model.id);
           if (stars.has(id)) stars.delete(id); else stars.add(id);
-          try { localStorage.setItem("data-agent-model-prefs", JSON.stringify([...stars])); } catch { /* optional */ }
+          try { localStorage.setItem(prefsKey(), JSON.stringify([...stars])); } catch { /* optional */ }
           renderChoices();
         };
         row.append(option, star); list.append(row);
@@ -342,6 +345,7 @@ export function initChatComposer({ api, state, context, applySession, onError, o
     if (!canChoose()) return;
     if (!popover.hidden) { search.focus(); return; }
     const version = ++opening;
+    loadStars();
     catalog = [];
     popover.hidden = false; chip.setAttribute("aria-expanded", "true");
     search.value = ""; list.replaceChildren(el("p", "muted", "读取模型…")); search.focus();

@@ -266,6 +266,9 @@ export function initAssets({ list, search, toggle, groupButton, onCreateSession,
   // Folders that hold no saved connection yet; they still belong in the tree so a drag has a target.
   let extraGroups = [];
   const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" });
+  // Pins live in browser storage, so they are keyed by account: another login in this browser must not inherit or change them.
+  let pinScope = "";
+  const scoped = (key) => pinScope ? key + ":" + encodeURIComponent(pinScope) : key;
   const pinnedGroupsKey = "data-agent-pinned-group-keys";
   function storedPins(key) {
     try {
@@ -273,17 +276,24 @@ export function initAssets({ list, search, toggle, groupButton, onCreateSession,
       return Array.isArray(value) ? value.filter((name) => typeof name === "string") : null;
     } catch { return null; }
   }
-  const pinnedGroups = new Set(storedPins(pinnedGroupsKey) ??
-    (storedPins("data-agent-pinned-groups") ?? []).map((name) => "group:" + name));
+  const pinnedGroups = new Set(), pinnedSessions = new Set();
   const pinnedSessionsKey = "data-agent-pinned-session-ids";
-  const pinnedSessions = new Set(storedPins(pinnedSessionsKey) ?? []);
+  function loadPins() {
+    pinnedGroups.clear(); pinnedSessions.clear();
+    // The pre-account keys only seed the unscoped (no-login) workspace; an account never inherits them.
+    const stored = storedPins(scoped(pinnedGroupsKey)) ??
+      (pinScope ? [] : (storedPins("data-agent-pinned-groups") ?? []).map((name) => "group:" + name));
+    for (const key of stored) pinnedGroups.add(key);
+    for (const id of storedPins(scoped(pinnedSessionsKey)) ?? []) pinnedSessions.add(id);
+  }
+  loadPins();
 
   function savePinnedSessions() {
-    try { localStorage.setItem(pinnedSessionsKey, JSON.stringify([...pinnedSessions])); } catch { /* keep session-local state */ }
+    try { localStorage.setItem(scoped(pinnedSessionsKey),JSON.stringify([...pinnedSessions])); } catch { /* keep session-local state */ }
   }
 
   function refreshPins() {
-    try { localStorage.setItem(pinnedGroupsKey, JSON.stringify([...pinnedGroups])); } catch { /* keep session-local state */ }
+    try { localStorage.setItem(scoped(pinnedGroupsKey),JSON.stringify([...pinnedGroups])); } catch { /* keep session-local state */ }
     savePinnedSessions();
     groups = buildAssetGroups(profiles, sessions, pinnedGroups, pinnedSessions, extraGroups);
     render();
@@ -538,6 +548,7 @@ export function initAssets({ list, search, toggle, groupButton, onCreateSession,
   return {
     update(nextProfiles, nextSessions, options = {}) {
       const next = options.selected;
+      if ((options.scope ?? "") !== pinScope) { pinScope = options.scope ?? ""; loadPins(); }
       profiles = nextProfiles;
       sessions = nextSessions;
       extraGroups = options.groups || [];

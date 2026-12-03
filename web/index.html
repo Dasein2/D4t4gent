@@ -1314,6 +1314,7 @@ function renderAssets() {
     selected: state.sessionId,
     unreadSessions: state.unreadSessions,
     groups: extraGroups(),
+    scope: state.account?.username ?? "",
     error: [state.profileError, state.historyError].filter(Boolean).join(" · "),
   });
 }
@@ -1501,9 +1502,11 @@ function removeLegacyProfile(name) {
 }
 
 const EXTRA_GROUPS_KEY = "data-agent-asset-groups-v1";
+// Empty folders exist only in this browser's storage, so the key carries the account: two logins on one browser must not share or delete each other's folders.
+const groupsStorageKey = () => state.account ? EXTRA_GROUPS_KEY + ":" + encodeURIComponent(state.account.username) : EXTRA_GROUPS_KEY;
 function extraGroups() {
   try {
-    const parsed = JSON.parse(localStorage.getItem(EXTRA_GROUPS_KEY) || "[]");
+    const parsed = JSON.parse(localStorage.getItem(groupsStorageKey()) || "[]");
     return Array.isArray(parsed) ? parsed.filter((name) => typeof name === "string" && name.trim()) : [];
   } catch {
     return [];
@@ -1516,7 +1519,7 @@ function knownGroups() {
 }
 
 function rememberConnectionGroups(...names) {
-  localStorage.setItem(EXTRA_GROUPS_KEY, JSON.stringify([...new Set([...extraGroups(), ...names.filter(Boolean)])]));
+  localStorage.setItem(groupsStorageKey(), JSON.stringify([...new Set([...extraGroups(), ...names.filter(Boolean)])]));
 }
 
 function fillGroupOptions(current) {
@@ -1552,7 +1555,7 @@ async function deleteConnectionGroup(name) {
   if (readProfiles().some((profile) => (profile.group || "") === name)) {
     throw new Error("分组内还有连接，请先把它们移到其他分组");
   }
-  localStorage.setItem(EXTRA_GROUPS_KEY, JSON.stringify(extraGroups().filter((group) => group !== name)));
+  localStorage.setItem(groupsStorageKey(), JSON.stringify(extraGroups().filter((group) => group !== name)));
   renderAssets();
 }
 
@@ -1571,7 +1574,7 @@ async function renameConnectionGroup(from, to) {
     localStorage.setItem(PROFILE_KEY, JSON.stringify(updated));
   }
   const local = extraGroups().filter((name) => name !== from);
-  localStorage.setItem(EXTRA_GROUPS_KEY, JSON.stringify([...new Set([...local, to])]));
+  localStorage.setItem(groupsStorageKey(), JSON.stringify([...new Set([...local, to])]));
   await initProfiles();
 }
 
