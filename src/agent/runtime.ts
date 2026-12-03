@@ -16,6 +16,7 @@ import type { SourceRequest } from "../db/source-operations.js";
 import { AppError, isAppError } from "../errors.js";
 import type { ResultStore } from "../results/store.js";
 import type { ArtifactService } from "../artifacts/service.js";
+import type { DiagramArtifact, DiagramRequest } from "../artifacts/diagram-types.js";
 import { buildSystemPrompt } from "./prompts.js";
 import { createDatabaseTools, selectTools, toolCatalog, SOURCE_TOOLS, type ToolInfo, type ToolRuntime } from "./tools.js";
 import { EventBroker, type TaskEvent } from "./events.js";
@@ -66,6 +67,7 @@ export interface TaskRecord {
   business_results?: string[];
   /** Chart artifacts produced by this task, in creation order. */
   artifacts?: string[];
+  diagrams?: string[];
   /** Last non-empty assistant message; the report a polling client can read without SSE. */
   answer?: string;
   /** UI execution-process summary; optional for older saved tasks. */
@@ -144,6 +146,7 @@ export class AnalysisSession {
     app: AppConfig;
     results: ResultStore;
     artifacts: ArtifactService;
+    createDiagram?: (sessionId: string, request: DiagramRequest) => Promise<DiagramArtifact>;
     model: ModelHandle;
     broker: EventBroker;
     ownerKey: string;
@@ -169,6 +172,7 @@ export class AnalysisSession {
         db,
         budgets: app.budgets,
         artifacts: options.artifacts,
+        createDiagram: options.createDiagram ? request => options.createDiagram!(db.id, request) : undefined,
         currentTaskId: () => sessionRef.current?.id,
         targetScope: () => sessionRef.current?.context?.target_scope,
         taskStatus: () => (sessionRef.current ? { ...sessionRef.current, max_turns: sessionRef.current.max_turns ?? app.budgets.maxTurns } : { status: "idle" }),
@@ -781,6 +785,8 @@ export class AnalysisSession {
     this.saveTask(task);
     this.broker.publish(task.id, "task_finished", {
       status: task.status,
+      started_at: task.started_at,
+      finished_at: task.finished_at,
       // Carried on the terminal event so a client that attached late (or missed deltas) can still
       // render the report without a second request.
       answer: task.answer ?? "",
@@ -802,6 +808,7 @@ export class AnalysisSession {
       source_requests: task.source_requests,
       source_recovery: task.source_recovery,
       artifacts: task.artifacts ?? [],
+      diagrams: task.diagrams ?? [],
     });
   }
 
@@ -926,7 +933,7 @@ export class AnalysisSession {
       case "tool_execution_end": {
         const result = event.result as { content?: Array<{ type?: string; text?: string }>; details?: unknown } | undefined;
         const output = result?.content?.find((part) => part.type === "text")?.text;
-        const details = result?.details as { code?: string; chart_id?: unknown; source_blocked?: boolean } | undefined;
+        const details = result?.details as { code?: string; chart_id?: unknown; diagram_id?: unknown; source_blocked?: boolean } | undefined;
         const chartId = details?.chart_id;
         this.sourceInFlight.delete(event.toolCallId);
         if (!task.source_recovery && SOURCE_TOOLS.has(event.toolName) &&
@@ -937,6 +944,10 @@ export class AnalysisSession {
         }
         if (["chart_create", "chart_revise"].includes(event.toolName) && !event.isError && typeof chartId === "string") {
           task.artifacts = [...new Set([...(task.artifacts ?? []), chartId])];
+          this.saveTask(task);
+        }
+        if (["erd_create", "analysis_diagram"].includes(event.toolName) && !event.isError && typeof details?.diagram_id === "string") {
+          task.diagrams = [...new Set([...(task.diagrams ?? []), details.diagram_id])];
           this.saveTask(task);
         }
         this.broker.publish(task.id, "tool_finished", {

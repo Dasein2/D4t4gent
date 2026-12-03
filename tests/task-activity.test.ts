@@ -117,6 +117,7 @@ for (const status of ["succeeded", "failed", "cancelled", "incomplete"]) {
       composer: { setSource(_body: Element, source: string) { copied = source; }, update() {} },
       ensureAssistant() {}, closeSegment() {}, isNearBottom: () => false, renderMarkdown: (s: string) => s,
       renderAnswer(node: Element, source: string) { node.className = "text final"; node.textContent = source; }, attachResultEvidence() {}, openResult() {},
+      diagrams: { attachTask() {} },
       statusNote: (s: string) => { const note = new Element("div"); note.textContent = s; return note; },
       renderArtifactInto() {},
     });
@@ -154,7 +155,9 @@ for (const kind of ["follow_up", "intent_confirmation"]) for (const freeText of 
     dataset: {}, style: {}, value: "", scrollHeight: 32, classList: { toggle() {} },
     addEventListener() {}, querySelectorAll() { return []; }, setAttribute() {}, focus() { focused = true; },
   };
+  const diagrams: unknown[] = [];
   const context = createContext({ state, question, pendingSessionId: null, submittingTask: false,
+    diagrams: { generate: (request: unknown) => diagrams.push(request) },
     document: { getElementById: $, createElement: (tag: string) => new Element(tag), addEventListener() {} }, $,
     isNearBottom: () => false, ensureAssistant() {}, closeSegment() {},
     api: async (path: string, options: unknown) => {
@@ -173,7 +176,13 @@ for (const kind of ["follow_up", "intent_confirmation"]) for (const freeText of 
   assert.equal(elements.taskPill.textContent, "等待回答");
   assert.ok(host.textContent.includes(kind === "intent_confirmation" ? "需求确认" : "需要你确认"));
   assert.ok(!host.textContent.includes("确认并开始分析"));
-  const choices = host.querySelectorAll("button");
+  const buttons = host.querySelectorAll("button");
+  const metric = buttons.find(button => button.textContent === "查看口径图");
+  assert.ok(metric);
+  metric.onclick!();
+  assert.equal(diagrams.length, 1);
+  assert.equal(requests.length, 0);
+  const choices = buttons.filter(button => button.className === "clarification-choice");
   assert.deepEqual(choices.map(button => button.textContent), ["按支付时间", "按下单时间", "其他／补充"]);
   assert.ok(choices.every(button => button.className === "clarification-choice"));
   assert.ok(choices.every(button => button.dataset.selected === undefined), "no answer is preselected");
@@ -217,7 +226,7 @@ for (const kind of ["follow_up", "intent_confirmation"]) for (const freeText of 
   } };
   assert.equal(JSON.stringify(requests), JSON.stringify(failFirst ? [request, request] : [request]));
   assert.match(host.textContent, /已确认：按支付时间/);
-  assert.equal(host.querySelectorAll("button").length, 0);
+  assert.deepEqual(host.querySelectorAll("button").map(button => button.textContent), ["查看口径图"]);
   assert.equal(state.pendingQuestion, null);
   assert.equal(elements.goal.value, "保留原草稿");
   assert.equal(elements.btnSend.hidden, true, "the existing task resumes instead of starting a new task");

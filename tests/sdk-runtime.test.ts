@@ -391,7 +391,7 @@ it("serves scoped business documents and projects only the active revision into 
     const liveTools = (await request(`/v1/tools?session_id=${session.id}`, 200)).tools;
     const liveNames = liveTools.map((t: any) => t.name).sort();
     const catalogue = (await request("/v1/tools", 200)).tools;
-    assert.equal(catalogue.length, 25);
+    assert.equal(catalogue.length, 27);
     assert.ok(catalogue.every((tool: { name: string }) => !tool.name.startsWith("business_")));
     assert.deepEqual(liveNames, catalogue.map((t: any) => t.name).filter((name: string) => !name.startsWith("dataset_")).sort());
     assert.deepEqual(requests.at(-1).tools.map((t: any) => t.function.name).sort(), liveNames);

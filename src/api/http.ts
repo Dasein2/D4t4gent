@@ -27,6 +27,8 @@ import { SqlDraft } from "../sql-library/types.js";
 import { ProviderWrite, ProviderId } from "../agent/provider-store.js";
 import { accountAuth } from "./account-auth.js";
 import { auditLibrary } from "../audit.js";
+import { DiagramRequest } from "../artifacts/diagram-types.js";
+import { diagramResponsePolicy } from "../artifacts/diagram-renderer.js";
 
 interface RequestIdentity {
   ownerKey: string;
@@ -612,6 +614,34 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
 
   // ----------------------------------------------------------------- artifacts
 
+  app.post("/v1/sessions/:id/diagrams", async (req, res) => {
+    const artifact = await service.createDiagram(req.params.id, ownerOf(req), DiagramRequest.parse(req.body));
+    res.status(201).json({ artifact });
+  });
+  app.get("/v1/sessions/:id/diagrams", async (req, res) => {
+    service.sessionSnapshot(req.params.id, ownerOf(req));
+    res.json({ diagrams: await service.diagrams.renderer.list(req.params.id) });
+  });
+  app.get("/v1/sessions/:id/diagrams/:diagramId", async (req, res) => {
+    service.sessionSnapshot(req.params.id, ownerOf(req));
+    res.json({ artifact: await service.diagrams.renderer.get(req.params.id, req.params.diagramId) });
+  });
+  app.get("/v1/sessions/:id/diagrams/:diagramId/:file", async (req, res) => {
+    service.sessionSnapshot(req.params.id, ownerOf(req));
+    const file = z.enum(["html", "source"]).parse(req.params.file);
+    const renderer = service.diagrams.renderer;
+    const compressed = file === "html" && req.acceptsEncodings("gzip", "identity") === "gzip"
+      ? await renderer.readCompressed(req.params.id, req.params.diagramId) : undefined;
+    const document = compressed ?? await renderer.read(req.params.id, req.params.diagramId, file);
+    if (file === "html") {
+      res.vary("Accept-Encoding");
+      res.setHeader("content-security-policy", diagramResponsePolicy);
+      if (compressed) res.setHeader("content-encoding", "gzip");
+    }
+    res.setHeader("content-disposition", contentDisposition(`${document.artifact.kind}-${document.artifact.id.slice(4, 12)}.${document.name.split(".").slice(1).join(".")}`));
+    res.type(file === "html" ? "html" : "application/json").send(document.body);
+  });
+
   app.get("/v1/sessions/:id/artifacts", async (req, res) => {
     res.json({ artifacts: await service.listArtifacts(req.params.id, ownerOf(req)) });
   });
@@ -793,7 +823,7 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
       () => res.status(404).end(),
     );
   });
-  for (const file of ["composer-context.js", "chat-composer.js", "explore.js", "charts.js", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "glossary.js", "sql-library.js", "library-ui.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "business-report.js"]) {
+  for (const file of ["composer-context.js", "chat-composer.js", "explore.js", "charts.js", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "glossary.js", "sql-library.js", "library-ui.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "business-report.js", "diagrams.js", "diagrams.css"]) {
     app.get("/" + file, (_req, res) => { void readFile(new URL(file, webRoot), "utf8").then(code => res.type(file.endsWith("css") ? "text/css" : "application/javascript").send(code), () => res.status(404).end()); });
   }
   // Brand assets are an explicit allowlist: a fixed filename can never escape `web/brand`.

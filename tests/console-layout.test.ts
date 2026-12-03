@@ -176,6 +176,7 @@ function historyHarness() {
     },
     renderMarkdown: (text: string) => text,
     renderAnswer(node: any, source: string) { node.innerHTML = source; }, attachResultEvidence() {}, openResult() {},
+    diagrams: { attachTask() {} },
     applySession() {}, renderAssets() {}, streamTask() {}, sqlEvidenceAction() {},
     renderArtifactInto() { return Promise.resolve(); },
     requestAnimationFrame: (callback: () => void) => frames.push(callback),

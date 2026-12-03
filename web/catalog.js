@@ -21,7 +21,7 @@ export function qualifiedTableName(engine, schema, name) {
   return [schema, name].map((value) => quote + value.replaceAll(quote, quote + quote) + quote).join(".");
 }
 
-export function initCatalog({ api, state, panel, reveal }) {
+export function initCatalog({ api, state, panel, reveal, openErd }) {
   const heading = make("div", "catalog-heading");
   const title = make("h3", "", "数据库目录");
   const refresh = button("↻", "ghost catalog-refresh");
@@ -52,7 +52,20 @@ export function initCatalog({ api, state, panel, reveal }) {
   const tree = make("div", "catalog-tree"), results = make("div", "catalog-results");
   results.hidden = true;
   body.append(tree, results);
-  panel.append(heading, source, tools, fieldToggle, status, body);
+  const pick = button("选表画关系图", "ghost catalog-fields");
+  pick.setAttribute("aria-pressed", "false");
+  const erdBar = make("div", "catalog-erd-bar");
+  erdBar.hidden = true;
+  const count = make("span", "catalog-erd-count", "已选 0 / 15");
+  count.setAttribute("aria-live", "polite");
+  const neighbors = make("input");
+  neighbors.type = "checkbox";
+  const neighborsLabel = make("label", "", "扩展引用表");
+  neighborsLabel.prepend(neighbors);
+  const draw = button("生成关系图", "primary"), clear = button("清空");
+  const picks = make("div", "catalog-erd-selected");
+  erdBar.append(count, neighborsLabel, draw, clear, picks);
+  panel.append(heading, source, tools, fieldToggle, pick, erdBar, status, body);
 
   const drawer = make("dialog", "catalog-drawer");
   drawer.setAttribute("aria-labelledby", "catalog-object-title");
@@ -66,7 +79,8 @@ export function initCatalog({ api, state, panel, reveal }) {
   header.append(detailHeading, close);
   const actions = make("div", "catalog-detail-actions");
   const copy = button("复制完整表名"), ask = button("针对这张表提问", "primary");
-  actions.append(copy, ask);
+  const drawOne = button("查看关系图");
+  actions.append(copy, ask, drawOne);
   const detailStatus = make("p", "catalog-status");
   detailStatus.setAttribute("role", "status");
   const detailTabs = make("div", "catalog-detail-tabs");
@@ -79,6 +93,9 @@ export function initCatalog({ api, state, panel, reveal }) {
   let identity, key, ready = false, view, connection, run = new AbortController();
   let selected, detailRun, detailReturn, debounce, query = "", found = pageState(), treeScroll = 0, deep = false;
   let loadingScopes = false, scopeError = "", refreshPages = false;
+  let picking = false;
+  const picked = new Map();
+  const canDraw = () => ready && Boolean(openErd) && ["postgres", "mysql"].includes(state.session?.engine);
   const groups = new Map();
   const searchKey = (offset) => JSON.stringify([deep ? primaryScope() : null, view.type, query, offset]);
   const canBrowse = () => ready || Boolean(view?.loadedAt);
@@ -88,6 +105,40 @@ export function initCatalog({ api, state, panel, reveal }) {
   const url = (suffix, params) => `/v1/sessions/${encodeURIComponent(state.sessionId)}/${suffix}${params ? "?" + new URLSearchParams(params) : ""}`;
   const persistScroll = () => { if (view && !query) view.scroll = body.scrollTop; };
   body.addEventListener("scroll", persistScroll);
+
+  function reflectPick() {
+    pick.hidden = !canDraw();
+    pick.setAttribute("aria-pressed", String(picking));
+    pick.textContent = picking ? "结束选表" : "选表画关系图";
+    erdBar.hidden = !picking || !canDraw();
+    draw.disabled = !picked.size;
+    clear.disabled = !picked.size;
+    count.textContent = `已选 ${picked.size} / 15`;
+    picks.replaceChildren(...[...picked].map(([id, object]) => {
+      const chip = button(`${object.schema}.${object.name} ×`);
+      chip.setAttribute("aria-label", `移除 ${object.schema}.${object.name}`);
+      chip.onclick = () => { picked.delete(id); reflectPick(); };
+      return chip;
+    }));
+    for (const row of body.querySelectorAll(".catalog-object")) reflectRowPick(row);
+  }
+  function reflectRowPick(row) {
+    row.toggleAttribute("data-erd-picker", picking);
+    const pickedRow = picked.has(row.dataset.object);
+    if (picking) row.dataset.erdSelected = String(pickedRow);
+    else delete row.dataset.erdSelected;
+    row.setAttribute("aria-pressed", String(picking ? pickedRow : selected === row.dataset.object));
+  }
+  pick.onclick = () => {
+    picking = !picking;
+    if (picking) closeObject(false);
+    else picked.clear();
+    reflectPick();
+  };
+  clear.onclick = () => { picked.clear(); reflectPick(); };
+  draw.onclick = () => {
+    if (canDraw() && picked.size) openErd([...picked.values()], neighbors.checked ? 1 : 0);
+  };
 
   function updateStatus() {
     refresh.disabled = !ready || loadingScopes;
@@ -117,7 +168,7 @@ export function initCatalog({ api, state, panel, reveal }) {
     const [icon, kind] = kinds[object.kind] || ["◇", "对象"];
     const row = button(undefined, "catalog-object");
     row.dataset.object = objectKey(object);
-    row.setAttribute("aria-pressed", String(selected === row.dataset.object));
+    reflectRowPick(row);
     row.setAttribute("aria-label", `${qualified} · ${kind}`);
     row.title = [qualified, kind, object.comment].filter(Boolean).join(" · ");
     const glyph = make("span", "catalog-icon", icon);
@@ -136,7 +187,13 @@ export function initCatalog({ api, state, panel, reveal }) {
       }
     }
     row.append(glyph, labels);
-    row.onclick = () => openObject(object, row, fromSearch && object.match === "column" ? query : "");
+    row.onclick = () => {
+      if (!picking) return openObject(object, row, fromSearch && object.match === "column" ? query : "");
+      if (object.kind === "sequence") return;
+      if (picked.has(row.dataset.object)) picked.delete(row.dataset.object);
+      else if (picked.size < 15) picked.set(row.dataset.object, { schema: object.schema, name: object.name });
+      reflectPick();
+    };
     return row;
   }
 
@@ -338,6 +395,10 @@ export function initCatalog({ api, state, panel, reveal }) {
     key = nextKey;
     ready = nextReady;
     connection = nextConnection;
+    picking = false;
+    picked.clear();
+    neighbors.checked = false;
+    reflectPick();
     view = key ? snapshots.get(key) : null;
     if (key && !view) {
       view = { type: "", scopes: [], tableCounts: null, primary: "", open: new Set(), pages: new Map(), searchPages: new Map(), details: new Map(), scroll: 0, loadedAt: 0, connectedAt: nextConnection };
@@ -439,6 +500,11 @@ export function initCatalog({ api, state, panel, reveal }) {
     detailTabs.replaceChildren();
     detailBody.replaceChildren(make("p", "catalog-detail-empty", "读取对象详情…"));
     ask.disabled = !ready || object.kind === "sequence";
+    drawOne.hidden = !canDraw() || object.kind === "sequence";
+    drawOne.onclick = () => {
+      closeObject(false);
+      openErd?.([{ schema: object.schema, name: object.name }], 1);
+    };
     ask.onclick = () => {
       const goal = document.querySelector("#goal");
       const prefix = `请分析 ${fullName}：`;

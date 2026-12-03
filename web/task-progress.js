@@ -8,6 +8,7 @@ export function toolProgressLabel(tool) {
   if (discovery.has(tool)) return "正在了解相关数据";
   if (tool === "analysis_plan") return "正在确定指标口径";
   if (tool === "analysis_review") return "正在核对结论依据";
+  if (tool === "erd_create" || tool === "analysis_diagram") return "正在生成分析图";
   if (tool === "query_explain") return "正在检查查询成本";
   if (tool === "query_execute") return "正在查询数据";
   if (local.has(tool)) return "正在核对和计算结果";
