@@ -562,6 +562,7 @@
   }
 </style>
 <link rel="stylesheet" href="/workbench.css" />
+<link rel="stylesheet" href="/diagrams.css" />
 </head>
 <body data-auth-locked>
 <section class="panel" id="accountGate" aria-labelledby="accountTitle">
@@ -950,6 +951,7 @@ import { createExplorer } from "/explore.js";
 import { initWorkbench } from "/workbench.js";
 import { initRailResize } from "/rail-resize.js";
 import { createCharts } from "/charts.js";
+import { createDiagramViewer } from "/diagrams.js";
 import { createBusinessReports } from "/business-report.js";
 import { initAssets, sessionTitle } from "/assets.js";
 import { initComposerContext } from "/composer-context.js";
@@ -992,10 +994,15 @@ const state = {
   lastTextNode: null,
   trailingText: false,
 };
-const { downloadFile, artifactTable, buildChartCard, renderArtifactInto, ensureEcharts } = createCharts({ api, state, authHeaders, escapeHtml, cellToString, openRef, refreshContext: () => workbench.refreshContext() });
+const { downloadFile, artifactTable, buildChartCard, renderArtifactInto, ensureEcharts } = createCharts({
+  api, state, authHeaders, escapeHtml, cellToString, openRef, refreshContext: () => workbench.refreshContext(),
+  openLineage: artifact => diagrams.generate({ kind: "lineage", target: { type: "chart", id: artifact.id } }, artifact.session_id),
+});
 const exploreResult = createExplorer({ api, downloadFile, refreshContext: () => workbench.refreshContext() });
 const renderBusinessReport = createBusinessReports({ api, openRef, ensureEcharts });
-const workbench = initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport, openSource: openSqlSource });
+const diagrams = createDiagramViewer({ api, state, authHeaders, openResult, openRef, renderChart: renderArtifactInto,
+  onCreated: session => workbench.refreshDiagrams(session) });
+const workbench = initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport, openSource: openSqlSource, diagrams });
 // Both rails resize from their seam; the collapse toggles stay the shortcut to 0-width.
 initRailResize({ main: document.querySelector("main") });
 const renderProcessEvent = createProcessRenderer({ escapeHtml, renderMarkdown, openResult, statusNote });
@@ -2363,6 +2370,14 @@ function clarificationCard(host, question, taskId) {
   status.setAttribute("role", "status");
   status.hidden = true;
   card.append(stage, title, impact, controls, status);
+  if (taskId && question.options?.length) {
+    const metric = document.createElement("button");
+    metric.type = "button";
+    metric.className = "ghost";
+    metric.textContent = "查看口径图";
+    metric.onclick = () => diagrams.generate({ kind: "metric", target: { type: "task", id: taskId } });
+    card.append(metric);
+  }
   host.append(card);
   const finish = (answer, message = "未回答") => {
     controls.replaceChildren();
@@ -2580,6 +2595,7 @@ function handleEvent(event) {
         glossaryHits: data.glossary_hits ?? state.taskMeta?.glossary_hits, saveResult: evidence && (resultId => evidence({ resultId })),
         plan: data.analysis_plan, review: data.analysis_review,
       });
+      diagrams.attachTask(state.assistantEl, { ...state.taskMeta, ...data, id: event.task_id || state.taskId });
       if (Array.isArray(data.artifacts)) {
         for (const artifactId of data.artifacts) void renderArtifactInto(state.assistantEl, artifactId);
       }
@@ -3269,6 +3285,7 @@ function showSession(session, tasks) {
       glossaryHits: task.glossary_hits, saveResult: resultId => evidence({ resultId }),
       plan: task.analysis_plan, review: task.analysis_review,
     });
+    diagrams.attachTask(body, task);
     if (task.error) body.append(statusNote(task.error.code + ": " + task.error.message, "error"));
     for (const artifactId of task.artifacts || []) void renderArtifactInto(body, artifactId);
     for (const resultId of task.business_results ?? []) void renderBusinessReport(body, resultId);

@@ -12,10 +12,12 @@ import { cellText } from "../db/engines/base.js";
 import type { DbSession } from "../db/session.js";
 import { analysisTools, recoveryHint } from "./analysis-tools.js";
 import { analysisWorkflowTools, type AnalysisPlan, type AnalysisPlanInput, type AnalysisReview } from "./analysis-workflow.js";
+import { diagramTools } from "./diagram-tools.js";
+import type { DiagramArtifact, DiagramRequest } from "../artifacts/diagram-types.js";
 
 const TOOL_TEXT_BUDGET = 12_000;
 
-export const SOURCE_TOOLS = new Set(["query_execute", "query_explain", "catalog_overview", "catalog_search", "object_describe", "data_profile", "dataset_create", "dataset_list", "dataset_drop"]);
+export const SOURCE_TOOLS = new Set(["query_execute", "query_explain", "catalog_overview", "catalog_search", "object_describe", "data_profile", "dataset_create", "dataset_list", "dataset_drop", "erd_create"]);
 const ANALYSIS_EXECUTION_TOOLS = new Set(["query_execute", "result_compute", "result_transform", "chart_create", "dataset_create"]);
 
 export interface ToolRuntime {
@@ -34,6 +36,7 @@ export interface ToolRuntime {
   setAnalysisPlan?(input: AnalysisPlanInput): AnalysisPlan;
   setAnalysisReview?(review: AnalysisReview): void;
   invalidateAnalysisReview?(): void;
+  createDiagram?(request: DiagramRequest): Promise<DiagramArtifact>;
 }
 
 function textOutput(text: string, structured?: Record<string, unknown>) {
@@ -690,6 +693,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
 
   const tools: ToolDefinition[] = [
     ...analysisWorkflowTools(runtime),
+    ...diagramTools(runtime),
     defineTool({
       name: ASK_USER,
       label: "Clarify the analysis with the user",
@@ -760,10 +764,11 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
 /** Filter by session capabilities at creation. Visibility is not authorization; execution checks still apply. */
 export function selectTools<T extends { name: string }>(
   tools: readonly T[],
-  caps: Pick<SessionCapabilities, "features" | "workspaceName" | "workspaceAccess">,
+  caps: Pick<SessionCapabilities, "features" | "workspaceName" | "workspaceAccess"> & Pick<Partial<SessionCapabilities>, "engineProfile">,
 ): T[] {
   return tools.filter(({ name }) => {
     if (name === "query_explain") return caps.features.explain;
+    if (name === "erd_create") return caps.engineProfile?.foreignKeys !== false;
     if (name.startsWith("dataset_")) return Boolean(caps.workspaceName) && caps.workspaceAccess !== "none";
     return true;
   });

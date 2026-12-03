@@ -149,7 +149,7 @@ export function chartPointRef(artifact, { componentType, seriesIndex, dataIndex 
 }
 
 /** Chart UI is a rendering of immutable server artifacts. No client aggregation. */
-export function createCharts({ api, state, authHeaders, escapeHtml, cellToString, openRef, refreshContext }) {
+export function createCharts({ api, state, authHeaders, escapeHtml, cellToString, openRef, refreshContext, openLineage }) {
   const $ = (id) => document.getElementById(id);
   const echartsLoader = { promise: null };
   function ensureEcharts() {
@@ -324,6 +324,14 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     const actions = document.createElement("div");
     actions.className = "cc-actions";
     card.appendChild(actions);
+    if (openLineage && artifact.id && artifact.session_id) {
+      const lineage = document.createElement("button");
+      lineage.type = "button";
+      lineage.className = "ghost";
+      lineage.textContent = "计算链路";
+      lineage.onclick = () => openLineage(artifact);
+      actions.append(lineage);
+    }
 
     const notes = [];
     if (summary.missing > 0) notes.push(summary.missing + " 个空格未画（缺失不是 0）");

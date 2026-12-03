@@ -16,6 +16,8 @@ import { assertTargetAllowed } from "../db/engines/index.js";
 import { normalizeHostKeyFingerprint, probeHostKeys, type HostKeyObservation } from "../db/ssh-tunnel.js";
 import { ResultStore, type ResultPage, type ResultMeta } from "../results/store.js";
 import { ArtifactService } from "../artifacts/service.js";
+import { DiagramService } from "../artifacts/diagrams.js";
+import type { DiagramRequest } from "../artifacts/diagram-types.js";
 import { ArtifactStore } from "../artifacts/store.js";
 import { csvLine, UTF8_BOM } from "../artifacts/csv.js";
 import type { Artifact } from "../artifacts/types.js";
@@ -154,6 +156,7 @@ export class AnalysisService {
   private readonly sessionTransitions = new Set<string>();
   private readonly broker: EventBroker;
   readonly history: HistoryStore;
+  readonly diagrams: DiagramService;
   readonly profiles: ProfileStore;
   readonly businessContext: BusinessContextStore;
   readonly glossary: GlossaryStore;
@@ -193,6 +196,7 @@ export class AnalysisService {
     this.providers = new ProviderStore(join(app.dataDir, "model-providers.json"));
     this.providerKeys = new ModelKeyStore(join(app.dataDir, "model-provider-secrets.json"), app.profileSecretKey);
     this.history = new HistoryStore(join(app.dataDir, "history"));
+    this.diagrams = new DiagramService(app.dataDir, results, artifacts);
     this.broker = new EventBroker(5_000, this.history);
     this.profiles = new ProfileStore(join(app.dataDir, "connections.json"), app.profileSecretKey);
     this.businessContext = new BusinessContextStore(join(app.dataDir, "business-context"), app.businessContext ?? DEFAULT_BUSINESS_CONTEXT_LIMITS);
@@ -968,6 +972,7 @@ export class AnalysisService {
       ownerKey,
       history: this.history,
       artifacts: this.artifacts,
+      createDiagram: (id, request) => this.createDiagram(id, ownerKey, request),
       sessionId,
       title: savedTitle,
       modelSelection: selection,
@@ -1055,6 +1060,17 @@ export class AnalysisService {
   async listArtifacts(sessionId: string, ownerKey: string) {
     this.sessionSnapshot(sessionId, ownerKey);
     return this.artifacts.listBySession(sessionId);
+  }
+
+  async createDiagram(sessionId: string, ownerKey: string, request: DiagramRequest) {
+    this.sessionSnapshot(sessionId, ownerKey);
+    if (this.sessionTransitions.has(sessionId)) throw new AppError("SESSION_BUSY", "会话正在切换或清理");
+    const db = request.kind === "erd" ? this.getSession(sessionId, ownerKey).db : undefined;
+    return this.diagrams.create({
+      sessionId, db,
+      task: id => this.findTask(id, ownerKey).task,
+      events: id => this.history.listEvents(id),
+    }, request);
   }
 
   /**
@@ -1162,6 +1178,7 @@ export class AnalysisService {
       await live.close();
     }
     await this.artifacts.store.deleteSession(sessionId);
+    await this.diagrams.deleteSession(sessionId);
     await this.results.serializeWrite(sessionId, async () => {
       await this.results.deleteSession(sessionId);
       await rm(join(this.app.dataDir, "snapshots", sessionId + ".json"), { force: true });

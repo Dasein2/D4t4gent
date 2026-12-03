@@ -30,8 +30,8 @@ or saved SQL.
 - **Read-only by construction.** `source_access = read_only` is enforced by the database account
   **and** a read-only transaction (or, on engines that have none, by analysing the account's grants).
   The SQL guard is defence in depth, never the only boundary.
-- **Evidence, not prose only.** Saved results, SQL, execution time and chart refs are collapsed into
-  an evidence panel, so a number can be traced back to the query that produced it.
+- **Analysis evidence.** Inspect saved results, SQL and exact chart values. Open an analysis diagram
+  to see selected table relationships, result lineage, metric scope, execution timings or a completed answer.
 - **Your wording, captured once.** The private **术语库** maps business terms and synonyms to explicit
   definitions and records which snapshot a task used; the **SQL 库** saves, groups and re-runs
   read-only queries, including SQL taken from an answer.
@@ -361,7 +361,7 @@ timings exclude browser rendering and are not a before/after production benchmar
 
 ## Agent tools
 
-The service has 23 tool definitions, gated by session capabilities:
+The service has 27 tool definitions, gated by session capabilities:
 
 - Clarify: `ask_user`. When a choice maps to an observed field, its optional `field_ref` (e.g. `orders.paid_at`) accompanies the selected option on resume. Free-text replies do not inherit a field.
 - Discover: `session_info`, `catalog_search`, `catalog_overview`, `object_describe(objects)` (1–20 relations), `data_profile`. For relationships among specific tables, pass `objects` (1–20 names with optional schemas) to `catalog_overview` instead of sampling a schema. Declared foreign keys are distinguished from inferred name matches; neither proves a JOIN is one-to-one.
@@ -369,15 +369,16 @@ The service has 23 tool definitions, gated by session capabilities:
 - Saved rows: `result_read` (`mode: "rows"` for paging/projection, `"summary"` for statistics), `result_compute` (structured computation) and `result_transform` (local SQL over `source: {kind: "result" | "snapshot", id}`).
 - Local snapshots: `snapshot_create`, `snapshot_list`, `snapshot_drop`.
 - BI evidence: `chart_create`.
+- Analysis scope and evidence checks: `analysis_plan`, `analysis_review`.
+- Analysis diagrams: `erd_create` (PostgreSQL and MySQL), `analysis_diagram` (saved evidence).
 - Controlled workspace: `dataset_create`, `dataset_list`, `dataset_drop`.
 - Task and chart management: `job_get`, `job_cancel`, `chart_list`, `chart_archive`, `chart_revise`.
 
 Management tools are available in the same conversation as analysis. The model is instructed to
-cancel SQL, rename charts, or archive/restore charts only when the user asks. A session gets 20
+cancel SQL, rename charts, or archive/restore charts only when the user asks. A session gets up to 24
 standard tools on an engine with plan support, plus the 3 workspace tools when it has a writable workspace.
 Engines without plan support omit `query_explain`. Tool visibility is not an access grant: workspace
-checks, source read-only enforcement, ownership, and budgets still apply. The workbench’s task,
-snapshot and artifact APIs are unchanged. The old `DATA_AGENT_TOOL_PROFILE` setting is ignored and
+checks, source read-only enforcement, ownership, and budgets still apply. The old `DATA_AGENT_TOOL_PROFILE` setting is ignored and
 can be removed.
 
 Models cannot issue source DDL/DML and never see credentials. For `dataset_create(name, select_sql, kind)`
@@ -388,6 +389,12 @@ dataset only when later source SQL must reference it. See [tool routing A/B eval
 for the behavior checks against the old 24-tool setup.
 
 ## Charts and artifacts
+
+The workbench opens Archify diagrams from selected directory objects, answer actions and saved
+charts. Diagram generation uses catalog metadata, saved results, or recorded task events. ERDs
+accept up to 15 objects, up to 250 columns total, with optional one-hop expansion of outgoing
+declared foreign keys. Diagram HTML is saved with private session artifacts and opened in a
+sandboxed viewer. The pinned runtime is packaged in the Docker image and needs no browser on the server.
 
 `chart_create(result_id, type, …)` turns an executed result into an immutable artifact. It does not
 run SQL and it cannot aggregate: the numbers must already be grouped by the query (`GROUP BY`), so the

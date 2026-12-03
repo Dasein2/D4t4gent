@@ -20,6 +20,7 @@ COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --chown=node:node package.json ./
 COPY --chown=node:node web ./web
+COPY --chown=node:node vendor ./vendor
 USER node
 ENV DATA_AGENT_DATA_DIR=/data DATA_AGENT_HOST=0.0.0.0 DATA_AGENT_PORT=8787
 EXPOSE 8787

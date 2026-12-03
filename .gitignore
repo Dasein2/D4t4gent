@@ -7,6 +7,7 @@ data-*/
 !.env.example
 *.log
 .tmp/
+.archify/
 tests/.env.test
 tests/.env.test.tmp
 

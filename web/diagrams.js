@@ -1,0 +1,208 @@
+const titles = {
+  erd: "库表关系图", lineage: "计算链路", metric: "指标口径图", timing: "分析耗时", brief: "分析简报",
+};
+
+const make = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+const button = (text, className = "ghost") => {
+  const node = make("button", className, text);
+  node.type = "button";
+  return node;
+};
+const endpoint = session => "/v1/sessions/" + encodeURIComponent(session) + "/diagrams";
+export const diagramTitle = kind => titles[kind] || "分析图";
+
+function previewDocument(html, theme) {
+  const sync = `<script>document.addEventListener("DOMContentLoaded",function(){
+    const theme="${theme}", root=document.documentElement;
+    const choice=document.querySelector('[data-theme-choice="'+theme+'"]');
+    if (choice) choice.click();
+    else if (root.dataset.theme!==theme) document.querySelector("#btn-theme")?.click();
+  });</script>`;
+  return html.replace(/<\/body>/i, sync + "</body>");
+}
+
+export function createDiagramViewer({ api, state, authHeaders, openResult, openRef, renderChart, onCreated }) {
+  let current;
+  function launch(session, kind, load) {
+    if (!session) return;
+    current?.close();
+    const origin = document.activeElement;
+    const dialog = make("dialog", "diagram-viewer");
+    current = dialog;
+    const head = make("header", "diagram-header");
+    const heading = make("h2", "", diagramTitle(kind));
+    heading.id = "diagram-title";
+    dialog.setAttribute("aria-labelledby", heading.id);
+    const topActions = make("div", "diagram-actions");
+    const exportButton = button("下载 HTML"), close = button("关闭");
+    exportButton.hidden = true;
+    topActions.append(exportButton, close);
+    head.append(heading, topActions);
+    const main = make("div", "diagram-workspace");
+    const stage = make("div", "diagram-stage");
+    const evidence = make("details", "diagram-evidence");
+    evidence.hidden = true;
+    const status = make("div", "diagram-state");
+    status.setAttribute("role", "status");
+    const retry = button("重试");
+    main.append(stage, evidence);
+    dialog.append(head, main);
+    document.body.append(dialog);
+    close.onclick = () => dialog.close();
+    let run;
+    dialog.addEventListener("close", () => {
+      run?.abort();
+      dialog.remove();
+      if (current === dialog) current = undefined;
+      if (origin?.isConnected) origin.focus({ preventScroll: true });
+    }, { once: true });
+    dialog.showModal();
+
+    function openChart(chartId) {
+      const figure = make("dialog", "diagram-figure");
+      figure.setAttribute("aria-label", "来源图表");
+      const header = make("header", "diagram-header"), dismiss = button("关闭");
+      header.append(make("h2", "", "来源图表"), dismiss);
+      const content = make("div", "diagram-figure-content");
+      figure.append(header, content);
+      document.body.append(figure);
+      dismiss.onclick = () => figure.close();
+      figure.addEventListener("close", () => figure.remove(), { once: true });
+      figure.showModal();
+      void renderChart(content, chartId);
+    }
+
+    function evidencePanel(artifact) {
+      evidence.replaceChildren(make("summary", "", "来源与说明"));
+      const content = make("div", "diagram-evidence-content");
+      if (artifact.notes?.length) {
+        const list = make("ul", "diagram-notes");
+        for (const note of artifact.notes) list.append(make("li", "", note));
+        content.append(list);
+      }
+      const actions = make("div", "diagram-links");
+      for (const link of artifact.links ?? []) {
+        const item = button(link.label);
+        item.onclick = () => {
+          if (link.type === "result") return void openResult(link.id);
+          if (link.type === "ref") return void openRef(link.id);
+          if (link.type === "chart") openChart(link.id);
+        };
+        actions.append(item);
+      }
+      const source = button("下载生成数据");
+      source.onclick = () => void download("source", source, artifact);
+      actions.append(source);
+      content.append(actions);
+      evidence.append(content);
+      evidence.hidden = false;
+    }
+
+    async function file(kind, artifact, signal) {
+      const response = await fetch(endpoint(session) + "/" + encodeURIComponent(artifact.id) + "/" + kind,
+        { headers: authHeaders(), signal });
+      if (!response.ok) throw new Error(response.status === 401 ? "登录已失效，请重新登录。" : "文件不可用，请重试。");
+      return response;
+    }
+
+    async function download(kind, control, artifact) {
+      const signal = run?.signal;
+      const label = control.textContent;
+      control.disabled = true;
+      try {
+        const response = await file(kind, artifact, signal);
+        const url = URL.createObjectURL(await response.blob());
+        const link = make("a");
+        link.href = url;
+        link.download = `${artifact.title}-${artifact.id.slice(4, 12)}.${kind === "html" ? "html" : "json"}`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      } catch (error) {
+        if (!signal?.aborted) control.textContent = error.message;
+        return;
+      } finally {
+        control.disabled = false;
+      }
+      control.textContent = label;
+    }
+
+    async function show() {
+      run?.abort();
+      const sessionRun = new AbortController(), signal = sessionRun.signal;
+      run = sessionRun;
+      status.replaceChildren(make("span", "diagram-spinner"), make("p", "", "正在准备分析图…"));
+      stage.replaceChildren(status);
+      stage.setAttribute("aria-busy", "true");
+      try {
+        const artifact = await load(signal);
+        if (signal.aborted) return;
+        heading.textContent = artifact.title || diagramTitle(artifact.kind);
+        evidencePanel(artifact);
+        const response = await file("html", artifact, signal);
+        const html = await response.text();
+        if (signal.aborted) return;
+        const frame = make("iframe", "diagram-frame");
+        frame.title = heading.textContent;
+        frame.setAttribute("sandbox", "allow-scripts allow-downloads");
+        frame.referrerPolicy = "no-referrer";
+        const theme = document.documentElement.classList.contains("dark") ? "dark" : "light";
+        frame.style.colorScheme = theme;
+        frame.addEventListener("load", () => {
+          if (signal.aborted) return;
+          stage.removeAttribute("aria-busy");
+          status.remove();
+          frame.classList.add("ready");
+        }, { once: true });
+        frame.srcdoc = previewDocument(html, theme);
+        stage.append(frame);
+        exportButton.hidden = false;
+        exportButton.onclick = () => void download("html", exportButton, artifact);
+      } catch (error) {
+        if (signal.aborted) return;
+        stage.removeAttribute("aria-busy");
+        status.replaceChildren(make("p", "", error.message), retry);
+      }
+    }
+    retry.onclick = () => void show();
+    void show();
+  }
+
+  function generate(request, session = state.sessionId) {
+    launch(session, request.kind, async signal => {
+      const { artifact } = await api(endpoint(session), { method: "POST", body: request, signal });
+      if (!signal.aborted) onCreated?.(session);
+      return artifact;
+    });
+  }
+  function open(id, session = state.sessionId, kind) {
+    launch(session, kind, async signal => (await api(endpoint(session) + "/" + encodeURIComponent(id), { signal })).artifact);
+  }
+  function attachTask(host, task, session = state.sessionId) {
+    if (!task?.id || !session || host.querySelector(".task-diagram-actions")) return;
+    const actions = make("div", "task-diagram-actions");
+    const target = { type: "task", id: task.id };
+    function action(label, request) {
+      const item = button(label);
+      item.onclick = () => generate(request, session);
+      actions.append(item);
+    }
+    if (task.results?.length || task.artifacts?.length || task.analysis_review?.refs?.length)
+      action("计算链路", { kind: "lineage", target });
+    if (task.analysis_plan || task.glossary_hits?.length || task.business_results?.length)
+      action("指标口径图", { kind: "metric", target });
+    if (task.started_at && task.finished_at) action("分析耗时", { kind: "timing", task_id: task.id });
+    if (task.status === "succeeded" && task.answer) action("分析简报", { kind: "brief", task_id: task.id });
+    for (const [index, id] of (task.diagrams || []).entries()) {
+      const item = button(task.diagrams.length === 1 ? "查看生成的分析图" : "查看分析图 " + (index + 1));
+      item.onclick = () => open(id, session);
+      actions.append(item);
+    }
+    if (actions.children.length) host.append(actions);
+  }
+  return { generate, open, attachTask };
+}

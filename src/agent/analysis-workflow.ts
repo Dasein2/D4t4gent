@@ -94,8 +94,12 @@ export function analysisAnswerIssue(plan: AnalysisPlan | undefined, review: Anal
   if (!plan) return undefined;
   if (plan.scope_status === "needs_clarification") return "The metric scope still needs a user decision.";
   if (!review) return "Run analysis_review before giving a planned analysis answer.";
-  const cited = new Set(text.match(/\bres_[a-z0-9]{8,40}#row=\d{1,8}&col=\d{1,4}\b|\bart_[a-z0-9]{8,32}#(?:cell\[[^\]\s]+\]|row=\d+\b)/g));
+  const cited = new Set(answerValueRefs(text));
   if (review.refs.some(ref => !cited.has(ref)) || [...cited].some(ref => !review.refs.includes(ref)))
     return "The final answer must cite the same saved values checked by analysis_review.";
   return undefined;
 }
+
+const valueRefs = /\bres_[a-z0-9]{8,40}#row=\d{1,8}&col=\d{1,4}\b|\bart_[a-z0-9]{8,32}#(?:cell\[[^\]\s]+\]|row=\d+\b)/g;
+export const answerValueRefs = (text: string) => text.match(valueRefs) ?? [];
+export const replaceAnswerValueRefs = (text: string, value: (ref: string) => string) => text.replace(valueRefs, value);

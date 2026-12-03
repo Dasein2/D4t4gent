@@ -2,6 +2,7 @@ import { initBusinessContext } from "/business-context.js";
 import { initCatalog } from "/catalog.js";
 import { initGlossary } from "/glossary.js";
 import { initSqlLibrary } from "/sql-library.js";
+import { diagramTitle } from "/diagrams.js";
 
 const el = (tag, cls, text) => {
   const n = document.createElement(tag);
@@ -10,7 +11,7 @@ const el = (tag, cls, text) => {
   return n;
 };
 
-export function initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport, openSource }) {
+export function initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport, openSource, diagrams }) {
   let results = [],
     artifacts = [];
   const context = el("aside", "context-panel");
@@ -19,10 +20,13 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
   const tabs = el("div", "context-tabs");
   const sections = {};
   const tabButtons = {};
+  let activeTab = "catalog";
   function activateTab(key) {
+    activeTab = key;
     for (const [name, section] of Object.entries(sections)) section.hidden = name !== key;
     for (const [name, button] of Object.entries(tabButtons)) button.setAttribute("aria-pressed", String(name === key));
     if (key !== "catalog") catalog.close();
+    if (key === "charts") void refreshDiagrams();
   }
   for (const [key, title] of [
     ["catalog", "目录"],
@@ -93,7 +97,8 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
   const budget = el("div", "budget-strip");
   budget.setAttribute("role", "status");
   document.querySelector("#taskbar").after(budget);
-  const catalog = initCatalog({ api, state, panel: sections.catalog, reveal: () => activateTab("catalog") });
+  const catalog = initCatalog({ api, state, panel: sections.catalog, reveal: () => activateTab("catalog"),
+    openErd: diagrams && ((objects, neighbors) => diagrams.generate({ kind: "erd", objects, neighbors })) });
   catalog.sessionChanged();
   const sessionDetails = el("div", "session-context"),
     datasets = el("div", "result-list"),
@@ -115,6 +120,35 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
   const dashboard = el("button", "ghost", "打开图表工作台");
   const chartList = el("div", "result-list");
   sections.charts.append(dashboard, chartList);
+  const diagramList = el("div", "result-list");
+  if (diagrams) sections.charts.append(el("h3", "", "分析图"), diagramList);
+  let diagramLookup;
+  async function refreshDiagrams(requested = state.sessionId) {
+    if (!diagrams || activeTab !== "charts" || requested !== state.sessionId) return;
+    diagramLookup?.abort();
+    if (!requested) { diagramList.replaceChildren(); return; }
+    if (diagramList.dataset.session !== requested) {
+      diagramList.dataset.session = requested;
+      diagramList.replaceChildren(el("p", "muted", "加载分析图…"));
+    }
+    const controller = new AbortController();
+    diagramLookup = controller;
+    try {
+      const payload = await api(`/v1/sessions/${encodeURIComponent(requested)}/diagrams`, { signal: controller.signal });
+      if (controller.signal.aborted || requested !== state.sessionId) return;
+      const rows = payload.diagrams.map(artifact => {
+        const item = el("button", "result-item");
+        item.type = "button";
+        item.append(el("strong", "", artifact.title), el("small", "muted", diagramTitle(artifact.kind) + " · " +
+          new Date(artifact.created_at).toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })));
+        item.onclick = () => diagrams.open(artifact.id, requested, artifact.kind);
+        return item;
+      });
+      diagramList.replaceChildren(...(rows.length ? rows : [el("p", "muted", "本会话尚未生成分析图。")]));
+    } catch (error) {
+      if (!controller.signal.aborted && requested === state.sessionId) diagramList.textContent = error.message;
+    }
+  }
   async function refreshContext() {
     const id = state.sessionId;
     if (!id) {
@@ -195,6 +229,16 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
     const dialog = el("dialog", "dashboard-dialog");
     const head = el("header"); const close = el("button", "ghost", "关闭 Esc"); close.onclick = () => dialog.close();
     head.append(el("h2", "", "分析结果"), close);
+    if (diagrams) {
+      const actions = el("div", "diagram-actions");
+      for (const [kind, title] of [["metric", "指标口径图"], ["lineage", "计算链路"]]) {
+        const button = el("button", "ghost", title);
+        button.type = "button";
+        button.onclick = () => diagrams.generate({ kind, target: { type: "result", id } });
+        actions.append(button);
+      }
+      head.insertBefore(actions, close);
+    }
     const body = el("div", "business-report-body"); dialog.append(head, body); document.body.append(dialog);
     dialog.addEventListener("close", () => dialog.remove(), { once: true }); dialog.showModal();
     void renderBusinessReport(body, id);
@@ -308,6 +352,7 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
   }
   let displayedSession = null;
   function sessionChanged() {
+    void refreshDiagrams();
     businessContext.sessionChanged();
     glossary.sessionChanged();
     sqlLibrary.sessionChanged();
@@ -447,6 +492,7 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
   return {
     sessionChanged,
     refreshContext,
+    refreshDiagrams,
     updateBudget,
     updateUsage,
     toolEvent,
