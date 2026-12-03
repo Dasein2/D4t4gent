@@ -38,6 +38,9 @@
 //
 // ── 安全要点 ──────────────────────────────────────────────────────────────
 //   - 禁止用 `docker compose down -v` 重启：它会删除数据卷。
+//   - 改 deploy/nginx-d4t4gent.conf 时必须把 docker-compose.image.yml 里的 NGINX_CONF_REVISION +1：
+//     nginx 镜像是固定标签、配置走 bind mount，不重建容器就不会重读；下面 deploy-remote.sh 里的
+//     nginx -t / reload 只在本文件真正生效时才有用（内联运行的旧脚本没有这两行）。
 //   - DATA_AGENT_PROFILE_SECRET_KEY 必须跨部署保持不变，否则已保存的凭证无法解密。
 //   - 明文 HTTP 访问时 Secure Cookie 无法保存：要么前置 HTTPS 反向代理，要么用 SSH 隧道访问
 //     localhost（浏览器把 localhost 视为可信来源）。详见 docs/jenkins-deployment.md。
