@@ -207,6 +207,8 @@ docker exec "$NGX" nginx -t && docker exec "$NGX" nginx -s reload
 
 流水线的部署阶段会自动做这一步（`nginx -t` 校验通过后才 reload），所以正常改仓库即可。
 
+即使流水线脚本还是旧版（只跑 `docker compose up -d --no-deps https`），配置也不会静默失效：`docker-compose.image.yml` 的 `https` 服务带一个 `NGINX_CONF_REVISION` 环境变量，它参与容器 spec。**每次改 `deploy/nginx-d4t4gent.conf` 就把这个数字 +1**，compose 就会重建 nginx 容器把新配置读进去。
+
 ### 5.3 初始化管理员与模型
 
 1. 使用 `admin` 和首次设置的密码登录。
