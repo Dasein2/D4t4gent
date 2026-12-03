@@ -258,7 +258,7 @@ export function compileChart(input: ChartCompileInput): CompiledArtifact {
   if (spec.type === "heatmap") {
     return compileHeatmap(input, summaryBase);
   }
-  if (["pie", "donut", "scatter", "kpi"].includes(spec.type)) return compileSpecialChart(input, { number: toNumber, hash: specHash, compiler: COMPILER_VERSION, version: SPEC_VERSION, echarts: ECHARTS_VERSION });
+  if (["pie", "donut", "scatter", "kpi", "funnel"].includes(spec.type)) return compileSpecialChart(input, { number: toNumber, hash: specHash, compiler: COMPILER_VERSION, version: SPEC_VERSION, echarts: ECHARTS_VERSION });
   return compileCartesian(input, summaryBase, spec.type as "bar" | "line" | "area");
 }
 
@@ -336,11 +336,12 @@ function compileHeatmap(
 
   const xIndex = new Map(x.labels.map((item, index) => [item, index]));
   const yIndex = new Map(y.labels.map((item, index) => [item, index]));
-  const points = new Map<string, { xi: number; yi: number; value: number; row: unknown[] }>();
+  type HeatmapPoint = { xi: number; yi: number; value: number | null; rowIndex: number };
+  const points = new Map<string, HeatmapPoint>();
   const values: number[] = [];
   const valueSamples = rows.slice(0, 5).map((row) => row[vi]);
 
-  for (const row of rows) {
+  for (const [rowIndex, row] of rows.entries()) {
     const xLabel = label(row[xi]);
     const yLabel = label(row[yi]);
     const key = `${xLabel}\u0000${yLabel}`;
@@ -352,24 +353,24 @@ function compileHeatmap(
         { x: xLabel, y: yLabel, field_x: spec.x.field, field_y: spec.y.field },
       );
     }
-    const value = toNumber(row[vi], spec.value.field, valueSamples);
-    values.push(value);
-    points.set(key, { xi: xIndex.get(xLabel)!, yi: yIndex.get(yLabel)!, value, row });
+    const value = row[vi] == null ? null : toNumber(row[vi], spec.value.field, valueSamples);
+    if (value !== null) values.push(value);
+    points.set(key, { xi: xIndex.get(xLabel)!, yi: yIndex.get(yLabel)!, value, rowIndex });
   }
 
   const sorted = [...values].sort((a, b) => a - b);
-  const valueMin = sorted[0]!;
-  const valueMax = sorted[sorted.length - 1]!;
+  const valueMin = sorted[0] ?? null;
+  const valueMax = sorted.at(-1) ?? null;
   let clip: ChartSummary["clip"] = null;
-  let colorMin = Math.min(0, valueMin);
-  let colorMax = valueMax;
-  if (spec.color?.clip && spec.color.clip !== "none") {
+  let colorMin = Math.min(0, valueMin ?? 0);
+  let colorMax = valueMax ?? 0;
+  if (sorted.length && spec.color?.clip && spec.color.clip !== "none") {
     const at = percentile(sorted, spec.color.clip === "p95" ? 0.95 : 0.99);
     clip = { kind: spec.color.clip, at };
     colorMax = at;
   }
   const diverging = spec.color?.scale === "diverging";
-  if (valueMin < 0 && valueMax > 0) {
+  if (valueMin !== null && valueMax !== null && valueMin < 0 && valueMax > 0) {
     const extent = Math.max(Math.abs(colorMin), Math.abs(colorMax));
     colorMin = -extent;
     colorMax = extent;
@@ -377,31 +378,36 @@ function compileHeatmap(
   if (colorMax <= colorMin) colorMax = colorMin + 1;
 
   // Dense grid: one slot per (x, y) so a 60×60 heatmap stays linear instead of quadratic.
-  const grid = new Array<number | null>(x.labels.length * y.labels.length).fill(null);
+  const grid = new Array<HeatmapPoint | null>(x.labels.length * y.labels.length).fill(null);
   for (const point of points.values()) {
-    grid[point.yi * x.labels.length + point.xi] = point.value;
+    grid[point.yi * x.labels.length + point.xi] = point;
   }
   const seriesData: Array<[number, number, number]> = [];
+  const pointRows: number[] = [];
   for (let yiRaw = 0; yiRaw < y.labels.length; yiRaw += 1) {
     for (let xiRaw = 0; xiRaw < x.labels.length; xiRaw += 1) {
-      const value = grid[yiRaw * x.labels.length + xiRaw];
-      if (value !== null && value !== undefined) seriesData.push([xiRaw, yiRaw, value]);
+      const point = grid[yiRaw * x.labels.length + xiRaw];
+      if (point?.value == null) continue;
+      seriesData.push([xiRaw, yiRaw, point.value]);
+      pointRows.push(point.rowIndex);
     }
   }
 
-  const top: ChartTop[] = [...points.entries()]
-    .map(([, point]) => ({
+  const top: ChartTop[] = seriesData.map(([xPosition, yPosition, value], index) => {
+    const row = rows[pointRows[index]!]!;
+    return {
       ref: cellRef(base.chart_id, [
-        [spec.x!.field, label(point.row[xi])],
-        [spec.y!.field, label(point.row[yi])],
+        [spec.x!.field, row[xi]],
+        [spec.y!.field, row[yi]],
       ]),
-      label: `${spec.y!.field}=${label(point.row[yi])} ${spec.x!.field}=${label(point.row[xi])}`,
-      value: point.value,
-    }))
+      label: `${spec.y!.field}=${y.labels[yPosition]} ${spec.x!.field}=${x.labels[xPosition]}`,
+      value,
+    };
+  })
     .sort((a, b) => b.value - a.value || a.label.localeCompare(b.label))
     .slice(0, 3);
 
-  const missing = x.labels.length * y.labels.length - points.size;
+  const missing = x.labels.length * y.labels.length - seriesData.length;
   const warnings = [...x.warnings, ...y.warnings];
 
   const option: Record<string, unknown> = {
@@ -454,6 +460,7 @@ function compileHeatmap(
     engine_version: ECHARTS_VERSION,
     renderer: "echarts",
     option,
+    point_rows: [pointRows],
     warnings,
   };
 
@@ -469,8 +476,8 @@ function compileHeatmap(
   );
 
   const text = [
-    `chart_id=${base.chart_id} heatmap ${x.labels.length}×${y.labels.length} cells=${points.size} missing=${missing}`,
-    `value ${formatNumber(valueMin)}–${formatNumber(valueMax)}` +
+    `chart_id=${base.chart_id} heatmap ${x.labels.length}×${y.labels.length} cells=${seriesData.length} missing=${missing}`,
+    valueRange(valueMin, valueMax) +
       (clip ? ` (colour clipped at ${clip.kind}=${formatNumber(clip.at)})` : ""),
     top.length > 0
       ? `top: ${top.map((item) => `ref=${item.ref} value=${formatNumber(item.value)}`).join("; ")}`
@@ -486,7 +493,7 @@ function compileHeatmap(
       chart_id: base.chart_id,
       type: "heatmap",
       shape: `${x.labels.length}×${y.labels.length}`,
-      cells: points.size,
+      cells: seriesData.length,
       missing,
       value_min: valueMin,
       value_max: valueMax,
@@ -518,8 +525,13 @@ function compileCartesian(
   if (spec.value_sort) {
     if (si !== undefined) invalid("value_sort requires a single series; sort multi-series results explicitly in SQL");
     if (spec.x.order || spec.x.sort) invalid("value_sort conflicts with x.order/x.sort");
-    const values = new Map(rows.map(row => [label(row[xi]), toNumber(row[vi], spec.value!.field, [])]));
-    x.labels.sort((a, b) => (values.get(a)! - values.get(b)!) * (spec.value_sort === "asc" ? 1 : -1));
+    const values = new Map(rows.map(row => [label(row[xi]), row[vi] == null ? null : toNumber(row[vi], spec.value!.field, [])]));
+    x.labels.sort((a, b) => {
+      const left = values.get(a), right = values.get(b);
+      if (left == null) return right == null ? 0 : 1;
+      if (right == null) return -1;
+      return (left - right) * (spec.value_sort === "asc" ? 1 : -1);
+    });
   }
 
   const points = x.labels.length * seriesNames.length;
@@ -534,11 +546,11 @@ function compileCartesian(
 
   const xIndex = new Map(x.labels.map((item, index) => [item, index]));
   const seriesIndex = new Map(seriesNames.map((item, index) => [item, index]));
-  const matrix = new Map<string, { value: number; row: unknown[]; series: string }>();
+  const matrix = new Map<string, { value: number | null; rowIndex: number; series: string }>();
   const values: number[] = [];
   const valueSamples = rows.slice(0, 5).map((row) => row[vi]);
 
-  for (const row of rows) {
+  for (const [rowIndex, row] of rows.entries()) {
     const xLabel = label(row[xi]);
     const seriesLabel = si === undefined ? "value" : label(row[si]);
     const key = `${xLabel}\u0000${seriesLabel}`;
@@ -550,14 +562,14 @@ function compileCartesian(
         { x: xLabel, series: si === undefined ? null : seriesLabel },
       );
     }
-    const value = toNumber(row[vi], spec.value.field, valueSamples);
-    values.push(value);
-    matrix.set(key, { value, row, series: seriesLabel });
+    const value = row[vi] == null ? null : toNumber(row[vi], spec.value.field, valueSamples);
+    if (value !== null) values.push(value);
+    matrix.set(key, { value, rowIndex, series: seriesLabel });
   }
 
   const sorted = [...values].sort((a, b) => a - b);
-  const valueMin = sorted[0]!;
-  const valueMax = sorted[sorted.length - 1]!;
+  const valueMin = sorted[0] ?? null;
+  const valueMax = sorted.at(-1) ?? null;
 
   const buildOption = (chartType: "bar" | "line"): Record<string, unknown> => {
     const series = seriesNames.map((name) => ({
@@ -594,25 +606,29 @@ function compileCartesian(
 
   if (spec.series?.stack === "percent" && values.some(v => v < 0)) invalid("Percent stacking requires non-negative values; raw signed values cannot be normalized implicitly");
   const warnings = [...x.warnings, ...(spec.series?.stack === "percent" ? ["Coordinates explicitly normalized per category; raw snapshot values and refs remain unchanged; zero totals render as gaps."] : [])];
-  const missing = points - matrix.size;
+  const missing = points - values.length;
 
-  const top: ChartTop[] = [...matrix.entries()]
-    .map(([, point]) => ({
+  const top: ChartTop[] = [...matrix.values()]
+    .flatMap(point => {
+      if (point.value === null) return [];
+      const row = rows[point.rowIndex]!;
+      return [{
       ref: cellRef(
         base.chart_id,
         si === undefined
-          ? [[spec.x!.field, label(point.row[xi])]]
+          ? [[spec.x!.field, row[xi]]]
           : [
-              [spec.x!.field, label(point.row[xi])],
-              [spec.series!.field, point.series],
+              [spec.x!.field, row[xi]],
+              [spec.series!.field, row[si]],
             ],
       ),
       label:
         si === undefined
-          ? `${spec.x!.field}=${label(point.row[xi])}`
-          : `${spec.series!.field}=${point.series} ${spec.x!.field}=${label(point.row[xi])}`,
+          ? `${spec.x!.field}=${label(row[xi])}`
+          : `${spec.series!.field}=${point.series} ${spec.x!.field}=${label(row[xi])}`,
       value: point.value,
-    }))
+      }];
+    })
     .sort((a, b) => b.value - a.value || a.label.localeCompare(b.label))
     .slice(0, 3);
 
@@ -623,6 +639,7 @@ function compileCartesian(
     engine_version: ECHARTS_VERSION,
     renderer: "echarts",
     option: buildOption(type === "area" ? "line" : type),
+    point_rows: seriesNames.map(series => x.labels.map(category => matrix.get(`${category}\u0000${series}`)?.rowIndex ?? null)),
     warnings,
   };
   const alternateType: "bar" | "line" = type === "bar" ? "line" : "bar";
@@ -643,8 +660,8 @@ function compileCartesian(
   );
 
   const text = [
-    `chart_id=${base.chart_id} ${type} ${x.labels.length}×${seriesNames.length} points=${matrix.size} missing=${missing}`,
-    `value ${formatNumber(valueMin)}–${formatNumber(valueMax)}`,
+    `chart_id=${base.chart_id} ${type} ${x.labels.length}×${seriesNames.length} points=${values.length} missing=${missing}`,
+    valueRange(valueMin, valueMax),
     top.length > 0
       ? `top: ${top.map((item) => `ref=${item.ref} value=${formatNumber(item.value)}`).join("; ")}`
       : "top: none",
@@ -659,7 +676,7 @@ function compileCartesian(
       chart_id: base.chart_id,
       type,
       shape: `${x.labels.length}×${seriesNames.length}`,
-      cells: matrix.size,
+      cells: values.length,
       missing,
       value_min: valueMin,
       value_max: valueMax,
@@ -669,6 +686,10 @@ function compileCartesian(
     },
     spec_hash: specHash(spec),
   };
+}
+
+function valueRange(min: number | null, max: number | null): string {
+  return min === null || max === null ? "value: no observations" : `value ${formatNumber(min)}–${formatNumber(max)}`;
 }
 
 function formatNumber(value: number): string {

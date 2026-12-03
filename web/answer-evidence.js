@@ -55,13 +55,28 @@ function saveSqlButton(action) {
   return button;
 }
 
-export function attachResultEvidence(host, resultIds, openResult, { glossaryHits, saveResult } = {}) {
-  if ((!resultIds?.length && !glossaryHits?.length) || host.querySelector(".task-result-evidence")) return;
+export function attachResultEvidence(host, resultIds, openResult, { glossaryHits, saveResult, plan, review } = {}) {
+  if ((!resultIds?.length && !glossaryHits?.length && !plan) || host.querySelector(".task-result-evidence")) return;
   const details = document.createElement("details"); details.className = "task-result-evidence";
-  const summary = document.createElement("summary"); summary.textContent = "查看数据依据 · " + new Set(resultIds ?? []).size + " 份结果";
+  const summary = document.createElement("summary");
+  summary.textContent = plan ? "查看分析口径与依据" : "查看数据依据 · " + new Set(resultIds ?? []).size + " 份结果";
   details.append(summary);
-  const note = document.createElement("p"); note.textContent = "查看已保存的数据、原始 SQL 和执行时间；执行时间不等于数据更新时间。";
-  details.append(note);
+  if (plan) {
+    const scope = document.createElement("p");
+    scope.textContent = plan.scope_status === "ready"
+      ? [plan.metric, plan.population, plan.window, plan.baseline && "基线 " + plan.baseline, plan.grain].filter(Boolean).join(" · ")
+      : "统计口径待确认。";
+    details.append(scope);
+  }
+  for (const limitation of review?.limitations ?? []) {
+    const line = document.createElement("p");
+    line.textContent = "结论限制 · " + limitation;
+    details.append(line);
+  }
+  if (resultIds?.length) {
+    const note = document.createElement("p"); note.textContent = "可查看已保存的数据、实际执行的 SQL 和查询执行时间。";
+    details.append(note);
+  }
   for (const hit of glossaryHits ?? []) {
     const line = document.createElement("p"); line.className = "glossary-hit";
     line.textContent = `命中术语：${hit.matched} → ${hit.definition}${hit.expression ? " · " + hit.expression : ""}`;

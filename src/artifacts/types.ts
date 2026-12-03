@@ -11,12 +11,12 @@ import type { ColumnMeta } from "../db/engines/base.js";
 /** Bump when the stored spec shape changes; artifacts keep the version they were written with. */
 export const SPEC_VERSION = 2;
 /** Bump when the compiler output changes, so old artifacts keep rendering as they did. */
-export const COMPILER_VERSION = "chartc-2";
+export const COMPILER_VERSION = "chartc-3";
 /** Version of the ECharts option dialect the compiled snapshots were produced for. */
 export const ECHARTS_VERSION = "5.5.1";
 
-export type ChartType = "bar" | "line" | "area" | "heatmap" | "table" | "pie" | "donut" | "scatter" | "kpi";
-export const CHART_TYPES: readonly ChartType[] = ["bar", "line", "area", "heatmap", "table", "pie", "donut", "scatter", "kpi"];
+export const CHART_TYPES = ["bar", "line", "area", "heatmap", "table", "pie", "donut", "scatter", "kpi", "funnel"] as const;
+export type ChartType = typeof CHART_TYPES[number];
 
 export type ValueFormat = "integer" | "decimal" | "percent" | "compact";
 
@@ -64,6 +64,7 @@ export interface ChartSpec {
   color?: ColorSpec;
   value_sort?: "asc" | "desc";
   unit?: string;
+  scope?: { metric: string; population?: string; window?: string; baseline?: string; grain?: string; definition_basis: string };
 }
 
 export type ColumnRole = "x" | "y" | "value" | "series" | "column";
@@ -103,6 +104,8 @@ export interface CompiledChart {
   /** `table` artifacts are rendered from the snapshot by the client, not by ECharts. */
   renderer: "echarts" | "table";
   option: Record<string, unknown> | null;
+  /** Series and data indexes map to exact rows in ArtifactData. Older charts may omit this. */
+  point_rows?: Array<Array<number | null>>;
   warnings: string[];
 }
 

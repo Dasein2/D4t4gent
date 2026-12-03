@@ -37,7 +37,7 @@ export function analysisTools(runtime: ToolRuntime): ToolDefinition[] {
     defineTool({
       name: "result_compute",
       label: "Compute on a complete saved result",
-      description: "Without querying the source, filter, group, sum, count, sort or compute share of a complete result by result_id. Use only when its scope, freshness, detail, and denominator satisfy the question. Each option is structured; do not pass SQL.",
+      description: "Filter, group, sum, count, sort, or compute shares and rates on a complete saved result. rates divide the summed numerator by the summed denominator per group, returning null for missing components or a zero denominator. Use only when scope, freshness, detail, and additive components satisfy the question. Each option is structured; do not pass SQL.",
       parameters: Type.Object({ result_id: id, operation: Type.Unsafe<ResultOperation>(z.toJSONSchema(ResultOperation, { io: "input" })) }, { additionalProperties: false }),
       executionMode: "sequential",
       annotations: { ...annotations, readOnlyHint: false },

@@ -311,6 +311,11 @@
   .chart-card .cc-note { font: 11px/1.6 var(--mono); color: var(--muted); margin-top: 6px; }
   .chart-card .cc-table { max-height: 260px; overflow: auto; margin-top: 10px; display: none; }
   .chart-card.show-table .cc-table { display: block; }
+  .chart-card .cc-sources { border-top: 1px solid var(--border); color: var(--muted); margin-top: 10px; padding-top: 9px; font-size: 12px; }
+  .chart-card .cc-sources summary { width: fit-content; cursor: pointer; }
+  .chart-card .cc-sources dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; }
+  .chart-card .cc-sources dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+  .chart-card .cc-sources pre { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
   .pill { font: 11px/1.5 var(--mono); padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel-2); color: var(--muted); white-space: nowrap; }
   .pill.running { color: var(--warn); border-color: var(--warn-border); background: var(--warn-bg); }
   .pill.succeeded { color: var(--ok); border-color: var(--ok-border); background: var(--ok-bg); }
@@ -2573,6 +2578,7 @@ function handleEvent(event) {
       if (evidence) state.assistantEl.dataset.evidenceTask = event.task_id || state.taskId;
       attachResultEvidence(state.assistantEl, data.results, openResult, {
         glossaryHits: data.glossary_hits ?? state.taskMeta?.glossary_hits, saveResult: evidence && (resultId => evidence({ resultId })),
+        plan: data.analysis_plan, review: data.analysis_review,
       });
       if (Array.isArray(data.artifacts)) {
         for (const artifactId of data.artifacts) void renderArtifactInto(state.assistantEl, artifactId);
@@ -3259,7 +3265,10 @@ function showSession(session, tasks) {
       renderAnswer(answer, task.answer, { renderMarkdown, status: task.status || "succeeded", saveSql: sql => evidence({ sql }) });
       body.insertBefore(answer, body.firstChild);
     }
-    attachResultEvidence(body, task.results, openResult, { glossaryHits: task.glossary_hits, saveResult: resultId => evidence({ resultId }) });
+    attachResultEvidence(body, task.results, openResult, {
+      glossaryHits: task.glossary_hits, saveResult: resultId => evidence({ resultId }),
+      plan: task.analysis_plan, review: task.analysis_review,
+    });
     if (task.error) body.append(statusNote(task.error.code + ": " + task.error.message, "error"));
     for (const artifactId of task.artifacts || []) void renderArtifactInto(body, artifactId);
     for (const resultId of task.business_results ?? []) void renderBusinessReport(body, resultId);

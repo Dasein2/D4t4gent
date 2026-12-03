@@ -30,6 +30,7 @@ import { businessContextPrompt, contextSummary } from "../business-context/store
 import type { BusinessContextFile } from "../business-context/types.js";
 import { promptWithContext, type TaskContext } from "./task-context.js";
 import { ASK_USER, CLARIFICATION_WAIT_MS, MAX_CLARIFICATIONS, clarificationPrompt, isFreeTextOption, type ClarificationAnswer, type TaskClarification } from "./clarification.js";
+import { analysisAnswerIssue, type AnalysisPlan, type AnalysisPlanInput, type AnalysisReview } from "./analysis-workflow.js";
 
 export type TaskStatus = "queued" | "running" | "waiting_for_user" | "succeeded" | "failed" | "cancelled" | "incomplete";
 
@@ -59,6 +60,8 @@ export interface TaskRecord {
   execution_ms?: number;
   waiting_ms?: number;
   clarifications?: TaskClarification[];
+  analysis_plan?: AnalysisPlan;
+  analysis_review?: AnalysisReview;
   results: string[];
   business_results?: string[];
   /** Chart artifacts produced by this task, in creation order. */
@@ -171,6 +174,17 @@ export class AnalysisSession {
         taskStatus: () => (sessionRef.current ? { ...sessionRef.current, max_turns: sessionRef.current.max_turns ?? app.budgets.maxTurns } : { status: "idle" }),
         cancelActive: () => db.cancel(),
         askUser: (input) => analysis.stageClarification(input),
+        analysisPlan: () => sessionRef.current?.analysis_plan,
+        analysisWaiting: () => Boolean(analysis.stagedQuestion),
+        setAnalysisPlan: (input) => analysis.setAnalysisPlan(input),
+        setAnalysisReview: (review) => analysis.setAnalysisReview(review),
+        invalidateAnalysisReview: () => {
+          const task = sessionRef.current;
+          if (task?.analysis_review) {
+            delete task.analysis_review;
+            analysis.saveTask(task);
+          }
+        },
         sourceBlocked: () => Boolean(sessionRef.current?.source_recovery) || db.snapshot().status === "unavailable",
       };
       const caps = db.capabilitiesView;
@@ -473,6 +487,32 @@ export class AnalysisSession {
     return record;
   }
 
+  private setAnalysisPlan(input: AnalysisPlanInput): AnalysisPlan {
+    const task = this.current;
+    if (!task || task.status !== "running" || this.stagedQuestion || this.abortRequested || this.timedOut)
+      throw new AppError("NO_ACTIVE_TASK", "No running analysis can set its scope");
+    const answered = task.clarifications?.filter(question => question.answer).length ?? 0;
+    const previous = task.analysis_plan;
+    if (previous?.scope_status === "needs_clarification" && answered <= previous.answered_at_lock)
+      throw new AppError("ANALYSIS_SCOPE_REQUIRED", "Call ask_user and wait for a scope decision before updating the locked plan.");
+    const plan = { ...input, answered_at_lock: answered };
+    task.analysis_plan = plan;
+    delete task.analysis_review;
+    delete task.answer;
+    this.saveTask(task);
+    return plan;
+  }
+
+  private setAnalysisReview(review: AnalysisReview): void {
+    const task = this.current;
+    if (!task || task.status !== "running" || this.stagedQuestion || this.abortRequested || this.timedOut)
+      throw new AppError("NO_ACTIVE_TASK", "No running analysis can record evidence");
+    if (task.analysis_plan?.scope_status !== "ready")
+      throw new AppError("ANALYSIS_SCOPE_REQUIRED", "Record a ready plan before reviewing its evidence.");
+    task.analysis_review = review;
+    this.saveTask(task);
+  }
+
   private stageClarification(input: QuestionInput) {
     const task = this.current;
     if (!task || task.status !== "running" || this.abortRequested || this.timedOut)
@@ -482,6 +522,11 @@ export class AnalysisSession {
       throw new AppError("TASK_BUDGET_EXCEEDED", "The clarification limit was reached or fewer than two turns remain to explore and answer. State the unresolved limitation without guessing.");
     const id = randomUUID();
     const options = input.options?.filter(option => !isFreeTextOption(option));
+    if (task.analysis_plan?.scope_status === "ready") {
+      const answered = task.clarifications?.filter(question => question.answer).length ?? 0;
+      task.analysis_plan = { ...task.analysis_plan, scope_status: "needs_clarification", answered_at_lock: answered };
+    }
+    delete task.analysis_review;
     this.stagedQuestion = { ...input, options: options?.length ? options : undefined, id, kind: "follow_up" };
     return { id };
   }
@@ -667,6 +712,7 @@ export class AnalysisSession {
 
     // Event callbacks update this field while prompt() is awaited.
     const finalMessage = this.finalMessage as FinalAssistantMessage | undefined;
+    const reviewIssue = analysisAnswerIssue(task.analysis_plan, task.analysis_review, finalMessage?.text ?? "");
     this.stagedQuestion = undefined;
     if (this.abortRequested) {
       task.status = "cancelled";
@@ -711,6 +757,10 @@ export class AnalysisSession {
     } else if (this.turns === 0 || !finalMessage?.text || finalMessage.hasTools || finalMessage.stopReason !== "stop") {
       task.status = "incomplete";
       task.error = { code: "TASK_INCOMPLETE", message: "The agent did not produce a complete final answer" };
+    } else if (reviewIssue) {
+      task.status = "incomplete";
+      task.error = { code: "ANALYSIS_REVIEW_REQUIRED", message: reviewIssue };
+      delete task.answer;
     } else {
       task.status = "succeeded";
     }
@@ -740,6 +790,8 @@ export class AnalysisSession {
       waiting_ms: task.waiting_ms,
       clarifications: task.clarifications,
       glossary_hits: task.glossary_hits,
+      analysis_plan: task.analysis_plan,
+      analysis_review: task.analysis_review,
       activity: task.activity,
       turns: task.turns,
       usage: task.usage,
@@ -855,7 +907,8 @@ export class AnalysisSession {
       case "message_update": {
         const update = event.assistantMessageEvent as { type?: string; delta?: string } | undefined;
         if (update?.type === "text_delta" && update.delta) {
-          this.broker.publish(task.id, "message_delta", { text: update.delta });
+          // A planned answer only enters the answer stream after its evidence check.
+          if (!task.analysis_plan) this.broker.publish(task.id, "message_delta", { text: update.delta });
         } else if (update?.type === "thinking_delta" && update.delta) {
           this.broker.publish(task.id, "reasoning_delta", { text: update.delta });
         }
@@ -929,9 +982,11 @@ export class AnalysisSession {
             .map((part) => part.text)
             .join("")
             .trim();
-          if (text) task.answer = text;
           const hasTools = (message.content ?? []).some(part => part.type === "toolCall");
-          if (text && !hasTools && message.stopReason === "stop" && !this.stagedQuestion && !this.abortRequested && !this.timedOut && !this.turnBudgetExceeded) {
+          const ready = text && !hasTools && message.stopReason === "stop" && !this.stagedQuestion && !this.abortRequested && !this.timedOut &&
+            !this.turnBudgetExceeded && !analysisAnswerIssue(task.analysis_plan, task.analysis_review, text);
+          if (text && (!task.analysis_plan || ready)) task.answer = text;
+          if (ready) {
             // Completed model response, not an intermediate query preview. Final task status
             // still arrives after result/artifact bookkeeping and can supersede this view.
             this.broker.publish(task.id, "answer_ready", { answer: text });

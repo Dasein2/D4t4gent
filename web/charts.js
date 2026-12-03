@@ -142,6 +142,12 @@ export function heatmapDisplay(option, { full = false, showValues } = {}) {
   };
 }
 
+export function chartPointRef(artifact, { componentType, seriesIndex, dataIndex }) {
+  if (componentType !== "series" || !Number.isInteger(seriesIndex) || !Number.isInteger(dataIndex)) return null;
+  const row = artifact.compiled?.point_rows?.[seriesIndex]?.[dataIndex];
+  return Number.isInteger(row) && artifact.data?.rows?.[row] ? artifact.id + "#row=" + row : null;
+}
+
 /** Chart UI is a rendering of immutable server artifacts. No client aggregation. */
 export function createCharts({ api, state, authHeaders, escapeHtml, cellToString, openRef, refreshContext }) {
   const $ = (id) => document.getElementById(id);
@@ -220,15 +226,64 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     const thead = document.createElement("thead");
     thead.innerHTML =
       "<tr>" + data.columns.map((column) => "<th>" + escapeHtml(column.name) + "</th>").join("") + "</tr>";
+    if (artifact.id) {
+      const evidenceHead = document.createElement("th");
+      evidenceHead.textContent = "证据";
+      thead.firstElementChild.appendChild(evidenceHead);
+    }
     table.appendChild(thead);
     const tbody = document.createElement("tbody");
-    for (const row of data.rows || []) {
+    for (const [index, row] of (data.rows || []).entries()) {
       const tr = document.createElement("tr");
       tr.innerHTML = row.map((cell) => "<td>" + escapeHtml(cellToString(cell)) + "</td>").join("");
+      if (artifact.id) {
+        const cell = document.createElement("td");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "ghost";
+        button.textContent = "查看";
+        button.setAttribute("aria-label", "查看第 " + (index + 1) + " 行的证据");
+        button.onclick = () => openRef(artifact.id + "#row=" + index);
+        cell.appendChild(button);
+        tr.appendChild(cell);
+      }
       tbody.appendChild(tr);
     }
     table.appendChild(tbody);
     return table;
+  }
+
+  function chartSources(artifact) {
+    const source = artifact.source || {};
+    const scope = artifact.spec?.scope || {};
+    const panel = document.createElement("details");
+    panel.className = "cc-sources";
+    const label = document.createElement("summary");
+    label.textContent = "口径与来源";
+    panel.appendChild(label);
+
+    const fields = document.createElement("dl");
+    for (const [name, value] of [
+      ["指标", scope.metric], ["统计对象", scope.population],
+      ["时段", scope.window], ["基线", scope.baseline], ["粒度", scope.grain], ["口径依据", scope.definition_basis],
+      ["时区", source.timezone], ["结果", source.result_id], ["查询执行时间", source.executed_at],
+      ["上游结果", source.lineage?.parent_result_id],
+    ]) {
+      if (!value) continue;
+      const term = document.createElement("dt");
+      const detail = document.createElement("dd");
+      term.textContent = name;
+      detail.textContent = value;
+      fields.append(term, detail);
+    }
+    panel.appendChild(fields);
+    if (source.sql) {
+      const query = document.createElement("pre");
+      query.className = "sql-code";
+      query.textContent = source.sql;
+      panel.appendChild(query);
+    }
+    return panel;
   }
 
   function buildChartCard(artifact) {
@@ -241,7 +296,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
 
     const head = document.createElement("div");
     head.className = "cc-head";
-    const meta = [artifact.id, summary.shape, summary.cells != null ? summary.cells + " points" : null]
+    const meta = [spec.scope?.window, spec.unit, summary.cells != null ? summary.cells + " 个数据点" : null]
       .filter(Boolean)
       .join(" · ");
     head.innerHTML =
@@ -257,6 +312,8 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     const isHeatmap = spec.type === "heatmap" && Boolean(categoryAxis(option, "xAxis") && categoryAxis(option, "yAxis"));
     const plot = document.createElement("div");
     plot.className = "cc-plot";
+    plot.setAttribute("role", "img");
+    plot.setAttribute("aria-label", artifactTitle(artifact) + (meta ? "，" + meta : ""));
     const plotHost = isHeatmap ? document.createElement("div") : card;
     if (isHeatmap) {
       plotHost.className = "cc-heatmap-scroll";
@@ -281,7 +338,8 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
 
     const csv = document.createElement("button");
     csv.className = "ghost";
-    csv.textContent = "下载 CSV";
+    csv.textContent = "完整数据 CSV";
+    csv.title = "下载此图表的数据快照，包含视口外的点";
     csv.onclick = () =>
       downloadFile("/v1/artifacts/" + artifact.id + "/data.csv", artifact.id + ".csv").catch((error) =>
         alert(error.message),
@@ -295,19 +353,24 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
       wrap.appendChild(artifactTable(artifact));
       card.appendChild(wrap);
       actions.appendChild(csv);
+      card.appendChild(chartSources(artifact));
       return card;
     }
 
     const tableButton = document.createElement("button");
+    tableButton.type = "button";
     tableButton.className = "ghost";
     tableButton.textContent = "数据";
+    tableButton.setAttribute("aria-expanded", "false");
     tableButton.onclick = () => {
       if (!tablePane.firstChild) tablePane.appendChild(artifactTable(artifact));
       card.classList.toggle("show-table");
+      tableButton.setAttribute("aria-expanded", String(card.classList.contains("show-table")));
     };
     const tablePane = document.createElement("div");
     tablePane.className = "cc-table";
     card.appendChild(tablePane);
+    card.appendChild(chartSources(artifact));
     actions.appendChild(tableButton);
     actions.appendChild(csv);
 
@@ -378,6 +441,10 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
           },
         };
         const chart = echarts.init(plot, theme, { renderer: "svg" });
+        chart.on("click", (event) => {
+          const ref = chartPointRef(artifact, event);
+          if (ref) void openRef(ref);
+        });
         let viewportKey;
         const chosenRanges = new Map();
         chart.on("datazoom", (event) => {

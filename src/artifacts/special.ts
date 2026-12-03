@@ -30,6 +30,7 @@ export function compileSpecialChart(
   if (rows.length > limits.maxCells) fail("Too many points; reduce in SQL or result_transform");
   const values = rows.map((r) => helpers.number(r[vi], spec.value!.field, []));
   let option: Record<string, unknown>;
+  let pointRows: number[][] | undefined;
   const used = [...new Set([xi, yi, vi].filter((n): n is number => n !== undefined))];
   const data: ArtifactData = {
     columns: used.map((i) => ({
@@ -86,6 +87,39 @@ export function compileSpecialChart(
       yAxis: { type: "value", name: spec.y!.title ?? spec.y!.field },
       series: [{ type: "scatter", symbolSize: 8, data: points }],
     };
+    pointRows = [rows.map((_, rowIndex) => rowIndex)];
+  } else if (spec.type === "funnel") {
+    const stages = spec.x?.order?.map(String) ?? [];
+    const labels = rows.map(row => row[xi!] == null ? "" : String(row[xi!]));
+    const rowByStage = new Map(labels.map((stage, rowIndex) => [stage, rowIndex]));
+    if (spec.y || spec.x?.sort || spec.value_sort || rows.length < 2 || rows.length > 20 ||
+        labels.some(stage => !stage.trim()) || rowByStage.size !== rows.length ||
+        stages.length !== rows.length || new Set(stages).size !== stages.length || stages.some(stage => !rowByStage.has(stage))) {
+      fail("Funnel needs 2–20 distinct stages. Set x.order to every stage in process order, without a value sort or second axis.");
+    }
+    const orderedRows = stages.map(stage => rowByStage.get(stage)!);
+    const orderedValues = orderedRows.map(rowIndex => values[rowIndex]!);
+    if (orderedValues[0]! <= 0 || orderedValues.some((value, i) => value < 0 || !Number.isSafeInteger(value) || (i > 0 && value > orderedValues[i - 1]!))) {
+      fail("Funnel requires non-increasing whole stage counts for one eligible cohort, with a positive entry count.");
+    }
+    const points = orderedRows.map((rowIndex, i) => ({
+      name: stages[i]!,
+      value: values[rowIndex]!,
+    }));
+    pointRows = [orderedRows];
+    option = {
+      tooltip: { trigger: "item", formatter: "{b}: {c}" },
+      series: [{
+        type: "funnel", sort: "none", min: 0, max: orderedValues[0], minSize: "0%", maxSize: "100%",
+        left: "15%", width: "58%", top: 16, bottom: 16, gap: 3,
+        label: { show: true, position: "right", formatter: "{b}  {c}" },
+        data: points,
+      }],
+    };
+    top.push(
+      { ref: rowRef(id, orderedRows[0]!), label: stages[0]!, value: orderedValues[0]! },
+      { ref: rowRef(id, orderedRows.at(-1)!), label: stages.at(-1)!, value: orderedValues.at(-1)! },
+    );
   } else {
     if (values.some((v) => v < 0) || values.every((v) => v === 0))
       fail("Pie/donut requires non-negative values and a positive total");
@@ -96,6 +130,7 @@ export function compileSpecialChart(
     const points = rows.map((r, i) => ({
       name: labels[i]!,
       value: values[i]!,
+      rowIndex: i,
     }));
     if (spec.value_sort) points.sort((a, b) => (a.value - b.value) * (spec.value_sort === "asc" ? 1 : -1));
     option = {
@@ -106,7 +141,7 @@ export function compileSpecialChart(
         {
           type: "pie",
           radius: spec.type === "donut" ? ["42%", "68%"] : "68%",
-          data: points,
+          data: points.map(({ name, value }) => ({ name, value })),
         },
       ],
     };
@@ -115,10 +150,11 @@ export function compileSpecialChart(
       .sort((a, b) => b.value - a.value)
       .slice(0, 3))
       top.push({
-        ref: cellRef(id, [[spec.x!.field, p.name]]),
+        ref: cellRef(id, [[spec.x!.field, rows[p.rowIndex]![xi!]]]),
         label: p.name,
         value: p.value,
       });
+    pointRows = [points.map(point => point.rowIndex)];
   }
   return {
     data,
@@ -129,7 +165,8 @@ export function compileSpecialChart(
       engine_version: helpers.echarts,
       renderer: "echarts",
       option,
-      warnings: ["Plot coordinates may be rounded; immutable snapshot keeps original numeric strings."],
+      point_rows: pointRows,
+      warnings: spec.type === "funnel" ? [] : ["Plot coordinates may be rounded; immutable snapshot keeps original numeric strings."],
     },
     alternates: [],
     spec_hash: helpers.hash(spec),

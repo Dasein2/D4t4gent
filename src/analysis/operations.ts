@@ -8,6 +8,7 @@ export const ResultOperation = z.strictObject({
   filters: z.array(z.strictObject({ field, op: z.enum(["eq", "ne", "gt", "gte", "lt", "lte", "is_null"]), value: z.union([z.string().max(512), z.number(), z.boolean()]).optional() })).max(12).optional(),
   group_by: z.array(field).max(8).optional(),
   aggregates: z.array(z.strictObject({ fn: z.enum(["sum", "avg", "min", "max", "count", "count_distinct"]), field: field.optional(), as: field })).max(8).optional(),
+  rates: z.array(z.strictObject({ numerator: field, denominator: field, as: field })).max(4).optional(),
   sort: z.array(z.strictObject({ field, direction: z.enum(["asc", "desc"]) })).max(8).optional(),
   share: z.strictObject({ field, as: field }).optional(),
   limit: z.number().int().min(1).max(10_000).optional(),
@@ -33,12 +34,14 @@ export function compileResultOperation(meta: ResultMeta, input: unknown): string
     return type;
   }
   const groups = p.group_by ?? [], measures = p.aggregates ?? [];
+  const rates = p.rates ?? [];
+  const grouped = measures.length > 0 || rates.length > 0;
   // Official cubes carry multiple grains (overall and breakdown). Do not re-aggregate them
   // or infer denominators from their rows. The business definition owns those operations.
-  if (meta.business && (groups.length || measures.length || p.share))
+  if (meta.business && (groups.length || grouped || p.share))
     throw new AppError("INVALID_INPUT", "Use the published metric at the requested grain; do not re-aggregate a stored business cube");
-  if (groups.length && !measures.length) throw new AppError("INVALID_INPUT", "group_by requires aggregates");
-  const outputs = measures.length ? new Map<string, string>() : new Map(columns);
+  if (groups.length && !grouped) throw new AppError("INVALID_INPUT", "group_by requires aggregates or rates");
+  const outputs = grouped ? new Map<string, string>() : new Map(columns);
   const addOutput = (name: string, type: string) => {
     if (outputs.has(name) || name.includes("\0") || Buffer.byteLength(name) > 63)
       throw new AppError("INVALID_INPUT", `Duplicate or invalid output column ${name}`);
@@ -56,6 +59,14 @@ export function compileResultOperation(meta: ResultMeta, input: unknown): string
     addOutput(agg.as, resultType);
     const expression = agg.field ? ident(agg.field) : "*";
     selected.push(`${agg.fn === "count_distinct" ? `COUNT(DISTINCT ${expression})` : `${agg.fn.toUpperCase()}(${expression})`} AS ${ident(agg.as)}`);
+  }
+  for (const rate of rates) {
+    if (!isLocalNumeric(requireField(rate.numerator)) || !isLocalNumeric(requireField(rate.denominator)))
+      throw new AppError("INVALID_INPUT", "Rates require numeric numerator and denominator fields");
+    addOutput(rate.as, "numeric");
+    const numerator = ident(rate.numerator);
+    const denominator = ident(rate.denominator);
+    selected.push(`CASE WHEN COUNT(${numerator}) = COUNT(*) AND COUNT(${denominator}) = COUNT(*) THEN SUM(CAST(${numerator} AS numeric)) / NULLIF(SUM(CAST(${denominator} AS numeric)), 0) END AS ${ident(rate.as)}`);
   }
   const filters = (p.filters ?? []).map((f) => {
     const type = requireField(f.field);

@@ -30,6 +30,10 @@ for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`$
   // All four capability profiles use the same local SQL fixture, not external database servers.
   const database = new PGlite();
   const original = DbSession.open;
+  const planned = engine === "postgres";
+  const plan = { kind: "lookup", delivery: "answer", metric: "订单数", window: "[2026-01-01, 2026-02-01)", definition_basis: "用户确认支付口径" };
+  let evidenceRef = "";
+  let deniedQuery = false;
   const providerCalls: any[] = [], sqlCalls: string[] = [], discovery: string[] = [];
   let used = 0;
   let service: AnalysisService | undefined, http: Server | undefined;
@@ -42,6 +46,7 @@ for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`$
     id: "sess_grounded", capabilitiesView: caps, engineProfile: profile, scopesView: ["public"], touch() {},
     snapshot: () => ({ session_id: "sess_grounded", engine, database: "fixture", status: "ready", capabilities: caps, queries: { used, limit: 60 } }),
     close: async () => {}, cancel: async () => true, listResults: () => results.listBySession("sess_grounded"),
+    readResult: async (id: string, row: number, limit: number) => results.read(id, row, limit, 200),
     observeOperations: (_: unknown, run: () => Promise<void>) => run(),
     catalogSearch: async () => { discovery.push("catalog_search"); return [object]; },
     describeMany: async () => {
@@ -84,17 +89,33 @@ for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`$
         const [choice] = JSON.parse(latest.split("\n\n").at(-1)).clarifications;
         // If a resume drops or changes the user's correction, produce a different real query result.
         const usePaymentTime = choice.option_id === "paid" ? choice.field_ref === "orders.paid_at" : choice.answer === paidChoice;
-        call("query_execute", { sql: usePaymentTime ? correctedSql : correctedSql.replaceAll("paid_at", "created_at") });
+        if (planned) call("analysis_plan", { ...plan, scope_status: "ready", population: usePaymentTime ? paidChoice : "按下单时间" });
+        else call("query_execute", { sql: usePaymentTime ? correctedSql : correctedSql.replaceAll("paid_at", "created_at") });
       } else if (latest === "再按刚才的支付口径统计一次") call("query_execute", { sql: correctedSql });
+      else if (latest === "遗漏证据校验") call("analysis_plan", { ...plan, scope_status: "ready" });
       else { send({ role: "assistant", content: "已收到。" }, null); send({}, "stop"); }
     } else if (lastTool === "catalog_search") call("object_describe", { objects: [{ name: "orders", schema: "public" }] });
     else if (lastTool === "object_describe") call("data_profile", { name: "orders", schema: "public", sample_rows: 5, sampling: "head" });
-    else if (lastTool === "data_profile") call("ask_user", {
+    else if (planned && lastTool === "data_profile") call("analysis_plan", { ...plan, scope_status: "needs_clarification" });
+    else if (planned && lastTool === "analysis_plan" && latest === goal) call("query_execute", { sql: correctedSql });
+    else if (planned && lastTool === "analysis_plan" && latest.startsWith("Continue the same analysis")) call("query_execute", { sql: correctedSql });
+    else if (lastTool === "data_profile" || (planned && lastTool === "query_execute" && latest === goal)) {
+      if (planned) deniedQuery = text(last).includes("ANALYSIS_SCOPE_REQUIRED");
+      call("ask_user", {
       question: "订单表同时有下单时间和支付时间。2026 年 1 月的订单数按哪个时间统计？",
       impact: "跨月支付的订单会归入不同月份；样例也包含已支付和已取消状态，可补充要纳入的状态。",
       options: [{ id: "created", label: "按下单时间", field_ref: "orders.created_at" }, { id: "paid", label: paidChoice, field_ref: "orders.paid_at" },
         { id: "unlisted", label: "其他事件类型或口径（请说明 event_type）" }],
-    });
+      });
+    } else if (planned && lastTool === "query_execute" && latest.startsWith("Continue the same analysis")) {
+      const resultId = /result_id=(res_[a-z0-9]+)/.exec(text(last))?.[1];
+      evidenceRef = resultId + "#row=0&col=0";
+      call("analysis_review", { status: "supported", refs: [resultId + "#row=99&col=0"], limitations: [] });
+    } else if (planned && lastTool === "analysis_review" && text(last).includes("ANALYSIS_REVIEW_REQUIRED")) {
+      call("analysis_review", { status: "supported", refs: [evidenceRef], limitations: [] });
+    } else if (planned && lastTool === "analysis_review") {
+      send({ role: "assistant", content: answer + " 依据 " + evidenceRef }, null); send({}, "stop");
+    }
     else { send({ role: "assistant", content: answer }, null); send({}, "stop"); }
     res.end("data: [DONE]\n\n");
   });
@@ -110,10 +131,15 @@ for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`$
     const task = session.submit(goal);
     await until(() => task.status === "waiting_for_user" || Boolean(task.finished_at), 15_000);
     assert.equal(task.status, "waiting_for_user", JSON.stringify(task.error));
-    assert.equal(task.turns, 4);
+    const waitingTurns = planned ? 6 : 4;
+    assert.equal(task.turns, waitingTurns);
     assert.deepEqual(discovery, ["catalog_search", "object_describe", "data_profile"]);
     assert.deepEqual(sqlCalls, [], "no dependent analysis before the user settles its scope");
-    assert.equal(providerCalls.length, 4);
+    assert.equal(providerCalls.length, waitingTurns);
+    if (planned) {
+      assert.equal(deniedQuery, true);
+      assert.equal(task.analysis_plan?.scope_status, "needs_clarification");
+    }
     assert.equal(task.answer, undefined, "interim narration is not an analysis answer");
     assert.ok(service.broker.list(task.id).some(event => event.type === "message_delta"));
     const prompt = providerCalls[0].messages.filter((message: any) => message.role === "system").map(text).join("\n");
@@ -140,19 +166,32 @@ for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`$
     await until(() => Boolean(task.finished_at), 15_000);
     assert.equal(task.status, "succeeded", JSON.stringify(task.error));
     assert.equal(task.clarifications?.length, 1);
-    const resumed = text(providerCalls[4].messages.filter((message: any) => message.role === "user").at(-1));
+    const resumed = text(providerCalls[waitingTurns].messages.filter((message: any) => message.role === "user").at(-1));
     assert.deepEqual(JSON.parse(resumed.split("\n\n").at(-1)!).clarifications, [{
       question: question.question, answer: paidChoice, ...(freeText ? {} : { option_id: "paid", field_ref: "orders.paid_at" }),
     }]);
     assert.equal(service.history.getTask(task.id, "alice").clarifications?.[0]?.answer?.field_ref, freeText ? undefined : "orders.paid_at");
-    assert.equal(task.turns, 6);
+    assert.equal(task.turns, planned ? 11 : 6);
     assert.equal(task.queries_used, 1);
-    assert.equal(task.answer, answer);
+    assert.equal(task.answer, planned ? answer + " 依据 " + evidenceRef : answer);
     assert.deepEqual(sqlCalls, [correctedSql]);
     assert.equal(discovery.length, 3, "resume reuses schema and sample context");
     const result = await service.results.get(task.results[0]!);
     assert.deepEqual(result?.preview.map(row => row[0]), [2]);
-    assert.ok(providerCalls[4].messages.some((message: any) => message.role === "tool" && text(message).includes("cancelled")));
+    assert.ok(providerCalls[waitingTurns].messages.some((message: any) => message.role === "tool" && text(message).includes("cancelled")));
+    if (planned) {
+      assert.deepEqual(task.analysis_review?.refs, [evidenceRef]);
+      const events = service.broker.list(task.id);
+      assert.ok(events.some(event => event.type === "tool_finished" && event.data.error_code === "ANALYSIS_REVIEW_REQUIRED"));
+      assert.ok(events.some(event => event.type === "answer_ready"));
+      const skipped = session.submit("遗漏证据校验");
+      await until(() => Boolean(skipped.finished_at), 15_000);
+      assert.equal(skipped.status, "incomplete");
+      assert.equal(skipped.error?.code, "ANALYSIS_REVIEW_REQUIRED");
+      assert.equal(skipped.answer, undefined);
+      assert.ok(!service.broker.list(skipped.id).some(event => event.type === "answer_ready"));
+      assert.ok(!service.broker.list(skipped.id).some(event => event.type === "message_delta"));
+    }
 
     const direct = session.submit("再按刚才的支付口径统计一次", { maxTurns: 2 });
     await until(() => Boolean(direct.finished_at), 15_000);

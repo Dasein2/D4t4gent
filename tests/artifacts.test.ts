@@ -11,6 +11,7 @@ import { ArtifactStore } from "../src/artifacts/store.js";
 import { ECHARTS_VERSION, type ArtifactData, type ChartSpec } from "../src/artifacts/types.js";
 import { ResultStore } from "../src/results/store.js";
 import type { BudgetConfig } from "../src/config.js";
+import { chartPointRef } from "../web/charts.js";
 
 /**
  * The chart layer's contract, tested without a model and without a browser: a spec plus rows must
@@ -72,6 +73,44 @@ function errorCode(fn: () => unknown): string {
 }
 
 describe("chart compiler", () => {
+  it("keeps zero, null and missing chart points distinct and traces plotted points to original rows", () => {
+    const artifactId = "art_nullzero01";
+    const rows = [["2026-11-01", null], ["2026-11-03", 0]];
+    const base = {
+      artifact_id: artifactId, limits: LIMITS, source: source(),
+      columns: [{ name: "day", type: "text" }, { name: "rate", type: "numeric" }], rows,
+    };
+    const out = compileChart({ ...base, spec: {
+      result_id: "res_heatmap0001", type: "line",
+      x: { field: "day", order: ["2026-11-01", "2026-11-02", "2026-11-03"] },
+      value: { field: "rate" },
+    } });
+    assert.deepEqual((out.compiled.option!.series as Array<{ data: unknown[] }>)[0]!.data, [null, null, 0]);
+    assert.deepEqual(out.compiled.point_rows, [[0, null, 1]]);
+    assert.equal(out.summary.missing, 2);
+    assert.equal(out.summary.top[0]?.value, 0);
+    const ref = chartPointRef({ ...out, id: artifactId }, { componentType: "series", seriesIndex: 0, dataIndex: 2 });
+    assert.equal(ref, artifactId + "#row=1");
+    assert.equal(resolveRef(ref!, out.data)?.value, 0);
+    assert.equal(chartPointRef({ ...out, id: artifactId }, { componentType: "series", seriesIndex: 0, dataIndex: 1 }), null);
+  });
+
+  it("compiles a funnel in process order and rejects incomparable stage counts", () => {
+    const spec: ChartSpec = {
+      result_id: "res_heatmap0001", type: "funnel", x: { field: "stage", order: ["进入", "注册", "付款"] },
+      value: { field: "users" },
+    };
+    const input = {
+      artifact_id: "art_funnel000001", spec, limits: LIMITS, source: source(),
+      columns: [{ name: "stage", type: "text" }, { name: "users", type: "bigint" }],
+      rows: [["付款", "2"], ["进入", "15"], ["注册", "6"]],
+    };
+    const out = compileChart(input);
+    assert.deepEqual(out.compiled.point_rows, [[1, 2, 0]]);
+    assert.equal(resolveRef(out.summary.top[1]!.ref, out.data)?.value, "2");
+    assert.equal(errorCode(() => compileChart({ ...input, rows: [["付款", "8"], ["进入", "15"], ["注册", "6"]] })), "CHART_SPEC_INVALID");
+  });
+
   it("compiles a heatmap with explicit axis order and reports the missing cell as a gap", () => {
     const rows = heatmapRows();
     const out = compileChart({

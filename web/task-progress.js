@@ -6,6 +6,8 @@ const discovery = new Set(["session_info", "catalog_search", "catalog_overview",
 const local = new Set(["result_read", "result_compute", "result_transform", "snapshot_list"]);
 export function toolProgressLabel(tool) {
   if (discovery.has(tool)) return "正在了解相关数据";
+  if (tool === "analysis_plan") return "正在确定指标口径";
+  if (tool === "analysis_review") return "正在核对结论依据";
   if (tool === "query_explain") return "正在检查查询成本";
   if (tool === "query_execute") return "正在查询数据";
   if (local.has(tool)) return "正在核对和计算结果";

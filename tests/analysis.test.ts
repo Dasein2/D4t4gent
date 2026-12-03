@@ -16,6 +16,7 @@ import { getProfile } from "../src/db/engines/profiles.js";
 import { compileChart } from "../src/artifacts/charts.js";
 import { resolveRef } from "../src/artifacts/refs.js";
 import { reusableSql } from "../src/analysis/reuse.js";
+import { compileResultOperation } from "../src/analysis/operations.js";
 
 it("metadata cache coalesces, isolates returned values, refreshes and never caches errors", async () => {
   const cache = new TtlCache(1000, 2);
@@ -144,6 +145,29 @@ async function seeded() {
     await writer.append(r);
   return { app, store, meta: await writer.finish("none", 1) };
 }
+
+it("computes a rate from grouped component sums and preserves undefined results", async () => {
+  const app = await testConfig();
+  try {
+    const store = new ResultStore(join(app.dataDir, "results"));
+    const writer = await store.create({ sessionId: "sess_rates", sql: "SELECT channel, won, visits FROM funnel", previewRows: 10 });
+    writer.setColumns([{ name: "channel", type: "text" }, { name: "won", type: "bigint" }, { name: "visits", type: "bigint" }]);
+    for (const row of [["a", "1", "2"], ["a", "3", "8"], ["b", "0", "7"], ["c", "0", "0"], ["d", "1", "2"], ["d", "1", null]])
+      await writer.append(row);
+    const input = await writer.finish("none", 1);
+    const sql = compileResultOperation(input, {
+      group_by: ["channel"],
+      rates: [{ numerator: "won", denominator: "visits", as: "rate" }],
+      sort: [{ field: "channel", direction: "asc" }],
+    });
+    const result = await localSql(store, input, sql, DEFAULT_ANALYSIS);
+    const rows = await store.read(result.id, 0, 10, 100);
+    assert.deepEqual(rows?.rows.map(([channel, rate]) => [channel, rate === null ? null : Number(rate)]),
+      [["a", 0.4], ["b", 0], ["c", null], ["d", null]]);
+  } finally {
+    await cleanup(app);
+  }
+});
 
 it("streaming stored-result summary exposes scope, nulls and approximate precision", async () => {
   const { app, store, meta } = await seeded();

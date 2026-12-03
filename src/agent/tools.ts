@@ -5,16 +5,18 @@ import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent
 import type { BudgetConfig } from "../config.js";
 import type { SessionCapabilities } from "../db/types.js";
 import type { ArtifactService } from "../artifacts/service.js";
-import type { ChartSpec } from "../artifacts/types.js";
+import { CHART_TYPES, type ChartSpec } from "../artifacts/types.js";
 import { AppError, isAppError } from "../errors.js";
 import type { ColumnMeta } from "../db/engines/base.js";
 import { cellText } from "../db/engines/base.js";
 import type { DbSession } from "../db/session.js";
 import { analysisTools, recoveryHint } from "./analysis-tools.js";
+import { analysisWorkflowTools, type AnalysisPlan, type AnalysisPlanInput, type AnalysisReview } from "./analysis-workflow.js";
 
 const TOOL_TEXT_BUDGET = 12_000;
 
 export const SOURCE_TOOLS = new Set(["query_execute", "query_explain", "catalog_overview", "catalog_search", "object_describe", "data_profile", "dataset_create", "dataset_list", "dataset_drop"]);
+const ANALYSIS_EXECUTION_TOOLS = new Set(["query_execute", "result_compute", "result_transform", "chart_create", "dataset_create"]);
 
 export interface ToolRuntime {
   db: DbSession;
@@ -27,6 +29,11 @@ export interface ToolRuntime {
   cancelActive(): Promise<boolean>;
   sourceBlocked?(): boolean;
   askUser?(question: z.infer<typeof ClarificationQuestion>): Pick<TaskClarification, "id">;
+  analysisPlan?(): AnalysisPlan | undefined;
+  analysisWaiting?(): boolean;
+  setAnalysisPlan?(input: AnalysisPlanInput): AnalysisPlan;
+  setAnalysisReview?(review: AnalysisReview): void;
+  invalidateAnalysisReview?(): void;
 }
 
 function textOutput(text: string, structured?: Record<string, unknown>) {
@@ -562,7 +569,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
     description:
       "Turn a result_id into an immutable chart artifact that the console renders. The result must already be " +
       "the shape of the chart (one row per point): this layer never aggregates, never sorts strings implicitly " +
-      "and never invents missing points. Types: bar, line, area, pie/donut (x,value), scatter (numeric x,y,value), kpi (one value row), heatmap (x,y,value), table. Value sorting and stack modes must be explicit. Use result_transform for TopN+Other; chart_create never aggregates.",
+      "and never invents missing points. Use line for time, bar for groups, heatmap for two dimensions, and funnel for sequential stage counts of one cohort. A funnel requires x.order with every stage in process order. Pie/donut use x/value, scatter uses numeric x/y/value, and KPI uses one value row. Value sorting and stack modes must be explicit. Use result_transform for TopN+Other.",
     promptSnippet: "Chart a result as bar | line | heatmap | table and return the artifact id plus refs",
     promptGuidelines: [
       "Aggregate in SQL first (GROUP BY the axes). Duplicate points are rejected, not summed.",
@@ -571,12 +578,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
     parameters: Type.Object(
       {
         result_id: Type.String({ description: "Result id returned by query_execute" }),
-        type: Type.Union([
-          Type.Literal("bar"),
-          Type.Literal("line"),
-          Type.Literal("heatmap"),
-          Type.Literal("table"), Type.Literal("area"), Type.Literal("pie"), Type.Literal("donut"), Type.Literal("scatter"), Type.Literal("kpi"),
-        ]),
+        type: Type.Union(CHART_TYPES.map(type => Type.Literal(type))),
         title: Type.Optional(Type.String({ description: "Chart title" })),
         value_sort: Type.Optional(Type.Union([Type.Literal("asc"), Type.Literal("desc")])),
         unit: Type.Optional(Type.String({ maxLength: 40 })),
@@ -630,6 +632,15 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     execute: async (_id, params) => {
       try {
+        const plan = runtime.analysisPlan?.();
+        const scope = plan?.scope_status === "ready" ? {
+          metric: plan.metric,
+          population: plan.population,
+          window: plan.window,
+          baseline: plan.baseline,
+          grain: plan.grain,
+          definition_basis: plan.definition_basis,
+        } : undefined;
         const spec = normalizeChartSpec({
           result_id: params.result_id,
           type: params.type,
@@ -639,7 +650,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
           series: params.series,
           value: params.value,
           color: params.color,
-          value_sort: params.value_sort, unit: params.unit,
+          value_sort: params.value_sort, unit: params.unit, scope,
         });
         const { artifact, reused } = await runtime.artifacts.createChart({
           sessionId: db.id,
@@ -678,6 +689,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
   });
 
   const tools: ToolDefinition[] = [
+    ...analysisWorkflowTools(runtime),
     defineTool({
       name: ASK_USER,
       label: "Clarify the analysis with the user",
@@ -717,17 +729,21 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
         let result;
         const taskId = runtime.currentTaskId();
         if (retryTask !== taskId) { retryTask = taskId; sqlErrors = 0; failedPlans.clear(); }
-        const input = args[1] as { sql?: string } | undefined;
+        const input = args[1] as { sql?: string; analyze?: boolean; dry_run?: boolean } | undefined;
         const key = tool.name === "query_execute" && typeof input?.sql === "string" && taskId ? input.sql.trim().replace(/;$/, "").trimEnd() : undefined;
+        const runsAnalysis = ANALYSIS_EXECUTION_TOOLS.has(tool.name) || (tool.name === "query_explain" && input?.analyze === true);
         try {
           if (SOURCE_TOOLS.has(tool.name) && runtime.sourceBlocked?.())
             throw new AppError("SESSION_UNAVAILABLE", "Source tools are paused. Use saved evidence or reconnect.", { source_blocked: true });
+          if (runsAnalysis && (runtime.analysisWaiting?.() || runtime.analysisPlan?.()?.scope_status === "needs_clarification"))
+            throw new AppError("ANALYSIS_SCOPE_REQUIRED", "Use metadata or a bounded profile and ask_user. After the user answers, set the confirmed scope with analysis_plan before computing.");
           if (key && (failedPlans.has(key) || sqlErrors >= 2))
             throw new AppError("INVALID_INPUT", "Failed exploration cannot be repeated; stop or request clarification", { source_blocked: true });
           result = await execute(...args);
         } catch (error) { result = errorOutput(error); }
         const code = (result.details as { code?: string })?.code;
-        if (key && code) {
+        if (!code && runsAnalysis && !input?.dry_run) runtime.invalidateAnalysisReview?.();
+        if (key && code && code !== "ANALYSIS_SCOPE_REQUIRED") {
           failedPlans.add(key);
           if (code === "SQL_DIALECT_ERROR" || code === "SQL_FIELD_ERROR") sqlErrors++;
         }
