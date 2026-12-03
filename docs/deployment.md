@@ -205,9 +205,7 @@ NGX=$(docker compose -p data-agent -f docker-compose.image.yml ps -q https)
 docker exec "$NGX" nginx -t && docker exec "$NGX" nginx -s reload
 ```
 
-新版 `Jenkinsfile` 的部署阶段会在 `up -d` 之后做 `nginx -t` + `nginx -s reload`。但这个 reload **只在任务按「Pipeline script from SCM」运行时、或内联脚本里已同步了那三行时才存在**：跑旧内联脚本的任务没有它，配置就必须靠下面这条 `NGINX_CONF_REVISION` 约定才会生效。
-
-即使流水线脚本还是旧版（只跑 `docker compose up -d --no-deps https`），配置也不会静默失效：`docker-compose.image.yml` 的 `https` 服务带一个 `NGINX_CONF_REVISION` 环境变量，它参与容器 spec。**每次改 `deploy/nginx-d4t4gent.conf` 就把这个数字 +1**，compose 就会重建 nginx 容器把新配置读进去。
+如果部署流程通过 Compose 重建代理，**每次改 `deploy/nginx-d4t4gent.conf` 时将 `docker-compose.image.yml` 中的 `NGINX_CONF_REVISION` 加 1**。该变量参与容器配置，下一次 `docker compose up -d` 会重建代理并加载新配置。
 
 ### 5.3 初始化管理员与模型
 

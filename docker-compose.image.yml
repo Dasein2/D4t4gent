@@ -1,4 +1,4 @@
-# 由 CI（Jenkinsfile）推送的镜像部署：目标机只拉取已构建好的镜像，不在目标机上编译。
+# 使用预构建镜像部署：目标机从镜像仓库拉取应用镜像。
 #
 # 组成：
 #   data-agent  应用本体，只跑 HTTP（应用无原生 TLS），仅在内部网络暴露 8787
@@ -69,9 +69,7 @@ services:
     # 原因：nginx 用固定标签镜像，配置走 bind mount，`docker compose up -d --no-deps https`
     # 在不重建容器的情况下不会让 nginx 重读配置（它的 spec 没变），线上就像没改一样。
     # 这个环境变量参与了容器 spec，改它会让 compose 重建 nginx，新配置自然生效。
-    # 注意：重建有约 1-2 秒中断，且配置写错会让容器起不来；新版 Jenkinsfile 里的
-    # `nginx -t` + `nginx -s reload` 是更优雅的路径（零停机、先校验），但它只对
-    # “Pipeline script from SCM”或已手工同步那三行的内联任务生效——不要依赖它。
+    # 重建会短暂中断服务。手动加载已挂载的配置时，可先用 `nginx -t` 校验，再执行 `nginx -s reload`。
     environment:
       NGINX_CONF_REVISION: "2"
     depends_on:
