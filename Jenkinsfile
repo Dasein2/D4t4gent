@@ -480,9 +480,18 @@ fi
 
 docker compose -p "\$COMPOSE_PROJECT" -f "\$COMPOSE_FILE" up -d --no-deps https
 
-# nginx 起来后确认证书被正确加载（配置错误会在这里暴露，而不是等用户打不开页面）。
+# nginx 用的是固定标签的公共镜像，改的只是 bind mount 进来的配置文件，所以 `up -d` 不会
+# 重建容器，也不会重读配置——以前改了 deploy/nginx-d4t4gent.conf 而线上行为不变就是这个原因。
+# 配置文件是用 `cat >` 原地覆写的（inode 不变），所以容器内能直接看到新内容：先校验再热重载，
+# 配置有错就在这里失败，旧配置继续服务，不会把站点打挂。
 NGX=\$(docker compose -p "\$COMPOSE_PROJECT" -f "\$COMPOSE_FILE" ps -q https)
 [ -n "\$NGX" ] || { echo '未找到 https 容器' >&2; exit 1; }
+docker exec "\$NGX" nginx -t
+docker exec "\$NGX" nginx -s reload
+
+echo 'nginx 配置已校验并重载'
+
+# nginx 起来后确认证书被正确加载（配置错误会在这里暴露，而不是等用户打不开页面）。
 NGX_STATUS=unknown
 j=0
 while [ "\$j" -lt 30 ]; do

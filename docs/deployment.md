@@ -186,7 +186,9 @@ docker compose -p data-agent up -d --no-deps --force-recreate data-agent
 ```nginx
 location / {
     proxy_pass http://127.0.0.1:8787;
-    proxy_set_header Host $host;
+    # 必须用 $http_host：$host 会丢掉端口，而应用的同源校验逐字比较 Origin 与 Host。
+    # 对外不是 443 时（例如 https://<ip>:8786），$host 会让写请求被判成跨域并返回 403。
+    proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_buffering off;
@@ -194,7 +196,16 @@ location / {
 }
 ```
 
-保留原始 Host，正确传递客户端地址，并关闭响应缓冲以支持任务 SSE。上面不是完整的 Nginx TLS 配置，证书和 HTTPS 监听需由站点另行设置。
+保留原始 Host（含端口），正确传递客户端地址，并关闭响应缓冲以支持任务 SSE。上面不是完整的 Nginx TLS 配置，证书和 HTTPS 监听需由站点另行设置。
+
+仓库里的 `deploy/nginx-d4t4gent.conf` 就是按上面的写法配的；改完这份文件要**重载** nginx 才生效，`docker compose up -d` 不会重建这个容器（镜像标签没变）：
+
+```bash
+NGX=$(docker compose -p data-agent -f docker-compose.image.yml ps -q https)
+docker exec "$NGX" nginx -t && docker exec "$NGX" nginx -s reload
+```
+
+流水线的部署阶段会自动做这一步（`nginx -t` 校验通过后才 reload），所以正常改仓库即可。
 
 ### 5.3 初始化管理员与模型
 
