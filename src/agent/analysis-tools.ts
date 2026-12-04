@@ -67,7 +67,7 @@ export function analysisTools(runtime: ToolRuntime): ToolDefinition[] {
       name: "result_transform",
       label: "Analyze stored rows with SQL",
       description:
-        "Run PostgreSQL SELECT on a stored result or named snapshot as local table data, without querying the source. " +
+        "Run PostgreSQL SELECT on a stored result or named snapshot, exposed as the local table named data (for example SELECT count(*) FROM data). This does not query the source. " +
         "Use for aggregation, filtering, sorting or TopN+Other. Returns a new result_id with parent lineage and preserves decimal precision. Snapshots must be complete.",
       parameters: Type.Object({
         source: Type.Object({

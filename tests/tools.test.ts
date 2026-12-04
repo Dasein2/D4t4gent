@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { Check } from "typebox/value";
 import { DbSession } from "../src/db/session.js";
+import { analysisWorkflowTools, type AnalysisPlanInput } from "../src/agent/analysis-workflow.js";
 import { createDatabaseTools, selectTools, toolCatalog, type ToolRuntime } from "../src/agent/tools.js";
 import type { SessionCapabilities } from "../src/db/types.js";
 import { AppError } from "../src/errors.js";
@@ -37,6 +38,35 @@ function tool(name: string, db: Partial<ToolRuntime["db"]>) {
     db, budgets: { maxTurns: 10, maxQueries: 20, cellChars: 200 }, currentTaskId: () => "task_fixture", taskStatus: () => ({}),
   } as unknown as ToolRuntime).find((t) => t.name === name)!;
 }
+
+it("returns descriptive guidance only once a descriptive plan is ready", async () => {
+  const recorded: AnalysisPlanInput[] = [];
+  const [plan] = analysisWorkflowTools({
+    setAnalysisPlan(input) {
+      recorded.push(input);
+      return { ...input, answered_at_lock: 0 };
+    },
+  } as ToolRuntime);
+  assert.ok(plan);
+  const scope = { delivery: "answer", metric: "Order amount distribution", definition_basis: "One row per order" } as const;
+  for (const input of [
+    { ...scope, kind: "descriptive", scope_status: "ready" },
+    { ...scope, kind: "descriptive", scope_status: "needs_clarification" },
+    { ...scope, kind: "comparison", scope_status: "ready" },
+  ] satisfies AnalysisPlanInput[]) {
+    assert.ok(Check(plan.parameters, input));
+    const output = await plan.execute("call", input, undefined, undefined, {} as never);
+    assert.deepEqual(recorded.at(-1), input);
+    assert.deepEqual(output.details, { ...input, answered_at_lock: 0 });
+    const guide = output.content[1];
+    if (input.kind === "descriptive" && input.scope_status === "ready") {
+      assert.equal(guide?.type, "text");
+      assert.match(guide?.type === "text" ? guide.text : "", /data_profile[\s\S]+result_read[\s\S]+result_compute[\s\S]+result_transform/);
+    } else {
+      assert.equal(guide, undefined);
+    }
+  }
+});
 
 it("uses the selected task database for table discovery and honors explicitly qualified tables", async () => {
   const searches: Array<string | undefined> = [];

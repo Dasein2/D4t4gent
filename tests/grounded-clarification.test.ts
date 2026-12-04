@@ -112,7 +112,7 @@ for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`$
       evidenceRef = resultId + "#row=0&col=0";
       call("analysis_review", { status: "supported", refs: [resultId + "#row=99&col=0"], limitations: [] });
     } else if (planned && lastTool === "analysis_review" && text(last).includes("ANALYSIS_REVIEW_REQUIRED")) {
-      call("analysis_review", { status: "supported", refs: [evidenceRef], limitations: [] });
+      call("analysis_review", { status: "supported", refs: [evidenceRef] });
     } else if (planned && lastTool === "analysis_review") {
       send({ role: "assistant", content: answer + " 依据 " + evidenceRef }, null); send({}, "stop");
     }

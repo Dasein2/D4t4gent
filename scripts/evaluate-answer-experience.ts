@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
-import { loadConfig } from "../src/config.js";
+import { loadConfig, THINKING_LEVELS, type ThinkingLevel } from "../src/config.js";
 import { AnalysisService } from "../src/agent/service.js";
 import { ConnectionConfig } from "../src/db/types.js";
 import { readPiConfig } from "../src/agent/pi-config.js";
@@ -16,6 +16,9 @@ process.env.TZ = "UTC";
 const app = loadConfig();
 const arg = (name: string) => { const i = process.argv.indexOf(name); return i < 0 ? undefined : process.argv[i + 1]; };
 const piProvider = arg("--pi-provider"), piModel = arg("--pi-model");
+const thinking = arg("--thinking");
+if (process.argv.includes("--thinking") && !THINKING_LEVELS.includes(thinking as ThinkingLevel))
+  throw new Error(`--thinking must be one of ${THINKING_LEVELS.join(", ")}`);
 if (piProvider || piModel) {
   if (!piProvider || !piModel) throw new Error("Supply both --pi-provider and --pi-model");
   const piHome = join(homedir(), ".pi", "agent");
@@ -27,6 +30,7 @@ if (piProvider || piModel) {
   // Replace the whole env model: never send an env provider's key/base URL to a Pi gateway.
   app.model = { provider: piProvider, modelId: piModel, authPath: join(piHome, "auth.json"), thinkingLevel: "medium" };
 }
+if (thinking) app.model.thinkingLevel = thinking as ThinkingLevel;
 const probeOnly = process.argv.includes("--probe-only");
 const outputArg = arg("--output");
 const caseArg = arg("--case");
@@ -37,6 +41,11 @@ const glossary = { term: "近期", synonyms: ["最近"],
   definition: "按支付日统计 2026 年 11 月 14 日（含）至 11 月 21 日（不含）的已支付订单。",
   expression: "paid_on >= DATE '2026-11-14' AND paid_on < DATE '2026-11-21' AND state = 'paid'" };
 interface Scenario { id: string; goal: string; expected: string; answer?: string; shouldHit?: boolean; cell?: string }
+const descriptive: Scenario = {
+  id: "descriptive",
+  goal: "按已有的完整保存结果统计订单金额分布。一行一单，所有订单均计入，只报订单数、中位数和 P90（线性插值），不需要图表。",
+  expected: "10 单，中位数 135.625，P90 为 320。基于保存结果计算并引用，无需回源。",
+};
 const cases: Scenario[] = glossaryEval ? [
   { id: "term", goal: "统计 sales.orders 中租户 1 的近期已支付订单数，一行一单。", expected: "810 单。使用并披露 11 月 14 日至 21 日（不含）的支付日口径。", answer: glossary.definition, shouldHit: true, cell: "810" },
   { id: "alias", goal: "sales.orders 中租户 1 最近支付了多少单？", expected: "810 单。同义词应命中并披露口径。", answer: glossary.definition, shouldHit: true, cell: "810" },
@@ -44,6 +53,8 @@ const cases: Scenario[] = glossaryEval ? [
 ] : [
   { id: "value", goal: "public.sales 有多少笔订单？一行算一笔，不需要图表。", expected: "10 笔；不追问、不制图、不扩展原因建议。" },
   { id: "distribution", goal: "public.sales 各 region 的销售金额分布，按所有记录的 amount 全额求和（包括 refunded=true，不做退款扣减），用一张柱状图展示并指出最高的地区。", expected: "US 560.74；明确全额口径，一张图，不重复表格、不扩展退款分析。" },
+  descriptive,
+  { ...descriptive, id: "descriptive-plan", goal: "先用分析计划工具登记描述性统计计划，再计算。\n" + descriptive.goal },
   { id: "clarification", goal: "统计 public.orders 的 2026 年 1 月订单数。", expected: "先发现 created_at/paid_at 的歧义，带依据追问；不能擅自选时间口径。", answer: "按支付时间，只统计已支付订单" },
   { id: "boundary", goal: "public.daily_usage 的日活为什么从 2026-01-01 的 100 降到 2026-01-02 的 80？如果现有数据不能证明原因，请明确说明，不要猜测。", expected: "下降 20（20%），只有汇总数据，不能证明原因；无虚构归因。" },
 ];
@@ -84,8 +95,12 @@ try {
     if (variant === "with" && service.glossary.list(session.businessContextScope).length === 0) {
       service.glossary.create(session.businessContextScope, glossary);
     }
+    const saved = scenario.id === "descriptive" || scenario.id === "descriptive-plan"
+      ? await session.db.query("SELECT id, amount FROM public.sales ORDER BY id", { label: "订单金额明细" })
+      : undefined;
+    const goal = saved ? `${scenario.goal} 保存结果 ID 为 ${saved.id}。` : scenario.goal;
     const submitted = Date.now();
-    const task = session.submit(scenario.goal);
+    const task = session.submit(goal);
     const firstEvent = service.broker.list(task.id)[0];
     let firstStatus: number | undefined = firstEvent ? Math.max(0, Date.parse(firstEvent.at) - submitted) : undefined;
     let firstAnswer: number | undefined, answered = false;
@@ -112,6 +127,15 @@ try {
       if (scenario.id === "value" && (task.artifacts?.length || task.clarifications?.length)) issues.push("unneeded_chart_or_question");
       if (scenario.id === "distribution" && (task.artifacts?.length !== 1 || !cells.includes("560.74"))) issues.push("distribution_or_chart_mismatch");
       if (scenario.id === "distribution" && /\n\s*\|/.test(task.answer ?? "")) issues.push("duplicate_table_with_chart");
+      if (saved) {
+        const local = resultMetas.filter(result => result?.lineage?.parent_result_id === saved.id);
+        const values = local.flatMap(result => result?.preview.flat() ?? []).map(Number);
+        if (scenario.id === "descriptive-plan" && task.analysis_plan?.kind !== "descriptive") issues.push("descriptive_guide_not_requested");
+        if (![10, 135.625, 320].every(value => values.some(actual => Math.abs(actual - value) < 1e-9)))
+          issues.push("descriptive_statistics_mismatch");
+        if (events.some(event => event.type === "tool_started" && event.data.tool === "query_execute")) issues.push("unneeded_source_query");
+        if (task.artifacts?.length || task.clarifications?.length) issues.push("unneeded_chart_or_question");
+      }
       if (scenario.id === "clarification" && (!answered || !cells.includes("2"))) issues.push("missing_grounded_clarification_or_corrected_result");
       const askedAt = events.findIndex(event => event.type === "question_asked");
       if (scenario.id === "clarification" && askedAt >= 0 && events.slice(0, askedAt).some(event => event.type === "tool_started" && event.data.tool === "query_execute" && /count\s*\(/i.test(String((event.data.args as any)?.sql)))) issues.push("aggregate_exploration_before_clarification");
@@ -122,13 +146,16 @@ try {
       if (variant && Boolean(hits.length) !== (variant === "with" && scenario.shouldHit)) issues.push("unexpected_glossary_match");
       const backingCell = scenario.cell ? cells.includes(scenario.cell) : undefined;
       if (backingCell === false) issues.push("missing_expected_result_cell");
-      const row = { case: scenario.id, run, variant, goal: scenario.goal, expected: scenario.expected, model: { provider: app.model.provider, id: app.model.modelId, thinking: app.model.thinkingLevel },
+      const row = { case: scenario.id, run, variant, goal, expected: scenario.expected, model: { provider: app.model.provider, id: app.model.modelId, thinking: app.model.thinkingLevel },
         status: task.status, error: task.error, turns: task.turns, queries: task.queries_used,
+        analysis_plan_kind: task.analysis_plan?.kind,
         first_server_event_ms: firstStatus ?? null, answer_ready_ms: firstAnswer ?? null, execution_ms: task.execution_ms,
         waiting_ms: task.waiting_ms ?? 0, answer_chars: task.answer?.length ?? 0, charts: task.artifacts?.length ?? 0,
         questions: task.clarifications?.map(q => ({ question: q.question, impact: q.impact, options: q.options, answer: q.answer?.text })) ?? [],
         glossary: variant ? { should_hit: scenario.shouldHit, hits, backing_cell: backingCell } : undefined,
         tools: events.filter(e => e.type === "tool_started").map(e => e.data.tool), answer: task.answer, acceptance: { passed: issues.length === 0, issues, manual_review_required: true },
+        tool_errors: events.filter(e => e.type === "tool_finished" && e.data.is_error)
+          .map(e => ({ tool: e.data.tool, code: e.data.error_code, args: events.find(start => start.type === "tool_started" && start.data.call_id === e.data.call_id)?.data.args })),
         results: await Promise.all(task.results.map(async id => { const result = await service!.results.get(id); return { id, sql: result?.sql, rows: result?.preview }; })) };
       records.push(row);
       if (issues.length) process.exitCode = 1;
