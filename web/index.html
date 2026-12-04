@@ -289,6 +289,13 @@
   .note.warn .note-code { color: var(--warn); }
   .note.error { border-left-color: var(--err); background: var(--err-bg); }
   .note.error .note-code { color: var(--err); }
+  .task-error { margin: 8px 0; padding: 10px 14px; border: 1px solid var(--border); border-left: 3px solid var(--err); border-radius: var(--radius-sm); background: var(--err-bg); }
+  .task-error.warn { border-color: var(--warn-border); border-left-color: var(--warn); background: var(--warn-bg); }
+  .task-error-title { font-weight: 600; font-size: 13px; }
+  .task-error-hint { margin: 4px 0 0; font-size: 12.5px; line-height: 1.65; color: var(--text-secondary); }
+  .task-error-details { margin-top: 6px; font-size: 12px; color: var(--muted); }
+  .task-error-details summary { width: fit-content; cursor: pointer; }
+  .task-error-details .note { margin: 6px 0 0; }
   /* Fenced code keeps a header bar so the block itself can be folded away. */
   .code-block { border: 1px solid var(--border); border-radius: var(--radius-md); margin: 10px 0; background: var(--surface-subtle); overflow: hidden; }
   .code-head { display: flex; align-items: center; gap: 8px; padding: 4px 5px 4px 10px; border-bottom: 1px solid var(--border); background: var(--panel-2); font: 11px var(--mono); color: var(--muted); }
@@ -861,7 +868,7 @@
         </div>
         <span class="model-provider" id="modelChipProvider"></span>
         <button type="button" class="ghost" id="btnBusinessContext" aria-haspopup="dialog" disabled>业务上下文</button>
-        <button type="button" class="ghost" id="btnSteer" disabled hidden>插入指令</button>
+        <button type="button" class="ghost" id="btnSteer" disabled hidden title="给正在运行的分析补充要求，在下一轮模型调用前送达">插入指令</button>
         <span class="composer-spacer"></span>
         <div class="thinking-picker">
           <button type="button" class="model-chip thinking-chip" id="btnThinking" aria-haspopup="listbox" aria-expanded="false" aria-controls="thinkingChoices" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/><path d="M19 16l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7.7-2Z"/></svg><span class="composer-meta" id="modelThinking">思考</span><svg class="icon chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
@@ -980,6 +987,7 @@ const state = {
   account: null,
   sessionId: null,
   taskId: null,
+  steeringTaskId: null,
   pendingQuestion: null,
   clarificationInput: null,
   clarificationSending: null,
@@ -2506,12 +2514,12 @@ function handleClarificationAnswer(data, taskId) {
   composer.update();
 }
 
-function showAnswer(source, status = "succeeded") {
+function showAnswer(source, status = "succeeded", error) {
   if (!source?.trim()) return;
   ensureAssistant();
   if (!state.answerNode) state.answerNode = document.createElement("div");
   const saveSql = workbench.saveSqlEvidence && sqlEvidenceAction(state.sessionId, state.taskId, state.taskMeta?.goal);
-  renderAnswer(state.answerNode, source, { renderMarkdown, status, saveSql: saveSql && (sql => saveSql({ sql })) });
+  renderAnswer(state.answerNode, source, { renderMarkdown, status, error, saveSql: saveSql && (sql => saveSql({ sql })) });
   // Answer precedes the collapsed technical history, while the status stays above it.
   state.assistantEl.insertBefore(state.answerNode, state.activity.root);
   composer.setSource(state.assistantEl, source);
@@ -2614,7 +2622,7 @@ function handleEvent(event) {
       const finalAnswer = typeof data.answer === "string" ? data.answer.trim() : "";
       const trailingAnswer = finalAnswer && state.trailingText && state.lastSegmentText.trim() === finalAnswer;
       if (trailingAnswer) state.lastTextNode?.remove();
-      if (finalAnswer) showAnswer(finalAnswer, data.status);
+      if (finalAnswer) showAnswer(finalAnswer, data.status, data.error);
       const evidence = workbench.saveSqlEvidence && sqlEvidenceAction(state.sessionId, event.task_id || state.taskId, state.taskMeta?.goal);
       if (evidence) state.assistantEl.dataset.evidenceTask = event.task_id || state.taskId;
       attachResultEvidence(state.assistantEl, data.results, openResult, {
@@ -2626,7 +2634,7 @@ function handleEvent(event) {
         for (const artifactId of data.artifacts) void renderArtifactInto(state.assistantEl, artifactId);
       }
       for (const resultId of data.business_results ?? []) void renderBusinessReport(state.assistantEl, resultId);
-      if (data.error) state.assistantEl.appendChild(statusNote(data.error.code + ": " + data.error.message, "error"));
+      if (data.error) state.assistantEl.appendChild(taskErrorNote(data.error));
       state.activity.finish(data, { answerOutside: Boolean(trailingAnswer) });
       state.finishedTaskId = event.task_id || state.taskId;
       state.taskId = null;
@@ -2671,6 +2679,26 @@ function statusNote(text, tone) {
     note.appendChild(code);
   }
   return note;
+}
+
+/** Classified task error: a plain-language title and next step first, the raw code and message folded away. */
+function taskErrorNote(error) {
+  const box = document.createElement("div");
+  box.className = "task-error" + (["evidence", "interrupted"].includes(error.category) ? " warn" : "");
+  box.setAttribute("role", "alert");
+  const title = document.createElement("div");
+  title.className = "task-error-title";
+  title.textContent = error.title || "分析没有顺利完成";
+  const hint = document.createElement("p");
+  hint.className = "task-error-hint";
+  hint.textContent = error.hint || "已保留执行过程和已取得的依据，可以重试。";
+  const details = document.createElement("details");
+  details.className = "task-error-details";
+  const summary = document.createElement("summary");
+  summary.textContent = "技术详情";
+  details.append(summary, statusNote(error.code + ": " + error.message));
+  box.append(title, hint, details);
+  return box;
 }
 
 function isNearBottom() {
@@ -2806,10 +2834,21 @@ $("btnCancel").onclick = async () => {
 };
 
 $("btnSteer").onclick = async () => {
-  if (!state.taskId) return;
-  const text = prompt("追加给当前任务的指令：");
-  if (!text) return;
-  try { await api("/v1/tasks/" + state.taskId + "/steer", { method: "POST", body: { text } }); } catch (error) { alert(error.message); }
+  const taskId = state.taskId;
+  if (!taskId || $("btnSteer").disabled) return;
+  const text = prompt("给当前分析补充要求，例如：后续按渠道分组。")?.trim();
+  if (!text || state.taskId !== taskId || state.pendingQuestion) return;
+  state.steeringTaskId = taskId;
+  composer.update();
+  try {
+    await api("/v1/tasks/" + encodeURIComponent(taskId) + "/steer", { method: "POST", body: { text } });
+    if (state.taskId === taskId && !state.pendingQuestion) setAnalysisStatus("指令已提交，将在下一轮模型调用前送达。");
+  } catch (error) {
+    if (state.taskId === taskId) setAnalysisStatus("指令提交失败：" + error.message, true);
+  } finally {
+    if (state.steeringTaskId === taskId) state.steeringTaskId = null;
+    composer.update();
+  }
 };
 
 // The header badge was dropped with the modern shell; writing to it (or to any stale id) used to
@@ -3304,7 +3343,7 @@ function showSession(session, tasks) {
     for (const question of task.clarifications ?? []) clarificationCard(body, question);
     if (task.answer) {
       const answer = document.createElement("div");
-      renderAnswer(answer, task.answer, { renderMarkdown, status: task.status || "succeeded", saveSql: sql => evidence({ sql }) });
+      renderAnswer(answer, task.answer, { renderMarkdown, status: task.status || "succeeded", error: task.error, saveSql: sql => evidence({ sql }) });
       body.insertBefore(answer, body.firstChild);
     }
     attachResultEvidence(body, task.results, openResult, {
@@ -3312,7 +3351,7 @@ function showSession(session, tasks) {
       plan: task.analysis_plan, review: task.analysis_review,
     });
     diagrams.attachTask(body, task);
-    if (task.error) body.append(statusNote(task.error.code + ": " + task.error.message, "error"));
+    if (task.error) body.append(taskErrorNote(task.error));
     for (const artifactId of task.artifacts || []) void renderArtifactInto(body, artifactId);
     for (const resultId of task.business_results ?? []) void renderBusinessReport(body, resultId);
   }

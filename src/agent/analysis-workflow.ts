@@ -34,7 +34,7 @@ Use only the steps relevant to the question. The guide is not a required output 
 - Choose statistics by field and question. For numeric distributions consider valid count, missingness, median and relevant quantiles or spread. For categories use counts and shares with a defined denominator. For time series check coverage, missing periods and whether the latest period is complete. For identifiers check uniqueness and duplicates where relevant.
 - Use data_profile for bounded source exploration and result_read(mode="summary") for an overview of saved rows. Summary median is approximate over the first numeric values, distinct counts can be capped, and candidate frequencies may omit the global top categories. Compute a requested percentile or exact Top K directly over the applicable data.
 - Use result_compute for supported aggregations, shares and rates on complete saved results. For custom calculations use result_transform with the saved result as its source and the local table named data. For example, SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount) FROM data computes the median of amount. Query the source when saved data lacks the needed rows, fields, grain or freshness. Avoid paging all rows or repeating an equivalent calculation.
-- Check material risks, such as JOIN fan-out, denominator coverage or a flagged outlier. Save the values used for the main findings. Review their exact cell refs with analysis_review and put every reviewed ref next to its value in the answer as a bare result token. Report the scope and disclose material limitations. A complete saved result can support findings about the saved scope.`;
+- Check material risks, such as JOIN fan-out, denominator coverage or a flagged outlier. Save the values used for the main findings. Review their exact cell refs with analysis_review and write every reviewed ref in full next to its value in the answer, for example res_abc12345#row=0&col=1. A result id without the #row and &col suffix is not a citation. Report the scope and disclose material limitations. A complete saved result can support findings about the saved scope.`;
 
 function reply<T extends Record<string, unknown>>(value: T) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value) }], details: value };
@@ -63,7 +63,7 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
     defineTool({
       name: "analysis_review",
       label: "Check evidence before answering",
-      description: "For planned analyses, review comparability, grain, joins, denominators and any material gaps before answering. Submit exact saved result or chart value refs for the main findings. Use supported when the evidence covers the stated scope. Use limited with limitations for incomplete evidence or causal hypotheses. The service checks the cited cells and session scope. Place each reviewed ref next to its value as a bare token in the final response.",
+      description: "For planned analyses, review comparability, grain, joins, denominators and any material gaps before answering. Submit exact saved result or chart value refs for the main findings. Use supported when the evidence covers the stated scope. Use limited with limitations for incomplete evidence or causal hypotheses. The service checks the cited cells and session scope. In the final response write each reviewed ref in full, including #row=…&col=…, next to its value. A result id alone is not a citation.",
       parameters: Type.Unsafe<AnalysisReview>(z.toJSONSchema(ReviewInput, { io: "input" })),
       executionMode: "sequential",
       execute: async (_id, params) => {
@@ -103,16 +103,76 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
   ];
 }
 
-export function analysisAnswerIssue(plan: AnalysisPlan | undefined, review: AnalysisReview | undefined, text: string) {
-  if (!plan) return undefined;
-  if (plan.scope_status === "needs_clarification") return "The metric scope still needs a user decision.";
-  if (!review) return "Run analysis_review before giving a planned analysis answer.";
+export type AnswerCheckKind = "scope" | "no_review" | "refs_mismatch";
+export interface AnswerCheck {
+  ok: boolean;
+  /** The answer with any unambiguous bare result id completed to its reviewed cell ref. */
+  text: string;
+  kind?: AnswerCheckKind;
+  missing: string[];
+  extra: string[];
+  message?: string;
+}
+
+const bareValueId = /\b(?:res|art)_[a-z0-9]{8,40}\b(?!#)/g;
+
+/** Models often write the result id and drop the #row=…&col=… suffix. Complete it only when that id leaves exactly one reviewed cell uncited. */
+export function completeAnswerRefs(text: string, refs: string[]): string {
   const cited = new Set(answerValueRefs(text));
-  if (review.refs.some(ref => !cited.has(ref)) || [...cited].some(ref => !review.refs.includes(ref)))
-    return "The final answer must cite the same saved values checked by analysis_review.";
-  return undefined;
+  const open = new Map<string, string[]>();
+  for (const ref of refs) {
+    if (cited.has(ref)) continue;
+    const id = ref.split("#")[0]!;
+    open.set(id, [...(open.get(id) ?? []), ref]);
+  }
+  if (!open.size) return text;
+  const used = new Set<string>();
+  return text.replace(bareValueId, token => {
+    const only = open.get(token);
+    if (only?.length !== 1 || used.has(token)) return token;
+    used.add(token);
+    return only[0]!;
+  });
+}
+
+export function checkAnalysisAnswer(plan: AnalysisPlan | undefined, review: AnalysisReview | undefined, text: string): AnswerCheck {
+  const none = { missing: [] as string[], extra: [] as string[] };
+  if (!plan) return { ok: true, text, ...none };
+  if (plan.scope_status === "needs_clarification")
+    return { ok: false, kind: "scope", text, ...none, message: "The metric scope still needs a user decision." };
+  if (!review)
+    return { ok: false, kind: "no_review", text, ...none, message: "Run analysis_review before giving a planned analysis answer." };
+  const completed = completeAnswerRefs(text, review.refs);
+  const cited = new Set(answerValueRefs(completed));
+  const missing = review.refs.filter(ref => !cited.has(ref));
+  const extra = [...cited].filter(ref => !review.refs.includes(ref));
+  if (missing.length || extra.length)
+    return { ok: false, kind: "refs_mismatch", text: completed, missing, extra, message: "The final answer must cite the same saved values checked by analysis_review." };
+  return { ok: true, text: completed, ...none };
+}
+
+export function analysisAnswerIssue(plan: AnalysisPlan | undefined, review: AnalysisReview | undefined, text: string) {
+  return checkAnalysisAnswer(plan, review, text).message;
+}
+
+/** Follow-up turn that asks the model to repair only the citations of a rejected answer. */
+export function answerRepairPrompt(check: AnswerCheck): string {
+  const lines = ["Your last answer was not accepted because its evidence citations do not match the values checked by analysis_review. Fix only the citations and answer again."];
+  if (check.kind === "no_review") lines.push("Call analysis_review with the exact saved value refs of the main findings, then cite each of them in the answer.");
+  if (check.missing.length)
+    lines.push("Cite each of these checked refs in full next to its value. Write the whole ref including #row=…&col=…; a result id alone is not a citation:", ...check.missing.map(ref => `- ${ref}`));
+  if (check.extra.length)
+    lines.push("Remove these unchecked refs:", ...check.extra.map(ref => `- ${ref}`));
+  lines.push("Keep the original wording, numbers, and formatting. Change only the citation tokens. Do not run queries or calculate new results.");
+  return lines.join("\n");
 }
 
 const valueRefs = /\bres_[a-z0-9]{8,40}#row=\d{1,8}&col=\d{1,4}\b|\bart_[a-z0-9]{8,32}#(?:cell\[[^\]\s]+\]|row=\d+\b)/g;
 export const answerValueRefs = (text: string) => text.match(valueRefs) ?? [];
 export const replaceAnswerValueRefs = (text: string, value: (ref: string) => string) => text.replace(valueRefs, value);
+
+export function sameAnswerApartFromRefs(original: string, repaired: string): boolean {
+  const wording = (text: string) => text.replace(valueRefs, "").replace(bareValueId, "")
+    .replace(/\(\s*\)|（\s*）|\[\s*\]/g, "").replace(/\s+/g, " ").trim();
+  return wording(original) === wording(repaired);
+}

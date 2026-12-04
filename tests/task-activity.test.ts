@@ -122,6 +122,7 @@ for (const status of ["succeeded", "failed", "cancelled", "incomplete"]) {
       renderArtifactInto() {},
     });
     runInContext(script.slice(script.indexOf("function showAnswer("), script.indexOf("/** Agent-level status")), context);
+    runInContext(script.slice(script.indexOf("function taskErrorNote("), script.indexOf("function isNearBottom(")), context);
     context.event = { task_id: "task_live", type: "answer_ready", data: { answer } };
     runInContext("handleEvent(event)", context);
     assert.equal(host.childNodes.filter(n => n.className === "text final").length, 1);
@@ -132,7 +133,13 @@ for (const status of ["succeeded", "failed", "cancelled", "incomplete"]) {
     assert.equal(processBody.childNodes.length, 0);
     assert.equal(host.childNodes.filter((n) => n.className === "text final").length, 1);
     assert.equal(closed, true); assert.equal(state.taskId, null); assert.equal(copied, answer);
-    if (status !== "succeeded") assert.match(host.textContent, /TASK_/);
+    if (status !== "succeeded") {
+      const error = host.children.find(node => node.className === "task-error");
+      assert.match(error?.children[0]?.textContent ?? "", /分析没有顺利完成/);
+      const details = error?.children.find(node => node.tag === "details");
+      assert.equal(details?.open, false);
+      assert.match(details?.textContent ?? "", /TASK_/);
+    }
     const childCount = host.children.length;
     runInContext("handleEvent(event)", context);
     assert.equal(host.children.length, childCount, "late terminal replay never duplicates answer or error");
