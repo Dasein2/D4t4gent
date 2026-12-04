@@ -6054,7 +6054,23 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         .semantic-passport-explanation-title { display: block; font-size: 0.8rem; line-height: 1.35; }
         .semantic-passport-explanation-body { display: grid; align-content: start; flex: 1 1 auto; min-height: 0; gap: 0.35rem; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
         .semantic-passport-explanation-body:focus-visible { outline: 2px solid var(--reader-accent, var(--text)); outline-offset: 2px; }
-        .semantic-passport-explanation-body p { margin: 0; color: var(--text-muted); font-size: 0.6875rem; line-height: 1.5; overflow-wrap: anywhere; }
+        .semantic-passport-explanation-body p { margin: 0; color: var(--text-muted); font-size: 0.6875rem; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
+        .semantic-passport-record {
+          max-height: min(12rem, 25vh);
+          margin: 0.55rem 0;
+          padding: 0.5rem 0.625rem;
+          overflow: auto;
+          overscroll-behavior: contain;
+          border-inline-start: 2px solid var(--frontend-stroke);
+          border-radius: 0.25rem;
+          background: var(--bg);
+          color: var(--text);
+          font-size: 0.75rem;
+          line-height: 1.55;
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+          user-select: text;
+        }
         .semantic-passport-explanation-back {
           align-self: flex-start;
           margin-top: auto;
@@ -6487,6 +6503,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
             <span class="relationship-lens-eyebrow">{{i18n:viewer.passport.eyebrow}}</span>
             <strong class="relationship-lens-title" id="relationship-lens-title"><span id="focus-label"></span></strong>
             <span class="semantic-passport-detail" id="focus-detail" hidden></span>
+            <div class="semantic-passport-record" id="focus-record" hidden tabindex="0" role="region" aria-label="{{i18n:viewer.passport.explanation}}"></div>
             <div class="semantic-passport-meta" id="focus-passport-meta" aria-label="{{i18n:viewer.passport.metadata}}">
               <span id="focus-kind" data-passport="kind"></span>
               <span id="focus-context" data-passport="context" hidden></span>
@@ -10325,9 +10342,11 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       function renderPassport(id, node) {
         closeExplanation({ restoreFocus: false });
         clearPayload();
-        if (explainBtn) explainBtn.hidden = !explanationFor(id);
+        var text = explanationFor(id);
+        if (explainBtn) explainBtn.hidden = !text;
+        setPassportValue(document.getElementById('focus-record'), text);
         setPassportValue(detail, node.getAttribute('data-node-sublabel'));
-        setPassportValue(kind, viewerKindLabel(node.getAttribute('data-node-kind') || 'node'));
+        setPassportValue(kind, svg.hasAttribute('data-waterfall-ui') ? null : viewerKindLabel(node.getAttribute('data-node-kind') || 'node'));
         setPassportValue(context, node.getAttribute('data-node-context'));
         setPassportValue(tag, node.getAttribute('data-node-tag'));
         setPassportValue(document.getElementById('focus-brand'), node.getAttribute('data-node-brand'));
@@ -11384,6 +11403,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         label.textContent = '';
         detail.textContent = '';
         detail.hidden = true;
+        setPassportValue(document.getElementById('focus-record'), null);
         kind.textContent = '';
         kind.hidden = true;
         context.textContent = '';

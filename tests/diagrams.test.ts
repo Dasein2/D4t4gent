@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { join } from "node:path";
 import { it } from "node:test";
 import { AnalysisService, callerKey } from "../src/agent/service.js";
 import type { TaskRecord } from "../src/agent/runtime.js";
@@ -30,7 +33,8 @@ it("renders five Archify views from authorized evidence and preserves their sand
     // Use the same owner ID construction as the legacy HTTP adapter.
     const ownerKey = callerKey("test-token", "alice");
     service.history.saveSession(ownerKey, { session_id: session, status: "closed" });
-    const writer = await service.results.create({ sessionId: session, taskId, sql: "SELECT '东区' AS area, 6 AS orders", previewRows: 5 });
+    const sql = "SELECT region AS area, COUNT(*) AS orders\nFROM sales.orders\nWHERE paid_at >= '2026-11-01'\nGROUP BY region";
+    const writer = await service.results.create({ sessionId: session, taskId, sql, previewRows: 5 });
     writer.setColumns([{ name: "area", type: "text" }, { name: "orders", type: "bigint" }]);
     await writer.append(["东区", "6"]);
     const result = await writer.finish("none", 1);
@@ -46,8 +50,14 @@ it("renders five Archify views from authorized evidence and preserves their sand
       analysis_review: { status: "supported", refs: [ref], limitations: [] },
     };
     service.history.saveTask(ownerKey, task);
-    service.history.appendEvent({ id: "1", seq: 1, task_id: taskId, type: "tool_started", at: testTime, data: { call_id: "q1", tool: "query_execute" } });
-    service.history.appendEvent({ id: "2", seq: 2, task_id: taskId, type: "tool_finished", at: nextTime, data: { call_id: "q1" } });
+    service.history.appendEvent({ id: "1", seq: 1, task_id: taskId, type: "tool_started", at: testTime,
+      data: { call_id: "q1", tool: "query_execute", args: { sql, label: "按地区统计已支付订单", token: "unused-argument" } } });
+    service.history.appendEvent({ id: "2", seq: 2, task_id: taskId, type: "source_request", at: testTime,
+      data: { id: 1, kind: "source_select", phase: "started" } });
+    service.history.appendEvent({ id: "3", seq: 3, task_id: taskId, type: "source_request", at: nextTime,
+      data: { id: 1, kind: "source_select", phase: "finished", duration_ms: 250, code: "QUERY_TIMEOUT" } });
+    service.history.appendEvent({ id: "4", seq: 4, task_id: taskId, type: "tool_finished", at: nextTime,
+      data: { call_id: "q1", duration_ms: 800, details: { result_id: result.id, row_count: 1 } } });
     const tables = new Map([["orders", table("orders", [
       { name: "fk", columns: ["id"], references: "public.detail", referencedColumns: ["id"] },
       { name: "hidden", columns: ["id"], references: "private.unseen", referencedColumns: ["id"] },
@@ -90,6 +100,44 @@ it("renders five Archify views from authorized evidence and preserves their sand
     assert.doesNotMatch(html, /#row=0&col=1/);
     assert.match(html, /data:image\/svg\+xml;base64,/);
     assert.match(html, /http-equiv="Content-Security-Policy"/);
+    assert.match(html, /<title>分析简报<\/title>/);
+    assert.doesNotMatch(html, /<div class="colophon|<link rel="icon"/);
+    assert.match(html, /id="archify-software-notices"/);
+    for (const diagram of [erd, lineage, metric, timing]) {
+      const native = await service.diagrams.renderer.read(session, diagram.id, "html");
+      assert.doesNotMatch(native.body, /<(?:a class="diagram-guide-credit|footer class="page-feedback)/);
+    }
+
+    const readDetails = async (id: string) => {
+      const { body } = await service.diagrams.renderer.read(session, id, "html");
+      const data = body.match(/<script id="archify-explanations-data" type="application\/json">(.*?)<\/script>/)?.[1];
+      assert.ok(data);
+      return Object.values(JSON.parse(data) as Record<string, string>).join("\n");
+    };
+    const lineageDetails = await readDetails(lineage.id);
+    assert.ok(lineageDetails.includes(sql));
+    assert.match(lineageDetails, /输出字段：area \(text\)/);
+    assert.match(lineageDetails, /X 轴：area/);
+    assert.match(lineageDetails, /数值：orders/);
+    const timingDetails = await readDetails(timing.id);
+    assert.match(timingDetails, /工具：query_execute/);
+    assert.match(timingDetails, /记录耗时：800 ms/);
+    assert.match(timingDetails, /状态：失败 · QUERY_TIMEOUT/);
+    assert.ok(timingDetails.includes(sql));
+    assert.ok(timingDetails.includes(result.id));
+    assert.doesNotMatch(timingDetails, /unused-argument/);
+
+    const directory = join(app.dataDir, "artifacts", "diagrams", createHash("sha256").update(session).digest("hex"), brief.id);
+    const savedHtml = join(directory, "diagram.html");
+    const legacy = html.replace("</footer>", '<div class="colophon colophon-has-feedback">Archify Star</div></footer>');
+    await writeFile(savedHtml, legacy);
+    await rename(join(directory, "diagram.reader.html.gz"), join(directory, "diagram.html.gz"));
+    for (const encoding of ["gzip", "identity"]) {
+      const response = await fetch(base + url + `/${brief.id}/html`, { headers: { ...headers(), "accept-encoding": encoding } });
+      assert.equal(response.headers.get("content-encoding"), encoding === "gzip" ? "gzip" : null);
+      assert.equal(await response.text(), html);
+    }
+    assert.equal(await readFile(savedHtml, "utf8"), legacy);
     assert.equal((await fetch(base + url + `/${brief.id}/html`, { headers: headers("bob") })).status, 404);
     assert.equal((await fetch(base + url + `/${brief.id}/html`)).status, 401);
     const listed = await (await fetch(base + url, { headers: headers() })).json();
