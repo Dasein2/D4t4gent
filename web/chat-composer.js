@@ -396,6 +396,17 @@ export function initChatComposer({ api, state, context, applySession, onError, o
   update(); resize();
   return {
     update, sessionChanged, resize, attachMessage, openModelPicker,
+    draftFollowUp({ session, section, excerpt, question }) {
+      if (session !== state.sessionId || isOpening()) return "请先打开这份简报所属的会话。";
+      if (state.pendingQuestion) return "当前分析正在等待你的确认。完成确认后可继续追问简报。";
+      if (submitting) return "正在发送上一条消息，请稍后再试。";
+      const followUp = [`关于分析简报${section ? `的「${section}」` : ""}：`, excerpt ? `简报摘录：${excerpt}` : "", `我的问题：${question.trim()}`].filter(Boolean).join("\n");
+      const draft = [goal.value.trimEnd(), followUp].filter(Boolean).join("\n\n");
+      if (draft.length > goal.maxLength) return "输入框草稿太长，请缩短后再带回追问。";
+      goal.value = draft;
+      resize();
+      return () => { goal.focus(); goal.setSelectionRange(draft.length, draft.length); };
+    },
     setSubmitting(value) { submitting = value; update(); },
     setSource(body, source) {
       sources.set(body, source);

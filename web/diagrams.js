@@ -16,17 +16,69 @@ const button = (text, className = "ghost") => {
 const endpoint = session => "/v1/sessions/" + encodeURIComponent(session) + "/diagrams";
 export const diagramTitle = kind => titles[kind] || "分析图";
 
-function previewDocument(html, theme) {
+function setupBriefFollowUp(parentOrigin) {
+  const dialog = document.querySelector(".ask-dialog");
+  if (!dialog) return;
+  const form = dialog.querySelector("form");
+  const area = form.querySelector("textarea");
+  const submit = form.querySelector('[type="submit"]');
+  const note = form.querySelector(".ask-note");
+  const hint = "带上当前段落回到原会话，可编辑后发送。";
+  let panel;
+  // The preview sandbox disallows form submission. Keep the action in the reader bridge.
+  submit.type = "button";
+  submit.firstChild.textContent = "带回会话";
+  area.maxLength = 4000;
+
+  document.addEventListener("click", event => {
+    if (event.target.closest(".ask-button")) panel = event.target.closest(".panel");
+    else if (event.target.closest(".ask-floating")) panel = getSelection()?.anchorNode?.parentElement?.closest(".panel");
+    else return;
+    setTimeout(() => { if (dialog.open) { note.textContent = hint; submit.disabled = false; } }, 0);
+  }, true);
+
+  function returnToChat() {
+    if (submit.disabled) return;
+    const question = area.value.trim();
+    if (!question) {
+      note.textContent = "请输入问题，或选择上方的一个问题。";
+      area.focus();
+      return;
+    }
+    const section = form.querySelector(".ask-where").textContent.trim().slice(0, 160);
+    const quote = form.querySelector("blockquote");
+    const excerpt = (quote.hidden ? panel?.querySelector(".verdict, .panel-body")?.innerText : quote.textContent) || "";
+    submit.disabled = true;
+    parent.postMessage({ type: "d4t4gent-brief-follow-up", question, section, excerpt: excerpt.trim().slice(0, 1000) }, parentOrigin);
+  }
+  submit.addEventListener("click", returnToChat);
+  area.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || (!event.ctrlKey && !event.metaKey) || event.isComposing) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    returnToChat();
+  }, true);
+
+  window.addEventListener("message", event => {
+    if (event.source !== parent || event.origin !== parentOrigin || event.data?.type !== "d4t4gent-brief-follow-up-error") return;
+    submit.disabled = false;
+    note.textContent = event.data.message;
+    area.focus();
+  });
+}
+
+function previewDocument(html, theme, enableFollowUp) {
   const sync = `<script>document.addEventListener("DOMContentLoaded",function(){
     const theme="${theme}", root=document.documentElement;
     const choice=document.querySelector('[data-theme-choice="'+theme+'"]');
     if (choice) choice.click();
     else if (root.dataset.theme!==theme) document.querySelector("#btn-theme")?.click();
+    ${enableFollowUp ? `(${setupBriefFollowUp.toString()})(${JSON.stringify(location.origin)});` : ""}
   });</script>`;
   return html.replace(/<\/body>/i, sync + "</body>");
 }
 
-export function createDiagramViewer({ api, state, authHeaders, openResult, openRef, renderChart, onCreated }) {
+export function createDiagramViewer({ api, state, authHeaders, openResult, openRef, renderChart, onCreated, onFollowUp }) {
   let current;
   function launch(session, kind, load) {
     if (!session) return;
@@ -54,12 +106,13 @@ export function createDiagramViewer({ api, state, authHeaders, openResult, openR
     dialog.append(head, main);
     document.body.append(dialog);
     close.onclick = () => dialog.close();
-    let run;
+    let run, afterClose;
     dialog.addEventListener("close", () => {
       run?.abort();
       dialog.remove();
       if (current === dialog) current = undefined;
-      if (origin?.isConnected) origin.focus({ preventScroll: true });
+      if (afterClose) afterClose();
+      else if (origin?.isConnected) origin.focus({ preventScroll: true });
     }, { once: true });
     dialog.showModal();
 
@@ -158,7 +211,19 @@ export function createDiagramViewer({ api, state, authHeaders, openResult, openR
           status.remove();
           frame.classList.add("ready");
         }, { once: true });
-        frame.srcdoc = previewDocument(html, theme);
+        const enableFollowUp = artifact.kind === "brief" && Boolean(onFollowUp);
+        if (enableFollowUp) window.addEventListener("message", event => {
+          if (!dialog.open || current !== dialog || event.source !== frame.contentWindow || event.origin !== "null") return;
+          const { type, question, section, excerpt } = event.data || {};
+          if (type !== "d4t4gent-brief-follow-up" || typeof question !== "string" || !question.trim() || question.length > 4000 ||
+            typeof section !== "string" || section.length > 160 || typeof excerpt !== "string" || excerpt.length > 1000) return;
+          const result = onFollowUp({ session, question, section, excerpt });
+          if (typeof result === "function") {
+            afterClose = result;
+            dialog.close();
+          } else frame.contentWindow.postMessage({ type: "d4t4gent-brief-follow-up-error", message: result }, "*");
+        }, { signal });
+        frame.srcdoc = previewDocument(html, theme, enableFollowUp);
         stage.append(frame);
         exportButton.hidden = false;
         exportButton.onclick = () => void download("html", exportButton, artifact);

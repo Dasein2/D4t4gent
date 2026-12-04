@@ -148,6 +148,39 @@ export function chartPointRef(artifact, { componentType, seriesIndex, dataIndex 
   return Number.isInteger(row) && artifact.data?.rows?.[row] ? artifact.id + "#row=" + row : null;
 }
 
+/**
+ * Capsule switch for one display option. `setOn` applies the change to the figure; the switch
+ * only reflects the state, so bar/line points and heatmap cells share one control.
+ */
+function valueSwitch({ label, hint, name, isOn, setOn }) {
+  const control = document.createElement("button");
+  control.type = "button";
+  control.className = "cc-switch";
+  control.setAttribute("role", "switch");
+  control.setAttribute("aria-label", name);
+  control.title = hint;
+  const text = document.createElement("span");
+  text.className = "cc-switch-label";
+  text.textContent = label;
+  const track = document.createElement("span");
+  track.className = "cc-switch-track";
+  track.setAttribute("aria-hidden", "true");
+  const knob = document.createElement("span");
+  knob.className = "cc-switch-knob";
+  track.append(knob);
+  control.append(text, track);
+  const reflect = () => {
+    control.classList.toggle("on", isOn());
+    control.setAttribute("aria-checked", String(isOn()));
+  };
+  control.onclick = () => {
+    setOn(!isOn());
+    reflect();
+  };
+  reflect();
+  return control;
+}
+
 /** Chart UI is a rendering of immutable server artifacts. No client aggregation. */
 export function createCharts({ api, state, authHeaders, escapeHtml, cellToString, openRef, refreshContext, openLineage }) {
   const $ = (id) => document.getElementById(id);
@@ -286,7 +319,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     return panel;
   }
 
-  function buildChartCard(artifact) {
+  function buildChartCard(artifact, { showLineage = false } = {}) {
     const spec = artifact.spec || {};
     const summary = artifact.summary || {};
     const compiled = artifact.compiled || {};
@@ -299,13 +332,28 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     const meta = [spec.scope?.window, spec.unit, summary.cells != null ? summary.cells + " 个数据点" : null]
       .filter(Boolean)
       .join(" · ");
-    head.innerHTML =
-      '<span class="cc-title">' +
-      escapeHtml(artifactTitle(artifact)) +
-      "</span>" +
-      '<span class="cc-meta">' +
-      escapeHtml(meta) +
-      "</span>";
+    const heading = document.createElement("div");
+    heading.className = "cc-heading";
+    const title = document.createElement("span");
+    title.className = "cc-title";
+    title.textContent = artifactTitle(artifact);
+    if (showLineage && openLineage) {
+      const lineage = document.createElement("button");
+      lineage.type = "button";
+      lineage.className = "ghost cc-lineage";
+      lineage.title = "查看此图的计算链路";
+      lineage.setAttribute("aria-label", "查看「" + title.textContent + "」的计算链路");
+      lineage.innerHTML = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 8.5v7m0 0c0-5 12 0 12-7"/></svg>';
+      lineage.onclick = () => openLineage(artifact);
+      title.append(lineage);
+    }
+    const metadata = document.createElement("span");
+    metadata.className = "cc-meta";
+    metadata.textContent = meta;
+    heading.append(title);
+    // The summary line always sits under the title, so cards in a two-column grid scan the same way.
+    if (meta) heading.append(metadata);
+    head.append(heading);
     card.appendChild(head);
 
     const option = compiled.option || {};
@@ -323,16 +371,11 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
 
     const actions = document.createElement("div");
     actions.className = "cc-actions";
+    // Figure-specific controls (chart type, heatmap expansion) stay left; shared actions group right.
+    const tools = document.createElement("div");
+    tools.className = "cc-tools";
+    actions.append(tools);
     card.appendChild(actions);
-    if (openLineage && artifact.id && artifact.session_id) {
-      const lineage = document.createElement("button");
-      lineage.type = "button";
-      lineage.className = "ghost";
-      lineage.textContent = "计算链路";
-      lineage.onclick = () => openLineage(artifact);
-      actions.append(lineage);
-    }
-
     const notes = [];
     if (summary.missing > 0) notes.push(summary.missing + " 个空格未画（缺失不是 0）");
     if (summary.clip) notes.push("颜色截断 " + summary.clip.kind + " = " + summary.clip.at);
@@ -360,7 +403,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
       wrap.style.display = "block";
       wrap.appendChild(artifactTable(artifact));
       card.appendChild(wrap);
-      actions.appendChild(csv);
+      tools.appendChild(csv);
       card.appendChild(chartSources(artifact));
       return card;
     }
@@ -379,8 +422,8 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     tablePane.className = "cc-table";
     card.appendChild(tablePane);
     card.appendChild(chartSources(artifact));
-    actions.appendChild(tableButton);
-    actions.appendChild(csv);
+    tools.appendChild(tableButton);
+    tools.appendChild(csv);
 
     const refs = document.createElement("div");
     for (const item of summary.top || []) {
@@ -410,7 +453,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
         alert(error.message);
       }
     };
-    actions.appendChild(archive);
+    tools.appendChild(archive);
     const yCount = categoryAxis(option, "yAxis")?.data.length ?? 0;
     const compactHeight = yCount > 6 ? Math.max(320, Math.min(460, yCount * 26 + 110)) : 300;
     plot.style.height = compactHeight + "px";
@@ -489,42 +532,14 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
           }
         }
         applyViewport();
-        if (!isHeatmap && option.series?.some((item) => ["line", "bar", "scatter"].includes(item.type))) {
-          const pointValues = document.createElement("button");
-          pointValues.type = "button";
-          pointValues.className = "ghost cc-value-toggle";
-          pointValues.textContent = "数值";
-          pointValues.title = "显示或隐藏数据点数值；密集标签会自动避让";
-          const reflectValues = () => {
-            pointValues.classList.toggle("active", showPointValues);
-            pointValues.setAttribute("aria-pressed", String(showPointValues));
-            pointValues.setAttribute("aria-label", showPointValues ? "隐藏数据点数值" : "显示数据点数值");
-          };
-          pointValues.onclick = () => {
-            showPointValues = !showPointValues;
-            applyViewport(true);
-            reflectValues();
-          };
-          reflectValues();
-          actions.insertBefore(pointValues, tableButton);
-        }
         if (isHeatmap) {
-          const tools = document.createElement("div");
-          tools.className = "cc-actions cc-heatmap-actions";
+          const heatmapTools = document.createElement("div");
+          heatmapTools.className = "cc-actions cc-heatmap-actions";
           const expand = document.createElement("button");
-          const values = document.createElement("button");
-          for (const button of [expand, values]) {
-            button.type = "button";
-            button.className = "ghost";
-          }
+          expand.type = "button";
+          expand.className = "ghost";
           expand.textContent = "展开全图";
-          values.textContent = "显示格内数值";
-          const reflect = () => {
-            for (const [button, on] of [[expand, fullHeatmap], [values, showHeatmapValues]]) {
-              button.classList.toggle("active", on);
-              button.setAttribute("aria-pressed", String(on));
-            }
-          };
+          const reflect = () => expand.setAttribute("aria-pressed", String(fullHeatmap));
           const updateHeatmap = () => {
             heatmapView = heatmapDisplay(option, { full: fullHeatmap, showValues: showHeatmapValues });
             plot.style.minWidth = fullHeatmap ? heatmapView.width + "px" : "";
@@ -544,10 +559,24 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
             reflect();
           };
           expand.onclick = () => { fullHeatmap = !fullHeatmap; updateHeatmap(); };
-          values.onclick = () => { showHeatmapValues = !showHeatmapValues; updateHeatmap(); };
           reflect();
-          tools.append(expand, values);
-          card.insertBefore(tools, scrollHint);
+          heatmapTools.append(expand);
+          card.insertBefore(heatmapTools, scrollHint);
+          head.append(valueSwitch({
+            label: "数值",
+            hint: "显示或隐藏格内数值",
+            name: "格内数值",
+            isOn: () => showHeatmapValues,
+            setOn: (on) => { showHeatmapValues = on; updateHeatmap(); },
+          }));
+        } else if (option.series?.some((item) => ["line", "bar", "scatter"].includes(item.type))) {
+          head.append(valueSwitch({
+            label: "数值",
+            hint: "显示或隐藏数据点数值；密集标签会自动避让",
+            name: "数据点数值",
+            isOn: () => showPointValues,
+            setOn: (on) => { showPointValues = on; applyViewport(true); },
+          }));
         }
         for (const chip of refs.children) {
           chip.onmouseenter = () => {
@@ -643,25 +672,29 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
             .then(() => pngFromOption(snapshot, theme, artifact.id, width, height, ratio, document.documentElement.classList.contains("dark")))
             .catch((error) => alert(error.message));
         };
-        actions.appendChild(svg);
-        actions.appendChild(png);
+        tools.appendChild(svg);
+        tools.appendChild(png);
 
         // Stored alternates: switching figure type is a UI action, not another model/tool call.
         const usable = [{ type: spec.type, option }].concat(artifact.alternates || []);
         const toggle = document.createElement("span");
-        toggle.style.display = "contents";
+        toggle.className = "cc-seg";
+        toggle.setAttribute("role", "group");
+        toggle.setAttribute("aria-label", "图表类型");
         for (const alternate of usable) {
           const button = document.createElement("button");
-          button.className = "ghost" + (alternate.type === spec.type ? " active" : "");
+          button.type = "button";
+          button.className = "ghost";
+          button.setAttribute("aria-pressed", String(alternate.type === spec.type));
           button.textContent = alternate.type === "bar" ? "柱状" : alternate.type === "line" ? "折线" : alternate.type;
           button.onclick = () => {
             currentOption = alternate.option ?? {};
             applyViewport(true);
-            for (const other of toggle.querySelectorAll("button")) other.classList.toggle("active", other === button);
+            for (const other of toggle.children) other.setAttribute("aria-pressed", String(other === button));
           };
           toggle.appendChild(button);
         }
-        if (toggle.childElementCount > 1) actions.insertBefore(toggle, actions.firstChild);
+        if (toggle.childElementCount > 1) actions.insertBefore(toggle, tools);
       })
       .catch((error) => {
         plot.innerHTML = '<div class="cc-note">' + escapeHtml(error.message) + "</div>";
