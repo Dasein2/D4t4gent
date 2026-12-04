@@ -316,7 +316,7 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
       try {
         const r = await api(`/v1/artifacts/${artifact.id}`, { signal: loading.signal });
         if (!dialog.open || loading.signal.aborted) return;
-        const card = buildChartCard(r.artifact);
+        const card = buildChartCard(r.artifact, { showLineage: true });
         if (artifact.id === highlight) {
           card.classList.add("highlight");
           card.tabIndex = -1;

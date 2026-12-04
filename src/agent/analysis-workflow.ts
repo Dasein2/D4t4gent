@@ -8,7 +8,7 @@ import type { ToolRuntime } from "./tools.js";
 
 const note = z.string().trim().min(1).max(400);
 export const AnalysisPlanInput = z.strictObject({
-  kind: z.enum(["lookup", "comparison", "business_decision", "diagnostics", "kpi_readout", "metric_design", "sizing", "data_quality", "validation"]),
+  kind: z.enum(["lookup", "descriptive", "comparison", "business_decision", "diagnostics", "kpi_readout", "metric_design", "sizing", "data_quality", "validation"]),
   delivery: z.enum(["answer", "table", "chart", "report"]),
   scope_status: z.enum(["ready", "needs_clarification"]),
   metric: note,
@@ -24,9 +24,17 @@ export type AnalysisPlan = AnalysisPlanInput & { answered_at_lock: number };
 const ReviewInput = z.strictObject({
   status: z.enum(["supported", "limited"]),
   refs: z.array(z.string().trim().min(1).max(400)).max(16),
-  limitations: z.array(note).max(6),
+  limitations: z.array(note).max(6).default([]),
 });
 export type AnalysisReview = z.infer<typeof ReviewInput>;
+
+const descriptiveGuide = `Descriptive statistics guide
+Use only the steps relevant to the question. The guide is not a required output format.
+- Establish what one row represents, the population, unit, filters and time window. Check whether the data is complete for that scope, sampled, truncated or already aggregated. A distribution of daily averages describes days, not individual events.
+- Choose statistics by field and question. For numeric distributions consider valid count, missingness, median and relevant quantiles or spread. For categories use counts and shares with a defined denominator. For time series check coverage, missing periods and whether the latest period is complete. For identifiers check uniqueness and duplicates where relevant.
+- Use data_profile for bounded source exploration and result_read(mode="summary") for an overview of saved rows. Summary median is approximate over the first numeric values, distinct counts can be capped, and candidate frequencies may omit the global top categories. Compute a requested percentile or exact Top K directly over the applicable data.
+- Use result_compute for supported aggregations, shares and rates on complete saved results. For custom calculations use result_transform with the saved result as its source and the local table named data. For example, SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount) FROM data computes the median of amount. Query the source when saved data lacks the needed rows, fields, grain or freshness. Avoid paging all rows or repeating an equivalent calculation.
+- Check material risks, such as JOIN fan-out, denominator coverage or a flagged outlier. Save the values used for the main findings. Review their exact cell refs with analysis_review and put every reviewed ref next to its value in the answer as a bare result token. Report the scope and disclose material limitations. A complete saved result can support findings about the saved scope.`;
 
 function reply<T extends Record<string, unknown>>(value: T) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value) }], details: value };
@@ -37,25 +45,30 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
     defineTool({
       name: "analysis_plan",
       label: "Set analysis and metric scope",
-      description: "Record the analysis method, intended delivery, and material metric scope. Set needs_clarification and then call ask_user alone if evidence cannot resolve a material choice. Set ready with the confirmed scope after the user answers. No scope tool is needed for an unambiguous simple lookup.",
+      description: "Record the analysis method, delivery and metric scope. Provide definition_basis (for example, the user's stated calculation or a published metric definition). Use kind=descriptive for distribution, composition or descriptive overviews; a ready descriptive plan returns a statistics guide. Set needs_clarification and then call ask_user alone if evidence cannot resolve a material choice. Set ready with the confirmed scope after the user answers. No scope tool is needed for an unambiguous simple lookup.",
       parameters: Type.Unsafe<AnalysisPlanInput>(z.toJSONSchema(AnalysisPlanInput, { io: "input" })),
       executionMode: "sequential",
       execute: async (_id, params) => {
         const input = AnalysisPlanInput.safeParse(params);
         if (!input.success) throw new AppError("INVALID_INPUT", "Provide a valid analysis kind, delivery, metric, and definition basis.");
         if (!runtime.setAnalysisPlan) throw new AppError("NO_ACTIVE_TASK", "No running analysis can set its scope");
-        return reply(runtime.setAnalysisPlan(input.data));
+        const plan = runtime.setAnalysisPlan(input.data);
+        const result = reply(plan);
+        if (plan.kind === "descriptive" && plan.scope_status === "ready") {
+          result.content.push({ type: "text", text: descriptiveGuide });
+        }
+        return result;
       },
     }),
     defineTool({
       name: "analysis_review",
       label: "Check evidence before answering",
-      description: "For planned analyses, review comparability, grain, joins, denominators and any material gaps before answering. Submit exact saved result or chart value refs for the main findings. Mark limited and explain the gap for incomplete evidence or causal hypotheses. The service checks the cited cells and session scope. Use these exact refs in the final response.",
+      description: "For planned analyses, review comparability, grain, joins, denominators and any material gaps before answering. Submit exact saved result or chart value refs for the main findings. Use supported when the evidence covers the stated scope. Use limited with limitations for incomplete evidence or causal hypotheses. The service checks the cited cells and session scope. Place each reviewed ref next to its value as a bare token in the final response.",
       parameters: Type.Unsafe<AnalysisReview>(z.toJSONSchema(ReviewInput, { io: "input" })),
       executionMode: "sequential",
       execute: async (_id, params) => {
         const parsed = ReviewInput.safeParse(params);
-        if (!parsed.success) throw new AppError("INVALID_INPUT", "Provide a review status, value refs, and limitations.");
+        if (!parsed.success) throw new AppError("INVALID_INPUT", "Provide a review status and value refs. Include limitations for a limited finding.");
         if (!runtime.setAnalysisReview) throw new AppError("NO_ACTIVE_TASK", "No running analysis can record evidence");
         const { status, limitations } = parsed.data;
         const refs = [...new Set(parsed.data.refs)];
