@@ -191,7 +191,9 @@ export function initChatComposer({ api, state, context, applySession, onError, o
       ? !state.taskId || goal.readOnly || !goal.value.trim()
       : !state.sessionReady || Boolean(state.taskId));
     $("btnCancel").hidden = !state.taskId;
-    $("btnSteer").hidden = !state.taskId || Boolean(state.pendingQuestion);
+    const steer = $("btnSteer");
+    steer.hidden = !state.taskId || Boolean(state.pendingQuestion);
+    steer.disabled = steer.hidden || switching || submitting || isOpening() || state.steeringTaskId === state.taskId;
     $("btnCancel").textContent = state.pendingQuestion ? "取消分析" : "■ 停止";
   }
   function sessionChanged() {

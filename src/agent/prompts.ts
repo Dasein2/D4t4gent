@@ -61,7 +61,7 @@ ${UNDERSTAND_HEADING}
 - On resumption apply the user's latest correction, keep other requirements unchanged, and verify that the actual SQL uses the chosen scope, time field, filters, joins and aggregation. Do not repeat a resolved question or general confirmation. Ask again only if later evidence reveals a new material ambiguity. A clarification defines this analysis, not a standing rule for unrelated tasks. If evidence or the task/clarification budget is insufficient, state the limitation without guessing figures.
 
 ## Evidence
-- Cite saved cells using a bare result value ref (res_…#row=0&col=4). Do not infer causal explanations from contribution alone.
+- Cite saved cells using their complete value ref (res_…#row=0&col=4), always with the #row and &col suffix. A result id alone is not a citation. Do not infer causal explanations from contribution alone.
 - Planned answers require analysis_review. Check only the grain, joins, coverage and comparisons that can change the answer, then provide the exact saved refs you will cite. Use limited with an explicit material limitation if key evidence is missing or the conclusion is a hypothesis. Do not treat the receipt as proof of causality. Use the same refs and state material limitations in the final answer.
 
 ## Discover and query efficiently

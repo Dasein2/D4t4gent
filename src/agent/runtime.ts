@@ -31,7 +31,8 @@ import { businessContextPrompt, contextSummary } from "../business-context/store
 import type { BusinessContextFile } from "../business-context/types.js";
 import { promptWithContext, type TaskContext } from "./task-context.js";
 import { ASK_USER, CLARIFICATION_WAIT_MS, MAX_CLARIFICATIONS, clarificationPrompt, isFreeTextOption, type ClarificationAnswer, type TaskClarification } from "./clarification.js";
-import { analysisAnswerIssue, type AnalysisPlan, type AnalysisPlanInput, type AnalysisReview } from "./analysis-workflow.js";
+import { answerRepairPrompt, checkAnalysisAnswer, sameAnswerApartFromRefs, type AnalysisPlan, type AnalysisPlanInput, type AnalysisReview } from "./analysis-workflow.js";
+import { describeTaskError, type TaskErrorInfo } from "./task-errors.js";
 
 export type TaskStatus = "queued" | "running" | "waiting_for_user" | "succeeded" | "failed" | "cancelled" | "incomplete";
 
@@ -53,7 +54,8 @@ export interface TaskRecord {
   created_at: string;
   started_at?: string;
   finished_at?: string;
-  error?: { code: string; message: string };
+  /** Classified when the task finishes: category, plain-language title and next step ride along with the raw code and message. */
+  error?: TaskErrorInfo;
   usage?: TaskUsage;
   turns: number;
   max_turns?: number;
@@ -136,6 +138,7 @@ export class AnalysisSession {
   private turnBudgetExceeded = false;
   private settledAborted = false;
   private finalMessage?: FinalAssistantMessage;
+  private answerBeforeCitationRepair?: string;
   private readonly sourceInFlight = new Set<string>();
   private readonly sourceRequestsInFlight = new Set<number>();
   /** Display name of the session, persisted with the snapshot; null until generated or renamed. */
@@ -662,13 +665,13 @@ export class AnalysisSession {
       const question = resumed ? clarificationPrompt(task.goal, task.clarifications ?? []) : task.goal;
       const parent = task.context?.reply_to ? this.getTask(task.context.reply_to) : undefined;
       const prompt = promptWithContext(question, task.context, parent);
-      await this.db.observeOperations((op) => {
+      const runPrompt = (text: string) => this.db.observeOperations((op) => {
         const operations = task.operations ??= {};
         const totals = operations[op.kind] ??= { count: 0, duration_ms: 0 };
         totals.count++;
         totals.duration_ms += op.duration_ms;
         this.broker.publish(task.id, "db_operation", op);
-      }, () => this.agent.prompt(prompt), (request) => {
+      }, () => this.agent.prompt(text), (request) => {
         if (this.current?.id !== task.id || task.finished_at) return;
         const requests = task.source_requests ??= {};
         const totals = requests[request.kind] ??= { count: 0, duration_ms: 0 };
@@ -681,8 +684,42 @@ export class AnalysisSession {
         }
         this.broker.publish(task.id, "source_request", request);
       });
+      await runPrompt(prompt);
       // prompt() resolves when the run finishes; agent_settled covers queued continuations.
       await Promise.race([settled, delay(30_000)]);
+      const repair = this.citationRepair(task);
+      const first = this.finalMessage as FinalAssistantMessage | undefined;
+      if (repair && first) {
+        // One bounded repair turn: the model fixes its citations and does not redo the analysis.
+        const firstReview = task.analysis_review;
+        const activeTools = this.agent.getActiveToolNames();
+        this.finalMessage = undefined;
+        this.answerBeforeCitationRepair = first.text;
+        this.settledAborted = false;
+        const repaired = new Promise<boolean>((resolve) => { this.settledResolve = resolve; });
+        this.broker.publish(task.id, "notice", { code: "CITATION_REPAIR", text: "答案里的数值引用与已核对的数值不一致，已让模型补全引用后重新回答。" });
+        try {
+          this.agent.setActiveToolsByName(firstReview ? [] : activeTools.filter(name => name === "analysis_review"));
+          await runPrompt(repair);
+          await Promise.race([repaired, delay(30_000)]);
+        } catch {
+          await Promise.race([repaired, delay(5_000)]).catch(() => undefined);
+        } finally {
+          this.answerBeforeCitationRepair = undefined;
+          this.agent.setActiveToolsByName(activeTools);
+        }
+        const again = this.finalMessage as FinalAssistantMessage | undefined;
+        // A failed repair must not cost the first complete answer.
+        if (!again?.text || again.hasTools || again.stopReason !== "stop" ||
+          !checkAnalysisAnswer(task.analysis_plan, task.analysis_review, again.text).ok ||
+          !sameAnswerApartFromRefs(first.text, again.text)) {
+          this.finalMessage = first;
+          task.analysis_review = firstReview;
+          this.settledAborted = false;
+          this.turnBudgetExceeded = false;
+          task.answer = checkAnalysisAnswer(task.analysis_plan, firstReview, first.text).text;
+        }
+      }
     } catch (error) {
       failure = error;
       if (!this.timedOut || remainingMs > 0) await Promise.race([settled, delay(5_000)]).catch(() => undefined);
@@ -716,7 +753,7 @@ export class AnalysisSession {
 
     // Event callbacks update this field while prompt() is awaited.
     const finalMessage = this.finalMessage as FinalAssistantMessage | undefined;
-    const reviewIssue = analysisAnswerIssue(task.analysis_plan, task.analysis_review, finalMessage?.text ?? "");
+    const answerCheck = checkAnalysisAnswer(task.analysis_plan, task.analysis_review, finalMessage?.text ?? "");
     this.stagedQuestion = undefined;
     if (this.abortRequested) {
       task.status = "cancelled";
@@ -761,10 +798,17 @@ export class AnalysisSession {
     } else if (this.turns === 0 || !finalMessage?.text || finalMessage.hasTools || finalMessage.stopReason !== "stop") {
       task.status = "incomplete";
       task.error = { code: "TASK_INCOMPLETE", message: "The agent did not produce a complete final answer" };
-    } else if (reviewIssue) {
+    } else if (!answerCheck.ok) {
       task.status = "incomplete";
-      task.error = { code: "ANALYSIS_REVIEW_REQUIRED", message: reviewIssue };
-      delete task.answer;
+      if (answerCheck.kind === "scope") {
+        task.error = { code: "ANALYSIS_SCOPE_REQUIRED", message: answerCheck.message ?? "" };
+        delete task.answer;
+      } else {
+        // Keep the finished answer; the console labels it as not verified instead of hiding it.
+        const detail = [...answerCheck.missing.map(ref => `missing ${ref}`), ...answerCheck.extra.map(ref => `unchecked ${ref}`)].join("; ");
+        task.error = { code: "ANALYSIS_REVIEW_REQUIRED", message: [answerCheck.message, detail].filter(Boolean).join(" ") };
+        task.answer = answerCheck.text;
+      }
     } else {
       task.status = "succeeded";
     }
@@ -775,12 +819,25 @@ export class AnalysisSession {
     this.finishTask(task, task.execution_ms);
   }
 
+  /** Prompt for one repair turn when a complete answer cites other values than analysis_review checked; otherwise undefined. */
+  private citationRepair(task: TaskRecord): string | undefined {
+    const final = this.finalMessage;
+    if (!final?.text || final.hasTools || final.stopReason !== "stop") return undefined;
+    if (this.abortRequested || this.timedOut || this.turnBudgetExceeded || this.stagedQuestion) return undefined;
+    const check = checkAnalysisAnswer(task.analysis_plan, task.analysis_review, final.text);
+    if (check.ok || !check.kind || check.kind === "scope") return undefined;
+    // The model needs one turn to answer, and one more when it has to run analysis_review first.
+    if (this.maxTurns - this.turns < (check.kind === "no_review" ? 2 : 1)) return undefined;
+    return answerRepairPrompt(check);
+  }
+
   private saveTask(task: TaskRecord): void {
     this.history?.saveTask(this.ownerKey, task);
     this.history?.saveSession(this.ownerKey, this.snapshot());
   }
 
   private finishTask(task: TaskRecord, durationMs?: number): void {
+    if (task.error) task.error = describeTaskError(task.error);
     task.activity = taskActivity(task, this.history?.listEvents(task.id) ?? this.broker.list(task.id)).summary;
     this.saveTask(task);
     this.broker.publish(task.id, "task_finished", {
@@ -994,13 +1051,15 @@ export class AnalysisSession {
             .join("")
             .trim();
           const hasTools = (message.content ?? []).some(part => part.type === "toolCall");
+          const check = checkAnalysisAnswer(task.analysis_plan, task.analysis_review, text);
+          const sameWording = this.answerBeforeCitationRepair === undefined || sameAnswerApartFromRefs(this.answerBeforeCitationRepair, text);
           const ready = text && !hasTools && message.stopReason === "stop" && !this.stagedQuestion && !this.abortRequested && !this.timedOut &&
-            !this.turnBudgetExceeded && !analysisAnswerIssue(task.analysis_plan, task.analysis_review, text);
-          if (text && (!task.analysis_plan || ready)) task.answer = text;
+            !this.turnBudgetExceeded && check.ok && sameWording;
+          if (text && (!task.analysis_plan || ready)) task.answer = check.text;
           if (ready) {
             // Completed model response, not an intermediate query preview. Final task status
             // still arrives after result/artifact bookkeeping and can supersede this view.
-            this.broker.publish(task.id, "answer_ready", { answer: text });
+            this.broker.publish(task.id, "answer_ready", { answer: check.text });
           }
           this.finalMessage = {
             text, stopReason: message.stopReason, errorMessage: message.errorMessage,

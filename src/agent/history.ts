@@ -6,6 +6,7 @@ import type { BusinessContextFile } from "../business-context/types.js";
 import type { TaskRecord } from "./runtime.js";
 import type { TaskEvent } from "./events.js";
 import { AppError } from "../errors.js";
+import { describeTaskError } from "./task-errors.js";
 
 export interface HistoricalSession {
   owner: string;
@@ -44,6 +45,7 @@ export class HistoryStore {
     this.load("tasks", (record) => {
       if (!record?.owner || !/^task_[a-z0-9]+$/.test(record.task?.id ?? "")) return;
       const task = record.task as TaskRecord;
+      if (task.error && (!task.error.category || !task.error.title)) task.error = describeTaskError(task.error);
       this.tasks.set(task.id, record);
       const events = this.listEvents(task.id);
       if (task.status === "waiting_for_user") {
@@ -54,7 +56,7 @@ export class HistoryStore {
         }
         task.status = "incomplete";
         task.finished_at = new Date().toISOString();
-        task.error = { code: "SERVICE_RESTARTED", message: "服务重启，待答分析已结束。可以在历史中查看追问并重新发起分析。" };
+        task.error = describeTaskError({ code: "SERVICE_RESTARTED", message: "服务重启，待答分析已结束。可以在历史中查看追问并重新发起分析。" });
         this.saveTask(record.owner, task);
       } else if (task.status === "queued" || task.status === "running") {
         let partial = "";
@@ -65,7 +67,7 @@ export class HistoryStore {
         if (partial.trim()) task.answer = partial.trim();
         task.status = "incomplete";
         task.finished_at = new Date().toISOString();
-        task.error = { code: "SERVICE_RESTARTED", message: "Service restarted before this task completed; the task was not replayed" };
+        task.error = describeTaskError({ code: "SERVICE_RESTARTED", message: "Service restarted before this task completed; the task was not replayed" });
         this.saveTask(record.owner, task);
       }
       // Heal a crash between saving the terminal task and appending its terminal event.

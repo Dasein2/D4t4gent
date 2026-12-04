@@ -20,13 +20,13 @@ export function splitAnswerEvidence(source) {
 }
 
 /** No model HTML is trusted; renderMarkdown must escape its inputs. Original text remains copyable. */
-export function renderAnswer(node, source, { renderMarkdown, status = "succeeded", saveSql }) {
+export function renderAnswer(node, source, { renderMarkdown, status = "succeeded", saveSql, error }) {
   const parts = splitAnswerEvidence(source);
   node.replaceChildren();
   node.className = "text final";
   if (status !== "succeeded") {
     const label = document.createElement("p"); label.className = "answer-partial";
-    label.textContent = "未完成的分析 · 以下内容可能不完整"; node.append(label);
+    label.textContent = error?.code === "ANALYSIS_REVIEW_REQUIRED" ? "未通过数值核对 · 以下数值引用未逐项核对，请谨慎使用" : "未完成的分析 · 以下内容可能不完整"; node.append(label);
   }
   if (parts.answer) {
     const prose = document.createElement("div"); prose.className = "answer-prose";

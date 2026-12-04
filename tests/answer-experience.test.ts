@@ -22,7 +22,7 @@ async function progressHarness(task: any = { status: "submitting" }) {
   let now = 1_000, cancellations = 0;
   const context = createContext({ document: doc, formatActivityDuration: (ms: number) => Math.floor(ms / 1000) + "s", task,
     host: new Element("div"), now: () => now, onCancel: async () => { cancellations++; } });
-  runInContext(source.replace(/^import .*;\n/m, "").replace(/export function/g, "function"), context);
+  runInContext(source.replace(/^import .*;\r?\n/m, "").replace(/export function/g, "function"), context);
   const card = runInContext("createTaskProgress(host, { task, now, onCancel })", context);
   return { card, advance(ms: number) { now += ms; card.tick(); }, cancellations: () => cancellations,
     event(type: string, data = {}, seq?: number) { card.observe({ type, data, seq, at: new Date(now).toISOString() }); } };

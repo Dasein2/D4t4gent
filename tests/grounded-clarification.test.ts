@@ -24,6 +24,7 @@ const goal = "统计 2026 年 1 月的订单数";
 const correctedSql = "SELECT COUNT(*) AS orders FROM orders WHERE paid_at >= DATE '2026-01-01' AND paid_at < DATE '2026-02-01' AND status = 'paid'";
 const answer = "按支付时间统计，2026 年 1 月有 2 笔已支付订单。";
 const paidChoice = "按支付时间，只统计已支付订单";
+const citationGoals = ["补齐引用", "修复时改了结论", "没有修复轮数"];
 
 for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`${engine}: discover schema and samples before asking; clear follow-ups skip confirmation`, async () => {
   const app = await testConfig(); app.budgets.taskTimeoutMs = 15_000;
@@ -73,7 +74,8 @@ for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`$
   const provider = createServer(async (req, res) => {
     let raw = ""; for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw); providerCalls.push(body);
-    const latest = text(body.messages.filter((message: any) => message.role === "user").at(-1));
+    const userMessages = body.messages.filter((message: any) => message.role === "user");
+    const latest = text(userMessages.at(-1));
     const last = body.messages.at(-1);
     const lastTool = body.messages.filter((message: any) => message.role === "assistant").at(-1)?.tool_calls?.at(-1)?.function.name;
     const send = (delta: object, reason: string | null) => res.write(`data: ${JSON.stringify({ id: "grounded-fixture", model: "local", choices: [{ index: 0, delta, finish_reason: reason }] })}\n\n`);
@@ -82,6 +84,7 @@ for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`$
       send({ role: "assistant", tool_calls: [tool(name, args, providerCalls.length)] }, null); send({}, "tool_calls");
     };
     if (last.role === "user") {
+      const original = text(userMessages.at(-2));
       if (latest === goal) {
         send({ role: "assistant", content: "先查看订单表结构和状态样例。" }, null);
         call("catalog_search", { search: "orders" });
@@ -93,12 +96,20 @@ for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`$
         else call("query_execute", { sql: usePaymentTime ? correctedSql : correctedSql.replaceAll("paid_at", "created_at") });
       } else if (latest === "再按刚才的支付口径统计一次") call("query_execute", { sql: correctedSql });
       else if (latest === "遗漏证据校验") call("analysis_plan", { ...plan, scope_status: "ready" });
+      else if (citationGoals.includes(latest)) call("analysis_plan", { ...plan, scope_status: "ready" });
+      else if (latest.startsWith("Your last answer was not accepted") && citationGoals.includes(original)) {
+        const repaired = original === "修复时改了结论" ? answer.replace("2 笔", "9 笔") : answer;
+        send({ role: "assistant", content: repaired + " " + evidenceRef }, null); send({}, "stop");
+      }
       else { send({ role: "assistant", content: "已收到。" }, null); send({}, "stop"); }
+    } else if (lastTool === "analysis_plan" && latest === "遗漏证据校验") {
+      send({ role: "assistant", content: "已收到。" }, null); send({}, "stop");
     } else if (lastTool === "catalog_search") call("object_describe", { objects: [{ name: "orders", schema: "public" }] });
     else if (lastTool === "object_describe") call("data_profile", { name: "orders", schema: "public", sample_rows: 5, sampling: "head" });
     else if (planned && lastTool === "data_profile") call("analysis_plan", { ...plan, scope_status: "needs_clarification" });
     else if (planned && lastTool === "analysis_plan" && latest === goal) call("query_execute", { sql: correctedSql });
     else if (planned && lastTool === "analysis_plan" && latest.startsWith("Continue the same analysis")) call("query_execute", { sql: correctedSql });
+    else if (lastTool === "analysis_plan" && citationGoals.includes(latest)) call("analysis_review", { status: "supported", refs: [evidenceRef] });
     else if (lastTool === "data_profile" || (planned && lastTool === "query_execute" && latest === goal)) {
       if (planned) deniedQuery = text(last).includes("ANALYSIS_SCOPE_REQUIRED");
       call("ask_user", {
@@ -114,7 +125,8 @@ for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`$
     } else if (planned && lastTool === "analysis_review" && text(last).includes("ANALYSIS_REVIEW_REQUIRED")) {
       call("analysis_review", { status: "supported", refs: [evidenceRef] });
     } else if (planned && lastTool === "analysis_review") {
-      send({ role: "assistant", content: answer + " 依据 " + evidenceRef }, null); send({}, "stop");
+      const response = citationGoals.includes(latest) ? answer : answer + " 依据 " + evidenceRef.split("#")[0];
+      send({ role: "assistant", content: response }, null); send({}, "stop");
     }
     else { send({ role: "assistant", content: answer }, null); send({}, "stop"); }
     res.end("data: [DONE]\n\n");
@@ -183,14 +195,34 @@ for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`$
       assert.deepEqual(task.analysis_review?.refs, [evidenceRef]);
       const events = service.broker.list(task.id);
       assert.ok(events.some(event => event.type === "tool_finished" && event.data.error_code === "ANALYSIS_REVIEW_REQUIRED"));
-      assert.ok(events.some(event => event.type === "answer_ready"));
+      assert.ok(events.some(event => event.type === "answer_ready" && event.data.answer === task.answer));
+      assert.ok(!events.some(event => event.data.code === "CITATION_REPAIR"), "the bare result ID is completed without another turn");
       const skipped = session.submit("遗漏证据校验");
       await until(() => Boolean(skipped.finished_at), 15_000);
       assert.equal(skipped.status, "incomplete");
       assert.equal(skipped.error?.code, "ANALYSIS_REVIEW_REQUIRED");
-      assert.equal(skipped.answer, undefined);
+      assert.equal(skipped.error.category, "evidence");
+      assert.ok(skipped.error.title);
+      assert.equal(skipped.answer, "已收到。");
       assert.ok(!service.broker.list(skipped.id).some(event => event.type === "answer_ready"));
       assert.ok(!service.broker.list(skipped.id).some(event => event.type === "message_delta"));
+
+      for (const [index, citationGoal] of citationGoals.entries()) {
+        const hadBudget = index !== 2;
+        const before = providerCalls.length;
+        const citationTask = session.submit(citationGoal, { maxTurns: hadBudget ? 4 : 3 });
+        await until(() => Boolean(citationTask.finished_at), 15_000);
+        const citationEvents = service.broker.list(citationTask.id);
+        const succeeded = index === 0;
+        assert.equal(citationTask.status, succeeded ? "succeeded" : "incomplete");
+        assert.equal(citationTask.answer, succeeded ? answer + " " + evidenceRef : answer);
+        assert.equal(citationTask.error?.category, succeeded ? undefined : "evidence");
+        assert.equal(citationEvents.filter(event => event.data.code === "CITATION_REPAIR").length, hadBudget ? 1 : 0);
+        assert.equal(citationEvents.filter(event => event.type === "answer_ready").length, succeeded ? 1 : 0);
+        assert.equal(citationTask.queries_used, 0);
+        assert.equal(providerCalls.length - before, hadBudget ? 4 : 3);
+        if (hadBudget) assert.deepEqual(providerCalls.at(-1).tools ?? [], [], "citation repair has no query tools");
+      }
     }
 
     const direct = session.submit("再按刚才的支付口径统计一次", { maxTurns: 2 });
@@ -206,6 +238,8 @@ for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`$
     assert.equal(prose.clarifications, undefined, "no synthetic confirm-and-start fallback");
     assert.throws(() => session.submit("invalid budget", { maxTurns: 0 }), /positive integer/);
     for (const body of providerCalls) {
+      const lastUser = body.messages.filter((message: any) => message.role === "user").at(-1);
+      if (text(lastUser).startsWith("Your last answer was not accepted")) continue;
       const names = body.tools.map((entry: any) => entry.function.name);
       for (const name of ["ask_user", "catalog_search", "object_describe", "data_profile", "query_execute"]) assert.ok(names.includes(name), `${name} remains available`);
     }
