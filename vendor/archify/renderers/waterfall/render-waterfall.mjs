@@ -343,7 +343,7 @@ function renderRow(row, order) {
   const parent = row.parent !== undefined ? placed.find((candidate) => candidate.id === row.parent) : null;
   const timing = `${timeNumber(row.start)}–${row.open ? '…' : timeNumber(row.end)} ${unitLabel} · ${row.label} · ${i18nText(locale, 'waterfall.share', { percent: percent(row.duration), total: formatDuration(wall) })}`;
   const service = serviceOf.get(row.id);
-  const passport = { kind: row.tone, sublabel: [timing, row.detail].filter(Boolean).join(' — '), context: [service, parent?.name].filter(Boolean).join(' \u203a ') || undefined };
+  const passport = { kind: row.tone, sublabel: timing, context: [service, parent?.name].filter(Boolean).join(' \u203a ') || undefined };
   const midY = row.y + layout.rowH / 2;
   const barY = midY - layout.barH / 2;
   const nameX = dotX(row) + 10;
@@ -450,5 +450,6 @@ if (layoutJsonMode) {
     svg: renderSvg(),
     cards: wf.cards,
     sourceEvidence,
+    diagram: { spans: raw.map(({ id, detail }) => ({ id, explanation: detail })) },
   });
 }

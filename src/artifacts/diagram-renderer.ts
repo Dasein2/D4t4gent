@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { gzip as compress } from "node:zlib";
 import { AppError } from "../errors.js";
 import { stableStringify } from "./charts.js";
+import { diagramReaderHtml } from "./diagram-reader.js";
 import { DiagramId, type DiagramArtifact, type DiagramDraft, type DiagramKind } from "./diagram-types.js";
 
 const runtime = fileURLToPath(new URL("../../vendor/archify/bin/archify.mjs", import.meta.url));
@@ -126,16 +127,20 @@ export class DiagramRenderer {
   async read(sessionId: string, id: string, file: "html" | "source") {
     const artifact = await this.get(sessionId, id);
     const name = file === "html" ? "diagram.html" : artifact.kind === "brief" ? "source.bundle.json" : "source.json";
-    return { artifact, name, body: await readFile(join(this.directory(sessionId), id, name), "utf8") };
+    const body = await readFile(join(this.directory(sessionId), id, name), "utf8");
+    return { artifact, name, body: file === "html" ? diagramReaderHtml(body) : body };
   }
 
   async readCompressed(sessionId: string, id: string) {
     const artifact = await this.get(sessionId, id);
-    const body = await readFile(join(this.directory(sessionId), id, "diagram.html.gz")).catch(error => {
+    const directory = join(this.directory(sessionId), id);
+    const stored = await readFile(join(directory, "diagram.reader.html.gz")).catch(error => {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw error;
     });
-    return body ? { artifact, name: "diagram.html", body } : undefined;
+    // Older artifacts keep their original files and are cleaned when opened or downloaded.
+    const body = stored ?? await gzip(diagramReaderHtml(await readFile(join(directory, "diagram.html"), "utf8")), { level: 4 });
+    return { artifact, name: "diagram.html", body };
   }
 
   async create(sessionId: string, kind: DiagramKind, draft: DiagramDraft) {
@@ -194,7 +199,7 @@ export class DiagramRenderer {
       await run(process.execPath, [runtime, "deliver", draft.type, input, "diagram.html", "--quality", "standard", "--json", "--no-update-notice"], child);
       const html = join(stage, "diagram.html");
       if ((await stat(html)).size > maxHtmlBytes) throw new AppError("ARTIFACT_LIMIT_REACHED", "分析图超出体积上限，请缩小范围");
-      let body = await readFile(html, "utf8");
+      let body = diagramReaderHtml(await readFile(html, "utf8"));
       if (draft.figures?.length) {
         await writeFile(join(stage, "figures.json"), JSON.stringify(draft.figures), { mode: 0o600 });
         await run(process.execPath, [figuresRuntime], { ...child, timeout: 6_000 });
@@ -211,9 +216,9 @@ export class DiagramRenderer {
       const secured = securedHead.replace(/<\/head>/i, mobileReader + "</head>");
       await Promise.all([
         writeFile(html, secured, { mode: 0o600 }),
-        gzip(secured, { level: 4 }).then(compressed => writeFile(join(stage!, "diagram.html.gz"), compressed, { mode: 0o600 })),
+        gzip(secured, { level: 4 }).then(compressed => writeFile(join(stage!, "diagram.reader.html.gz"), compressed, { mode: 0o600 })),
       ]);
-      // Archify's receipt covers its original HTML. This copy adds an application CSP.
+      // Archify's receipt covers its original HTML. This copy uses the workbench reader and CSP.
       await rm(join(stage, "diagram.delivery.json"), { force: true });
       const artifact: DiagramArtifact = { id, kind, title: draft.title, session_id: sessionId,
         created_at: new Date().toISOString(), notes: draft.notes, links: draft.links };
