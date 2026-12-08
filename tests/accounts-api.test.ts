@@ -173,10 +173,29 @@ test("account cookies isolate profiles and history, and saved credentials suppor
     await call("/auth/logout", 204, { cookie: admin, method: "POST" });
     await call(path, 401, { cookie: admin });
     const otherLogin = await login("admin", "fixture-admin-password");
-    await service!.accounts!.setPassword("admin", "fixture-admin-new-password", "reset");
+    const accountBefore = service!.accounts!.listAccounts().find(account => account.username === "admin")!;
+    const profilesBefore = await readFile(join(config.dataDir, "connections.json"), "utf8");
+    const historyPath = join(config.dataDir, "history", "sessions", session.session_id + ".json");
+    const historyBefore = await readFile(historyPath, "utf8");
+    // Exercise the same HTTP action as the account page, not just the underlying store method.
+    const changePath = "/auth/accounts/admin/reset-password";
+    await call(changePath, 403, { cookie: bob, method: "POST", body: { password: "unauthorized-password" } });
+    await call(changePath, 403, { cookie: otherLogin, method: "POST", headers: { origin: "https://other.invalid" },
+      body: { password: "unauthorized-password" } });
+    await call(changePath, 400, { cookie: otherLogin, method: "POST", body: { password: "short" } });
+    await call(changePath, 200, { cookie: otherLogin, method: "POST", body: { password: "fixture-admin-new-password" } });
     await call("/connections", 401, { cookie: otherLogin });
     await call("/auth/login", 401, { method: "POST", body: { username: "admin", password: "fixture-admin-password" } });
     const nextAdmin = await login("admin", "fixture-admin-new-password");
+    assert.equal(service!.accounts!.authenticate(nextAdmin.split("=")[1]!)!.ownerKey, adminOwner);
+    const accountAfter = service!.accounts!.listAccounts().find(account => account.username === "admin")!;
+    assert.equal(accountAfter.id, accountBefore.id, "changing the password keeps data ownership");
+    assert.equal(accountAfter.role, accountBefore.role);
+    assert.equal(await readFile(join(config.dataDir, "connections.json"), "utf8"), profilesBefore);
+    assert.equal(await readFile(historyPath, "utf8"), historyBefore, "changing the password does not rewrite analysis history");
+    const directory = (await call("/auth/accounts", 200, { cookie: nextAdmin })).data.accounts;
+    assert.deepEqual(Object.keys(directory[0]).sort(), ["createdSessions", "id", "role", "username"]);
+    assert.ok(!JSON.stringify(directory).includes("fixture-admin-new-password"));
     await call(path + "/reconnect", 200, { cookie: nextAdmin, method: "POST" });
     assert.deepEqual(opened.at(-1), connection);
     const sqlite = new DatabaseSync(join(config.dataDir, "accounts.db"));

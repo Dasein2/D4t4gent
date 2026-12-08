@@ -792,7 +792,7 @@
 
           <div class="security-note">
             <svg class="icon"><use href="#i-lock"></use></svg>
-            <span>密码以不可逆哈希保存。重置密码会立即撤销该账户的已有登录会话。</span>
+            <span>现有密码只存为不可逆哈希，无法查看。修改密码会撤销已有登录，不会删除分析历史或连接配置。</span>
           </div>
         </div>
       </section>
@@ -828,8 +828,8 @@
       <div class="modal-header">
         <span class="panel-icon"><svg class="icon"><use href="#i-key"></use></svg></span>
         <div class="panel-heading">
-          <h2 id="resetHeading">重置密码</h2>
-          <p class="panel-description">设置新密码并撤销原有登录会话。</p>
+          <h2 id="resetHeading">修改密码</h2>
+          <p class="panel-description">设置新密码，保留账号和原有数据。</p>
         </div>
         <button class="modal-close" type="button" data-close-modal="resetModal" aria-label="关闭对话框" title="关闭"><svg class="icon"><use href="#i-x"></use></svg></button>
       </div>
@@ -841,13 +841,13 @@
             <input id="resetPassword" type="password" autocomplete="new-password" minlength="8" maxlength="256" placeholder="输入新的登录密码" required>
             <button class="password-toggle" id="toggleResetPassword" type="button" aria-label="显示密码" title="显示密码"><svg class="icon"><use href="#i-eye"></use></svg></button>
           </div>
-          <p class="field-hint">该账户下次登录时必须使用新密码。</p>
+          <p class="field-hint">小眼睛仅显示正在输入的新密码。修改后此账户须重新登录，分析历史和连接配置不受影响。</p>
           <div class="password-meter" id="resetPasswordMeter" data-level="empty" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
           <span class="password-meter-label" id="resetPasswordLabel">至少需要 8 个字符</span>
           <p class="modal-status" id="resetStatus" role="alert"></p>
           <div class="modal-actions">
             <button class="button" type="button" data-close-modal="resetModal">取消</button>
-            <button class="button primary" id="resetButton" type="submit"><span class="button-icon"><svg class="icon"><use href="#i-key"></use></svg></span>确认重置</button>
+            <button class="button primary" id="resetButton" type="submit"><span class="button-icon"><svg class="icon"><use href="#i-key"></use></svg></span>确认修改</button>
           </div>
         </form>
       </div>
@@ -1076,8 +1076,8 @@
         const reset = document.createElement("button");
         reset.className = "button small";
         reset.type = "button";
-        reset.title = `重置 ${account.username} 的密码`;
-        reset.append(icon("key"), text("重置密码"));
+        reset.title = `修改 ${account.username} 的密码`;
+        reset.append(icon("key"), text("修改密码"));
         reset.addEventListener("click", () => openResetModal(account.username));
         actions.append(reset);
         if (isCurrent) {
@@ -1139,14 +1139,17 @@
       $(labelId).textContent = label;
     }
 
-    function togglePassword(inputId, buttonId) {
+    function setPasswordVisible(inputId, buttonId, visible) {
       const input = $(inputId);
       const button = $(buttonId);
-      const visible = input.type === "text";
-      input.type = visible ? "password" : "text";
-      button.setAttribute("aria-label", visible ? "显示密码" : "隐藏密码");
-      button.title = visible ? "显示密码" : "隐藏密码";
-      button.querySelector("use").setAttribute("href", visible ? "#i-eye" : "#i-eye-off");
+      input.type = visible ? "text" : "password";
+      button.title = visible ? "隐藏密码" : "显示密码";
+      button.setAttribute("aria-label", button.title);
+      button.querySelector("use").setAttribute("href", visible ? "#i-eye-off" : "#i-eye");
+    }
+
+    function togglePassword(inputId, buttonId) {
+      setPasswordVisible(inputId, buttonId, $(inputId).type === "password");
     }
 
     function openModal(id) {
@@ -1160,6 +1163,7 @@
       if ($("resetModal").hidden && $("deleteModal").hidden) document.body.classList.remove("modal-open");
       if (id === "resetModal") {
         $("resetForm").reset();
+        setPasswordVisible("resetPassword", "toggleResetPassword", false);
         updatePasswordMeter("resetPassword", "resetPasswordMeter", "resetPasswordLabel");
         setStatus("resetStatus");
         pendingUsername = "";
@@ -1265,19 +1269,19 @@
       }
       const button = $("resetButton");
       setButtonBusy(button, true, "key");
-      setStatus("resetStatus", "正在重置密码…");
+      setStatus("resetStatus", "正在修改密码…");
       try {
         await api(`/accounts/${encodeURIComponent(username)}/reset-password`, { method: "POST", body: JSON.stringify({ password }) });
         closeModal("resetModal");
         if (username === currentUser.username) {
-          showToast("当前账户密码已重置，请使用新密码重新登录", "success");
+          showToast("当前账户密码已修改，请使用新密码重新登录", "success");
           window.setTimeout(() => { window.location.href = "/"; }, 700);
           return;
         }
-        showToast(`账户“${username}”的密码已重置，已有会话已撤销`, "success");
+        showToast(`账户“${username}”的密码已修改，需重新登录`, "success");
         await loadAccounts();
       } catch (error) {
-        setStatus("resetStatus", `重置失败：${error.message}`, "error");
+        setStatus("resetStatus", `修改失败：${error.message}`, "error");
       } finally {
         setButtonBusy(button, false);
       }
