@@ -24,6 +24,8 @@ const TABLE: Record<string, Entry> = {
   QUERY_TIMEOUT: entry("source", "源库查询超时", "查询在源库上执行太久。请缩小时间范围，或加上分区、时间过滤条件。"),
   QUERY_COST_EXCEEDED: entry("source", "查询成本过高", "预估扫描量超过上限。请缩小范围后重试。"),
   SESSION_UNAVAILABLE: entry("source", "数据库连接已失效", "请重新连接数据库后再提问。已保存的结果仍可查看。"),
+  ASSET_ACCESS_REVOKED: entry("source", "共享资产已不可用", "请联系管理员确认资产状态和授权。已保存的结果仍可查看。", false),
+  ASSET_CHANGED: entry("source", "共享资产配置已更新", "请恢复会话以使用最新连接配置。已保存的结果仍可查看。"),
   CONNECTION_FAILED: entry("source", "无法连接数据库", "请检查连接配置和网络后重试。"),
   MODEL_ERROR: entry("model", "模型服务返回错误", "模型接口暂时不可用或拒绝了请求。稍后重试，或在输入框下方换一个模型。"),
   MODEL_OUTPUT_TRUNCATED: entry("model", "回答被截断", "模型输出达到长度上限。请缩小问题范围，或换一个输出更长的模型。"),

@@ -13,6 +13,11 @@ interface SourceContext {
   sequence: { value: number };
 }
 const context = new AsyncLocalStorage<SourceContext>();
+const sourceAccess = new AsyncLocalStorage<() => void>();
+
+export function withSourceAccess<T>(assert: (() => void) | undefined, execute: () => T): T {
+  return assert ? sourceAccess.run(assert, execute) : execute();
+}
 
 export function observeSourceRequests<T>(emit: SourceContext["emit"], assertAvailable: () => void, execute: () => T) {
   return context.run({ emit, assertAvailable, sequence: { value: 0 } }, execute);
@@ -26,6 +31,7 @@ export function classifySourceRequests<T>(kind: SourceRequestKind, execute: () =
 /** Call only at driver dispatch, not when a tool is called or a request joins a queue. */
 export async function sourceRequest<T>(fallback: SourceRequestKind, execute: () => Promise<T>): Promise<T> {
   const current = context.getStore();
+  if (fallback !== "control") sourceAccess.getStore()?.();
   if (!current) return execute();
   if (fallback !== "control") current.assertAvailable();
   const id = ++current.sequence.value;

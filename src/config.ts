@@ -78,6 +78,7 @@ export interface AppConfig {
   analysis?: Partial<AnalysisOptions>;
   env: "development" | "production";
   profileSecretKey?: string;
+  sharedAssetLimit?: number;
   requireAuth?: boolean;
   adminPassword?: string;
   secureAuthCookie?: boolean;
@@ -221,6 +222,7 @@ export function loadConfig(): AppConfig {
     allowPrivateNetwork: bool("DATA_AGENT_ALLOW_PRIVATE_NETWORK", true),
     env,
     profileSecretKey: process.env.DATA_AGENT_PROFILE_SECRET_KEY,
+    sharedAssetLimit: num("DATA_AGENT_SHARED_ASSET_LIMIT", 100),
     requireAuth,
     adminPassword: requireAuth ? process.env.DATA_AGENT_ADMIN_PASSWORD : undefined,
     secureAuthCookie: bool("DATA_AGENT_SECURE_AUTH_COOKIE", env === "production"),

@@ -14,6 +14,14 @@ import { ConnectionConfig } from "./types.js";
  * just the credentials. Writes requiring encryption fail if the key is missing.
  */
 export const PROFILE_NAME = /^[A-Za-z0-9._:-]{1,60}$/;
+export const SHARED_OWNER = "shared";
+
+export interface SharedProfileMetadata {
+  description: string;
+  createdBy: string;
+  enabled: boolean;
+  version: number;
+}
 
 export const SaveProfileRequest = z.object({
   connection: ConnectionConfig,
@@ -47,6 +55,7 @@ interface StoredProfile {
   /** `v1:<iv>:<tag>:<ciphertext>` for legacy secrets; v2 for the entire account connection. */
   secret?: string;
   updatedAt: string;
+  shared?: SharedProfileMetadata;
 }
 
 interface StoreFile {
@@ -115,6 +124,7 @@ export class ProfileStore {
     private readonly file: string,
     secretKey?: string,
     private readonly max = 50,
+    private readonly sharedMax = 100,
   ) {
     if (secretKey) this.key = scryptSync(secretKey, "data-agent-connections-v1", 32);
     this.load();
@@ -135,6 +145,41 @@ export class ProfileStore {
   get(owner: string, name: string): ProfileView | undefined {
     const profile = this.find(owner, name);
     return profile ? this.view(profile) : undefined;
+  }
+
+  getById(owner: string, id: string): ProfileView | undefined {
+    const record = this.profiles.find(profile => profile.owner === owner && profile.id === id);
+    return record && this.view(record);
+  }
+
+  sharedRecords() {
+    return this.profiles.filter(profile => profile.owner === SHARED_OWNER).map(({ id, name, shared }) => ({ id, name, ...shared! }));
+  }
+
+  sharedMetadata(id: string) {
+    return this.profiles.find(profile => profile.owner === SHARED_OWNER && profile.id === id)?.shared;
+  }
+
+  saveShared(id: string | undefined, name: string, group: string | undefined, config: ConnectionConfig,
+    metadata: Omit<SharedProfileMetadata, "version">, expectedVersion?: number) {
+    const old = id ? this.profiles.find(record => record.owner === SHARED_OWNER && record.id === id) : undefined;
+    if (id && (!old || old.shared?.version !== expectedVersion)) {
+      throw new AppError("ASSET_CHANGED", "资产已更改，请刷新后重试");
+    }
+    const sameName = this.find(SHARED_OWNER, name);
+    if (sameName && sameName !== old) throw new AppError("INVALID_INPUT", "已存在同名共享资产");
+    if (!old && this.sharedRecords().length >= this.sharedMax) {
+      throw new AppError("PROFILE_LIMIT_REACHED", `共享资产数量已达到上限（${this.sharedMax}）`);
+    }
+    const shared = { ...metadata, version: (old?.shared?.version ?? 0) + 1 };
+    const record: StoredProfile = { id: id ?? randomUUID(), name, group, owner: SHARED_OWNER, shared, updatedAt: new Date().toISOString() };
+    record.secret = this.encrypt(JSON.stringify(config), record);
+    this.replace(old, record);
+    return this.view(record);
+  }
+
+  removeShared(id: string): void {
+    this.commit(this.profiles.filter(record => record.owner !== SHARED_OWNER || record.id !== id));
   }
 
   connectionById(owner: string, id: string): ConnectionConfig | undefined {
@@ -167,6 +212,7 @@ export class ProfileStore {
 
   /** Saves or replaces a profile. `rememberSecret` controls legacy profiles only. */
   save(owner: string, name: string, connection: ConnectionConfig, rememberSecret: boolean, group?: string): ProfileView {
+    if (owner === SHARED_OWNER) throw new AppError("FORBIDDEN", "Use the shared asset administration API");
     if (!PROFILE_NAME.test(name)) {
       throw new AppError("PROFILE_NAME_INVALID", 'Profile name must match [A-Za-z0-9._:-]{1,60}');
     }
@@ -242,7 +288,7 @@ export class ProfileStore {
   }
 
   private isAccount(profile: StoredProfile): boolean {
-    return profile.owner.startsWith("account/");
+    return profile.owner === SHARED_OWNER || profile.owner.startsWith("account/");
   }
 
   private readConnection(profile: StoredProfile): Record<string, unknown> {
@@ -276,12 +322,16 @@ export class ProfileStore {
   }
 
   private aad(profile: StoredProfile): Buffer {
-    return Buffer.from(JSON.stringify([profile.owner, profile.id, profile.name]));
+    return Buffer.from(JSON.stringify(profile.owner === SHARED_OWNER ? [profile.owner, profile.id] : [profile.owner, profile.id, profile.name]));
+  }
+
+  private secretVersion(profile?: StoredProfile): string {
+    return profile?.owner === SHARED_OWNER ? "v3" : profile ? "v2" : "v1";
   }
 
   private keyFor(profile?: StoredProfile): Buffer {
     if (!this.key) throw new AppError("PROFILE_SECRET_STORAGE_DISABLED", "No profile secret key configured");
-    return profile ? createHmac("sha256", this.key).update("data-agent-profile-v2:").update(profile.owner).digest() : this.key;
+    return profile ? createHmac("sha256", this.key).update(`data-agent-profile-${this.secretVersion(profile)}:${profile.owner}`).digest() : this.key;
   }
 
   private encrypt(plain: string, profile?: StoredProfile): string {
@@ -290,13 +340,13 @@ export class ProfileStore {
     const cipher = createCipheriv("aes-256-gcm", key, iv);
     if (profile) cipher.setAAD(this.aad(profile));
     const ciphertext = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
-    return [profile ? "v2" : "v1", iv.toString("base64"), cipher.getAuthTag().toString("base64"), ciphertext.toString("base64")].join(":");
+    return [this.secretVersion(profile), iv.toString("base64"), cipher.getAuthTag().toString("base64"), ciphertext.toString("base64")].join(":");
   }
 
   private decrypt(encoded: string, profile?: StoredProfile): string {
     const key = this.keyFor(profile);
     const [version, iv, tag, ciphertext] = encoded.split(":");
-    if (version !== (profile ? "v2" : "v1") || !iv || !tag || !ciphertext) throw new Error("unsupported secret format");
+    if (version !== this.secretVersion(profile) || !iv || !tag || !ciphertext) throw new Error("unsupported secret format");
     const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "base64"));
     if (profile) decipher.setAAD(this.aad(profile));
     decipher.setAuthTag(Buffer.from(tag, "base64"));

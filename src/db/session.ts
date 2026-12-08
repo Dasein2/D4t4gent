@@ -2,8 +2,9 @@ import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { sourceError } from "./source-errors.js";
-import { classifySourceRequests, observeSourceRequests, type SourceRequest } from "./source-operations.js";
+import { sharedSourceError, sourceError } from "./source-errors.js";
+import { classifySourceRequests, observeSourceRequests, withSourceAccess, type SourceRequest } from "./source-operations.js";
+import type { SharedConnectionAccess } from "./shared-assets.js";
 import { compileResultOperation, type ResultOperation } from "../analysis/operations.js";
 import { analysisOptions } from "../analysis/options.js";
 import { TtlCache } from "../analysis/cache.js";
@@ -45,7 +46,8 @@ export interface SessionSnapshot {
   session_id: string;
   engine: string;
   database: string;
-  host: string;
+  host?: string;
+  assetRef?: string;
   label?: string;
   environment: string;
   capabilities: SessionCapabilities;
@@ -110,6 +112,7 @@ export class DbSession {
     private readonly config: ConnectionConfig,
     private readonly app: AppConfig,
     private readonly results: ResultStore,
+    readonly shared?: SharedConnectionAccess,
     readonly createdAt = new Date(),
   ) {
     this.auditFile = join(app.dataDir, "audit", `${id}.ndjson`);
@@ -121,16 +124,24 @@ export class DbSession {
     app: AppConfig;
     results: ResultStore;
     sessionId?: string;
+    shared?: SharedConnectionAccess;
   }): Promise<DbSession> {
     const session = new DbSession(
       options.sessionId ?? `sess_${randomUUID().replace(/-/g, "").slice(0, 20)}`,
       options.config,
       options.app,
       options.results,
+      options.shared,
     );
     await mkdir(join(options.app.dataDir, "audit"), { recursive: true });
     await mkdir(join(options.app.dataDir, "sessions"), { recursive: true });
-    await session.bootstrap();
+    try {
+      await withSourceAccess(options.shared?.assert, () => session.bootstrap());
+      session.assertAssetAccess();
+    } catch (error) {
+      await session.engine?.close().catch(() => undefined);
+      throw session.publicSourceError(error);
+    }
     session.startKeepalive();
     return session;
   }
@@ -200,7 +211,7 @@ export class DbSession {
       environment,
       serverVersion: readOnly.serverVersion,
       readOnlyProof: readOnly.proof,
-      notes: readOnly.notes,
+      notes: this.shared ? [] : readOnly.notes,
       sourceAccess: "read_only",
       queryTimeout: resolveQueryTimeout(this.config, this.app.budgets, this.engine.queryTimeoutStatus?.()),
       timezone: this.config.timezone,
@@ -256,13 +267,14 @@ export class DbSession {
   }
 
   snapshot(): SessionSnapshot {
+    let assetUnavailable: string | undefined;
+    try { this.assertAssetAccess(); } catch (error) { assetUnavailable = (error as Error).message; }
     return {
       session_id: this.id,
       engine: this.config.engine,
       database: this.config.database,
       default_scope: this.defaultCatalogScope,
-      host: this.config.host,
-      label: this.config.label,
+      ...(this.shared ? { assetRef: this.shared.ref, label: this.shared.name } : { host: this.config.host, label: this.config.label }),
       environment: this.capabilities.environment,
       capabilities: this.capabilities,
       queries: { used: this.queryCount, limit: this.app.budgets.maxQueries },
@@ -270,8 +282,8 @@ export class DbSession {
       created_at: this.createdAt.toISOString(),
       last_used_at: this.lastUsedAt.toISOString(),
       expires_at: this.expiresAt.toISOString(),
-      status: this.closed ? "closed" : this.unavailableReason ? "unavailable" : "ready",
-      unavailable_reason: this.unavailableReason,
+      status: this.closed ? "closed" : assetUnavailable || this.unavailableReason ? "unavailable" : "ready",
+      unavailable_reason: assetUnavailable ?? (this.unavailableReason && this.shared ? "资产连接异常，请联系管理员" : this.unavailableReason),
     };
   }
 
@@ -286,8 +298,17 @@ export class DbSession {
   }
 
   private assertSourceAvailable() {
+    this.assertAssetAccess();
     if (this.closed) throw new AppError("SESSION_CLOSED", "Session is closed");
-    if (this.unavailableReason) throw new AppError("SESSION_UNAVAILABLE", this.unavailableReason);
+    if (this.unavailableReason) throw new AppError("SESSION_UNAVAILABLE", this.shared ? "资产连接异常，请联系管理员" : this.unavailableReason);
+  }
+
+  assertAssetAccess(): void {
+    this.shared?.assert();
+  }
+
+  publicSourceError(error: unknown): unknown {
+    return this.shared ? sharedSourceError(error, this.config, this.shared.diagnose) : error;
   }
 
   async measure<T>(kind: DbOperationKind, execute: () => Promise<T>): Promise<T> {
@@ -325,10 +346,13 @@ export class DbSession {
     if (this.closed) return Promise.reject(new AppError("SESSION_CLOSED", "Session is closed"));
     const guarded = () => {
       this.assertSourceAvailable();
-      return operation().catch((error: unknown) => {
+      return withSourceAccess(this.shared?.assert, operation).catch((error: unknown) => {
         const normalized = sourceError(error, this.unavailableReason);
-        if (normalized.code === "SESSION_UNAVAILABLE") { this.sourceUnavailable = normalized.message; throw normalized; }
-        throw error;
+        if (normalized.code === "SESSION_UNAVAILABLE") {
+          this.sourceUnavailable = normalized.message;
+          throw this.publicSourceError(normalized);
+        }
+        throw this.publicSourceError(error);
       });
     };
     this.pendingSource++;
@@ -535,7 +559,7 @@ export class DbSession {
           dispatched = false;
           if (this.activeQuery === state) this.activeQuery = undefined;
           clearTimeout(timer);
-          const message = (error as Error).message;
+          const message = (this.publicSourceError(error) as Error).message;
           await writer.abort(message).catch(() => undefined);
           const cancelled = state.cancelled || Boolean(options.signal?.aborted);
           const normalized = sourceError(error, this.unavailableReason);
@@ -601,6 +625,7 @@ export class DbSession {
   }
 
   catalogScopeNames(): string[] {
+    this.assertAssetAccess();
     return [...new Set([...this.allowedScopes, this.capabilities.workspaceName].filter((scope): scope is string => Boolean(scope)))];
   }
 
@@ -663,6 +688,7 @@ export class DbSession {
     kinds?: Array<"table" | "view" | "materialized_view" | "foreign_table" | "sequence">;
     limit?: number;
   }): Promise<ObjectRef[]> {
+    this.assertAssetAccess();
     if (this.closed) throw new AppError("SESSION_CLOSED", "Session is closed");
     return this.metadataCache.get(
       `catalog:${JSON.stringify({ ...options, refresh: undefined })}`,
@@ -703,6 +729,7 @@ export class DbSession {
   }
 
   async describe(schema: string | null, name: string, refresh = false): Promise<ObjectDescription> {
+    this.assertAssetAccess();
     if (this.closed) throw new AppError("SESSION_CLOSED", "Session is closed");
     return this.metadataCache.get(
       `describe:${JSON.stringify([schema, name])}`,
@@ -994,11 +1021,13 @@ export class DbSession {
   }
 
   private metadata<T>(operation: (engine: Engine) => Promise<T>): Promise<T> {
-    if (this.closed) return Promise.reject(new AppError("SESSION_CLOSED", "Session is closed"));
+    try { this.assertSourceAvailable(); } catch (error) { return Promise.reject(error); }
     this.touch();
-    if (this.unavailableReason) return Promise.reject(new AppError("SESSION_UNAVAILABLE", this.unavailableReason));
     const measured = (engine: Engine) => this.measure("metadata", () => operation(engine));
-    return this.metadataPool ? this.metadataPool.run(measured, () => this.assertSourceAvailable()) : this.run(() => measured(this.engine));
+    return this.metadataPool
+      ? withSourceAccess(this.shared?.assert, () => this.metadataPool!.run(measured, () => this.assertSourceAvailable()))
+          .catch((error: unknown) => { throw this.publicSourceError(error); })
+      : this.run(() => measured(this.engine));
   }
 
   private async planDirect(sql: string, timeoutMs: number, analyze = false, signal?: AbortSignal) {
@@ -1079,13 +1108,13 @@ export class DbSession {
         ],
       };
     } catch (error) {
-      if (error instanceof AppError && ["QUERY_CANCELLED", "QUERY_TIMEOUT"].includes(error.code)) throw error;
+      if (error instanceof AppError && ["QUERY_CANCELLED", "QUERY_TIMEOUT", "ASSET_ACCESS_REVOKED", "ASSET_CHANGED"].includes(error.code)) throw error;
       const normalized = sourceError(error, this.unavailableReason);
       if (normalized.code === "SESSION_UNAVAILABLE") throw normalized;
       return {
         supported: true,
         blocked: settings.preflight === "enforce",
-        warnings: [`Cost preflight failed: ${(error as Error).message}`],
+        warnings: [`Cost preflight failed: ${(this.publicSourceError(error) as Error).message}`],
       };
     }
   }

@@ -222,6 +222,32 @@ export class PostgresEngine implements Engine {
     return Math.max(1, Math.floor(Math.min(requested, this.serverTimeout.status === "detected" ? this.serverTimeout.timeoutMs! : Infinity)));
   }
 
+  async assertReadOnlyAccount(): Promise<void> {
+    const { rows } = await this.buffered(`
+      SELECT EXISTS (
+        SELECT 1 FROM pg_roles r
+        WHERE (r.rolname = current_user OR pg_has_role(current_user, r.oid, 'MEMBER'))
+          AND (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls
+            OR r.rolname IN ('pg_write_all_data', 'pg_write_server_files', 'pg_execute_server_program')
+            OR has_database_privilege(r.oid, current_database(), 'CREATE')
+            OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname NOT LIKE 'pg_temp_%' AND
+                (n.nspowner = r.oid OR has_schema_privilege(r.oid, n.oid, 'CREATE')))
+            OR EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE c.relkind IN ('r','p','v','m','f') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_temp_%'
+                  AND (c.relowner = r.oid OR has_table_privilege(r.oid, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,SELECT WITH GRANT OPTION')
+                    OR has_any_column_privilege(r.oid, c.oid, 'INSERT,UPDATE,SELECT WITH GRANT OPTION')))
+            OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relkind = 'S'
+                AND (c.relowner = r.oid OR has_sequence_privilege(r.oid, c.oid, 'USAGE,UPDATE')))
+            OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+                  AND (p.proowner = r.oid OR (p.prosecdef AND has_schema_privilege(r.oid, n.oid, 'USAGE')
+                    AND has_function_privilege(r.oid, p.oid, 'EXECUTE')))))
+      )`, 15_000);
+    if (rows[0]?.[0] !== false) {
+      throw new AppError("READONLY_UNVERIFIED", "共享资产需要专用只读账号。当前 PostgreSQL 账号存在写入、对象所有权或其他高权限。");
+    }
+  }
+
   private async buffered(sql: string, timeoutMs: number): Promise<{ fields: ColumnMeta[]; rows: unknown[][] }> {
     const raw = await this.readOnlyTransaction(async (client) => {
       await sourceRequest("control", () => client.query(`SET LOCAL statement_timeout = ${this.statementTimeoutMs(timeoutMs)}`));

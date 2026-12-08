@@ -116,6 +116,7 @@ export class AnalysisSession {
     private readonly contextRef: { files: BusinessContextFile[]; prompt: string },
     private readonly history?: HistoryStore,
     private readonly glossary?: GlossaryStore,
+    readonly assetRef?: string,
   ) {}
 
   readonly createdAt = new Date();
@@ -141,6 +142,7 @@ export class AnalysisSession {
   private answerBeforeCitationRepair?: string;
   private readonly sourceInFlight = new Set<string>();
   private readonly sourceRequestsInFlight = new Set<number>();
+  private sharedAssetFailure?: { code: string; message: string };
   /** Display name of the session, persisted with the snapshot; null until generated or renamed. */
   private title?: string;
 
@@ -156,12 +158,14 @@ export class AnalysisSession {
     history?: HistoryStore;
     glossary?: GlossaryStore;
     sessionId?: string;
+    shared?: import("../db/shared-assets.js").SharedConnectionAccess;
+    assetRef?: string;
     title?: string;
     modelSelection?: { provider: string; modelId: string; thinkingLevel?: ThinkingLevel };
     businessContext: { scope: string; files: BusinessContextFile[] };
   }): Promise<AnalysisSession> {
     const { app, config, broker } = options;
-    const db = await DbSession.open({ config, app, results: options.results, sessionId: options.sessionId });
+    const db = await DbSession.open({ config, app, results: options.results, sessionId: options.sessionId, shared: options.shared });
     const cwd = join(app.dataDir, "workspaces", db.id);
     const files = options.businessContext.files;
     const contextRef = { files, prompt: businessContextPrompt(files) };
@@ -258,6 +262,7 @@ export class AnalysisSession {
       contextRef,
       options.history,
       options.glossary,
+      options.assetRef,
     );
     if (options.sessionId) {
       for (const task of options.history?.listTasks(db.id, options.ownerKey) ?? []) analysis.tasks.set(task.id, task);
@@ -402,6 +407,7 @@ export class AnalysisSession {
   snapshot() {
     return {
       ...this.db.snapshot(),
+      ...(this.assetRef ? { assetRef: this.assetRef } : {}),
       title: this.title ?? null,
       tasks: [...this.tasks.values()].slice(-20).map((task) => ({
         id: task.id,
@@ -453,6 +459,7 @@ export class AnalysisSession {
   // ------------------------------------------------------------------- tasks
 
   submit(goal: string, options: { maxTurns?: number; context?: TaskContext } = {}): TaskRecord {
+    this.db.assertAssetAccess?.();
     if (this.closed) throw new AppError("SESSION_CLOSED", "Session is closed");
     if (this.changingModel) throw new AppError("SESSION_BUSY", "正在切换模型，请稍后发送。");
     if (this.runningSavedQuery) throw new AppError("SESSION_BUSY", "正在运行已保存的 SQL，请稍后发送。");
@@ -620,6 +627,7 @@ export class AnalysisSession {
   }
 
   private async runTask(task: TaskRecord, maxTurns: number, resumed: boolean): Promise<void> {
+    this.db.assertAssetAccess?.();
     const snapshot = this.db.snapshot();
     if (!resumed && snapshot.status === "unavailable") throw new AppError("SESSION_UNAVAILABLE", snapshot.unavailable_reason ?? "Reconnect this session to continue");
     this.current = task;
@@ -634,6 +642,7 @@ export class AnalysisSession {
     this.finalMessage = undefined;
     this.sourceInFlight.clear();
     this.sourceRequestsInFlight.clear();
+    this.sharedAssetFailure = undefined;
     this.agent.setActiveToolsByName(this.effectiveTools.map(t => t.name));
     task.status = "running";
     task.started_at ??= new Date().toISOString();
@@ -764,6 +773,10 @@ export class AnalysisSession {
         code: "TASK_TIMEOUT",
         message: `Task exceeded the ${Math.round(this.app.budgets.taskTimeoutMs / 1000)}s execution limit`,
       };
+    } else if (this.sharedAssetFailure) {
+      task.status = "incomplete";
+      task.error = this.sharedAssetFailure;
+      if (finalMessage?.text && !task.answer) task.answer = finalMessage.text.trim();
     } else if (failure) {
       task.status = "failed";
       task.error = isAppError(failure)
@@ -823,7 +836,7 @@ export class AnalysisSession {
   private citationRepair(task: TaskRecord): string | undefined {
     const final = this.finalMessage;
     if (!final?.text || final.hasTools || final.stopReason !== "stop") return undefined;
-    if (this.abortRequested || this.timedOut || this.turnBudgetExceeded || this.stagedQuestion) return undefined;
+    if (this.abortRequested || this.timedOut || this.turnBudgetExceeded || this.stagedQuestion || this.sharedAssetFailure) return undefined;
     const check = checkAnalysisAnswer(task.analysis_plan, task.analysis_review, final.text);
     if (check.ok || !check.kind || check.kind === "scope") return undefined;
     // The model needs one turn to answer, and one more when it has to run analysis_review first.
@@ -921,7 +934,7 @@ export class AnalysisSession {
     return this.broker.subscribe(taskId, fn);
   }
 
-  async close(): Promise<void> {
+  async close(options: { persist?: boolean } = {}): Promise<void> {
     if (this.closed) return;
     this.closed = true;
     for (const item of this.queue.splice(0)) {
@@ -934,7 +947,7 @@ export class AnalysisSession {
     while (this.draining || this.changingModel || this.runningSavedQuery) await new Promise((resolve) => setTimeout(resolve, 10));
     this.agent.dispose();
     await this.db.close().catch(() => undefined);
-    this.history?.saveSession(this.ownerKey, this.snapshot());
+    if (options.persist !== false) this.history?.saveSession(this.ownerKey, this.snapshot());
   }
 
   // -------------------------------------------------------------- pi mapping
@@ -993,6 +1006,13 @@ export class AnalysisSession {
         const details = result?.details as { code?: string; chart_id?: unknown; diagram_id?: unknown; source_blocked?: boolean } | undefined;
         const chartId = details?.chart_id;
         this.sourceInFlight.delete(event.toolCallId);
+        if (!this.sharedAssetFailure && SOURCE_TOOLS.has(event.toolName) &&
+            (details?.code === "ASSET_ACCESS_REVOKED" || details?.code === "ASSET_CHANGED")) {
+          this.sharedAssetFailure = { code: details.code, message: details.code === "ASSET_CHANGED"
+            ? "共享资产连接配置已更新，请重新连接" : "共享资产已停用或使用权限已撤销" };
+          this.agent.setActiveToolsByName(this.agent.getActiveToolNames().filter(name => !SOURCE_TOOLS.has(name)));
+          this.broker.publish(task.id, "notice", { code: details.code, text: this.sharedAssetFailure.message });
+        }
         if (!task.source_recovery && SOURCE_TOOLS.has(event.toolName) &&
             (details?.code === "SESSION_UNAVAILABLE" || this.db.snapshot().status === "unavailable")) {
           task.source_recovery = { code: "SESSION_UNAVAILABLE", in_flight: [...this.sourceInFlight], in_flight_requests: [...this.sourceRequestsInFlight] };

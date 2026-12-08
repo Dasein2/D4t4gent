@@ -159,6 +159,7 @@ export interface Engine {
   readonly cancelSupported: boolean;
   /** How read-only access was proven for this connection plus anything degraded. */
   readOnlyStatus(): ReadOnlyStatus;
+  assertReadOnlyAccount?(): Promise<void>;
   /** Captured during connect, before any application timeout override. No source scan. */
   queryTimeoutStatus?(): ServerQueryTimeout;
   businessPermissionKey?(): Promise<string>;

@@ -616,6 +616,7 @@
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1" /><rect x="14" y="4" width="6" height="6" rx="1" /><rect x="4" y="14" width="6" height="6" rx="1" /><rect x="14" y="14" width="6" height="6" rx="1" /></svg>
     工具<span class="tab-tag" id="toolCount">—</span>
   </button>
+  <a href="/admin" id="adminLink" hidden>管理后台</a>
   <span id="accountUser" hidden></span><button type="button" id="btnLogout" class="ghost" hidden>退出登录</button>
   <button class="ghost" id="btnCommands" title="命令面板 Ctrl / ⌘ K">⌘ K</button>
   <button class="ghost" id="btnTheme" title="切换明暗主题" aria-label="切换明暗主题"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z" /><path d="M12 3v18" /><path d="M12 7a5 5 0 0 1 0 10Z" fill="currentColor" stroke="none" /></svg></button>
@@ -995,6 +996,7 @@ const state = {
   streamAbort: null,
   taskCursor: 0,
   profiles: [],
+  sharedAssets: [],
   sessions: [],
   unreadSessions: new Set(), // 跟踪有新完成任务的会话
   profileError: "",
@@ -1162,6 +1164,7 @@ async function initAccount() {
       $("accountUser").hidden = $("btnLogout").hidden = false;
       $("legacyTokenFields").hidden = $("legacyProfileOptIn").hidden = true;
       $("tabModel").hidden = state.account.role !== "admin";
+      $("adminLink").hidden = state.account.role !== "admin";
       $("profileStorageHint").textContent = "完整连接（含数据库密码、SSH 私钥和口令）在服务端加密保存，仅当前账号可使用。";
     }
     $("accountGate").hidden = true;
@@ -1196,7 +1199,11 @@ $("btnLogout").onclick = async () => {
   catch (error) { setStatus("connStatus", "退出失败：" + error.message, "err"); }
   finally { $("btnLogout").disabled = false; }
 };
-window.addEventListener("focus", () => { if (state.account) void checkAccount().catch(() => {}); });
+window.addEventListener("focus", () => {
+  if (state.account) void checkAccount().then(status => {
+    if (status.account?.username === state.account?.username) return initProfiles();
+  }).catch(() => {});
+});
 window.addEventListener("pageshow", (event) => { if (event.persisted && state.account) reloadAfterAccountChange(); });
 
 function api(path, options = {}) {
@@ -1335,9 +1342,10 @@ function readProfiles() {
 }
 
 async function refreshProfiles(version) {
-  const data = await api("/v1/connections/profiles");
+  const data = await api("/api/profiles");
   if (version !== profileListVersion) return;
-  state.profiles = (data.profiles || []).map(profileEntry);
+  state.profiles = (data.personal || []).map(profileEntry);
+  state.sharedAssets = (data.shared || []).map(asset => ({ ...asset, shared: true }));
   $("profileRememberPassword").disabled = !data.secret_storage_enabled;
   if (!data.secret_storage_enabled) $("profileRememberPassword").checked = false;
 }
@@ -1352,11 +1360,11 @@ function connectionRequest() {
 }
 
 function profileEntry(entry) {
-  return { ...entry.config, id: entry.id, name: entry.name, group: entry.group, hasSecret: entry.hasSecret };
+  return { ...entry.config, ref: entry.ref || `profile:${entry.id}`, id: entry.id, name: entry.name, group: entry.group, hasSecret: entry.hasSecret };
 }
 
 function renderAssets() {
-  assets.update(readProfiles(), state.sessions, {
+  assets.update([...readProfiles(), ...state.sharedAssets], state.sessions, {
     selected: state.sessionId,
     unreadSessions: state.unreadSessions,
     groups: extraGroups(),
@@ -1366,7 +1374,66 @@ function renderAssets() {
 }
 
 let creatingProfileSession = false;
-async function createSessionFromProfile(profile) {
+async function pickSharedContexts(profile, message) {
+  const { admin, personal, defaults, limits } = await api("/api/assets/shared/" + encodeURIComponent(profile.ref.slice(7)) + "/contexts");
+  const dialog = document.createElement("dialog");
+  dialog.className = "bc-dialog";
+  const form = document.createElement("form");
+  form.method = "dialog";
+  const heading = document.createElement("h2");
+  heading.textContent = "选用业务文档";
+  const status = document.createElement("p");
+  status.setAttribute("role", "status");
+  const estimate = document.createElement("p");
+  const choices = document.createElement("div");
+  choices.className = "bc-layers";
+  const options = [];
+  const submit = document.createElement("button");
+  submit.className = "primary";
+  submit.value = "create";
+  submit.textContent = "新建会话";
+  const cancel = document.createElement("button");
+  cancel.value = "cancel";
+  cancel.textContent = "取消";
+  const update = () => {
+    const selected = options.filter(({ input }) => input.checked);
+    const total = selected.reduce((sum, { file }) => sum + file.estimatedTokens, 0);
+    estimate.textContent = `已选 ${selected.length} 篇 · 约 ${total.toLocaleString()} / ${limits.selectionTokens.toLocaleString()} tokens`;
+    submit.disabled = total > limits.selectionTokens || selected.length > 100;
+  };
+  for (const [title, files] of [["管理员文档", admin], ["我的文档", personal]]) {
+    const group = document.createElement("fieldset");
+    const legend = document.createElement("legend");
+    legend.textContent = title;
+    group.append(legend);
+    if (!files.length) group.append(document.createTextNode("暂无文档"));
+    for (const file of files) {
+      const label = document.createElement("label"), input = document.createElement("input");
+      label.className = "bc-option";
+      input.type = "checkbox";
+      input.checked = defaults.includes(file.id);
+      input.onchange = update;
+      label.append(input, document.createTextNode(file.name));
+      group.append(label);
+      options.push({ file, input });
+    }
+    choices.append(group);
+  }
+  status.textContent = message || `为「${profile.name}」选择本次会话使用的文档。`;
+  form.append(heading, status, choices, estimate, cancel, submit);
+  dialog.append(form);
+  document.body.append(dialog);
+  update();
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => {
+      resolve(dialog.returnValue === "create" ? options.filter(({ input }) => input.checked).map(({ file }) => file.id) : null);
+      dialog.remove();
+    }, { once: true });
+    dialog.showModal();
+  });
+}
+
+async function createSessionFromProfile(profile, chooseContexts = false) {
   if (creatingProfileSession) return;
   creatingProfileSession = true;
   const version = sessionViewVersion;
@@ -1377,8 +1444,19 @@ async function createSessionFromProfile(profile) {
     const body = profile.localOnly ? { connection: {
       ...profile, password: profile.password ?? "",
       port: Number(profile.port || [...$("engine").options].find(option => option.value === profile.engine)?.dataset.port || 5432),
-    } } : { profile: profile.name };
-    const { session } = await api("/v1/sessions", { method: "POST", body });
+    } } : profile.ref ? { assetRef: profile.ref } : { profile: profile.name };
+    if (profile.shared && chooseContexts) {
+      body.contextRefs = await pickSharedContexts(profile);
+      if (body.contextRefs === null) { setAnalysisStatus(""); return; }
+    }
+    const createSession = () => api(profile.shared ? "/api/sessions" : "/v1/sessions", { method: "POST", body });
+    const { session } = await createSession().catch(async error => {
+      if (!profile.shared || chooseContexts || !error.message?.includes("当前选择超出上限")) throw error;
+      body.contextRefs = await pickSharedContexts(profile, error.message);
+      if (body.contextRefs === null) return { session: null };
+      return createSession();
+    });
+    if (!session) { setAnalysisStatus(""); return; }
     // A slow connection should not pull the user away from another session they have opened.
     if (version === sessionViewVersion && !pendingSessionId) {
       const entry = profile.id && !profile.localOnly ? { ...session, connection_profile_id: profile.id } : session;
@@ -1389,7 +1467,8 @@ async function createSessionFromProfile(profile) {
     void loadHistory();
   } catch (error) {
     if (version === sessionViewVersion) {
-      setAnalysisStatus("新建会话失败：" + error.message + "。如需补充凭据或确认 SSH 指纹，请打开「连接设置」。", true);
+      setAnalysisStatus("新建会话失败：" + error.message + (profile.shared ? "" : "。如需补充凭据或确认 SSH 指纹，请打开「连接设置」。"), true);
+      if (error.code === "ASSET_ACCESS_REVOKED") void initProfiles();
     }
   } finally { creatingProfileSession = false; }
 }
@@ -1510,6 +1589,7 @@ async function initProfiles() {
   } catch (error) {
     if (version !== profileListVersion) return;
     state.profiles = [];
+    state.sharedAssets = [];
     state.profileError = "加载连接失败：" + error.message;
   } finally {
     if (version === profileListVersion) renderAssets();
@@ -3430,7 +3510,7 @@ $("btnReconnect").onclick = async () => {
     if (error.code === "RECONNECT_MODEL_REQUIRED") reportResumeModelError(error);
     else {
       setAnalysisStatus(error.message, true);
-      if (["RECONNECT_PROFILE_REQUIRED", "PROFILE_SECRET_STORAGE_DISABLED", "CONNECTION_FAILED", "SSH_HOST_KEY_UNPINNED", "SSH_HOST_KEY_MISMATCH"].includes(error.code)) {
+      if (!selected?.assetRef?.startsWith("shared:") && ["RECONNECT_PROFILE_REQUIRED", "PROFILE_SECRET_STORAGE_DISABLED", "CONNECTION_FAILED", "SSH_HOST_KEY_UNPINNED", "SSH_HOST_KEY_MISMATCH"].includes(error.code)) {
         openConnectionEditor(profile, id);
         setStatus("connStatus", "请确认是原数据库连接，并补填所需凭据。", "info");
       }

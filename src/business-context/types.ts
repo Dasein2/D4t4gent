@@ -24,6 +24,7 @@ export type BusinessContextImport = z.infer<typeof BusinessContextImport>;
 
 export interface BusinessContextFile extends BusinessContextDraft {
   id: string;
+  source?: "admin" | "personal";
   revision: string;
   createdAt: string;
   updatedAt: string;

@@ -126,6 +126,8 @@ main.assets-collapsed { --asset-width: 48px; }
 .asset-row { display: flex; align-items: center; min-width: 0; }
 /* Dragging a connection onto a folder regroups it; the folder itself is the drop target. */
 .asset-connection > .asset-row[draggable="true"] { cursor: grab; }
+.asset-section-label { margin: 12px 8px 4px; color: var(--muted); font-size: 12px; font-weight: 650; }
+.asset-shared-meta { display: block; color: var(--muted); font-size: 11px; font-weight: normal; }
 .asset-row.asset-dragging { opacity: .45; }
 .asset-drag-preview { position: fixed; left: -1000px; top: 0; max-width: 220px; padding: 7px 12px; border: 1px solid var(--accent-border); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); box-shadow: var(--shadow-sm); font-size: 13px; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 .asset-group.asset-drop-target > .asset-row > .asset-summary { background: var(--accent-soft); color: var(--accent); }
@@ -258,6 +260,7 @@ main.assets-collapsed { --asset-width: 48px; }
 .bc-header input[type="file"] { display: none; }
 .bc-drop { outline: 2px dashed var(--accent); outline-offset: -6px; background: var(--accent-soft); }
 .bc-list { list-style: none; padding: 0; margin: 0 0 14px; }
+.bc-layers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 12px; }
 .bc-active, .bc-row { border-top: 1px solid var(--border); padding: 7px 0; font-size: 12px; }
 .bc-file strong, .bc-file small { display: block; overflow-wrap: anywhere; }
 .bc-active { overflow-wrap: anywhere; }

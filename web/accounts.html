@@ -11,7 +11,8 @@
   <link rel="icon" type="image/svg+xml" href="/brand/mark.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="/brand/icon-180.png">
   <script>try { if (localStorage.getItem("data-agent-theme") === "dark") document.documentElement.classList.add("dark"); } catch (_) {}</script>
-  <title>账户管理 - D4t4gent</title>
+  <title>管理后台 - D4t4gent</title>
+  <link rel="stylesheet" href="/admin-console.css">
   <style>
     :root {
       color-scheme: light;
@@ -713,13 +714,19 @@
   <main>
     <section class="page-intro" aria-labelledby="pageTitle">
       <div>
-        <p class="eyebrow">账户与访问权限</p>
-        <h1 id="pageTitle">账户管理</h1>
-        <p class="page-description">创建和维护工作台账户，查看登录会话，并在需要时撤销访问权限。</p>
+        <h1 id="pageTitle">管理后台</h1>
       </div>
       <div class="page-state" id="pageState" data-state="loading">正在同步账户目录</div>
     </section>
 
+    <nav id="adminNav" aria-label="管理后台模块" hidden>
+      <button class="button" type="button" data-admin-panel="accountSection" aria-pressed="true">账号</button>
+      <button class="button" type="button" data-admin-panel="groupSection" aria-pressed="false">账号组</button>
+      <button class="button" type="button" data-admin-panel="assetSection" aria-pressed="false">数据库资产</button>
+      <button class="button" type="button" data-admin-panel="auditSection" aria-pressed="false">审计日志</button>
+    </nav>
+
+    <div id="accountSection">
     <section class="summary-grid" aria-label="账户摘要">
       <div class="summary-item">
         <span class="summary-label">账户总数</span>
@@ -821,6 +828,10 @@
         </div>
       </section>
     </section>
+    </div>
+    <section id="groupSection" class="admin-split" aria-label="账号组" hidden></section>
+    <section id="assetSection" class="admin-split" aria-label="数据库资产" hidden></section>
+    <section id="auditSection" class="panel admin-card" aria-label="审计日志" hidden></section>
   </main>
 
   <div class="modal" id="resetModal" hidden role="dialog" aria-modal="true" aria-labelledby="resetHeading">
@@ -949,7 +960,9 @@
     async function api(path, options = {}) {
       const headers = new Headers(options.headers || {});
       if (options.body && !headers.has("content-type")) headers.set("content-type", "application/json");
-      const response = await fetch(`${API_BASE}${path}`, {
+      if (currentUser) headers.set("x-data-agent-account", currentUser.username);
+      const prefix = path.startsWith("/accounts") ? "/api/admin" : API_BASE;
+      const response = await fetch(`${prefix}${path}`, {
         ...options,
         headers,
         credentials: "same-origin",
@@ -1203,6 +1216,8 @@
         currentUser = data.account;
         $("currentUser").textContent = currentUser.username;
         $("currentRole").replaceChildren(icon("shield"), text("管理员"));
+        const { initAdminConsole } = await import("/admin-console.js");
+        initAdminConsole({ username: currentUser.username });
         await loadAccounts();
       } catch (error) {
         setPageState("认证失败", "error");
