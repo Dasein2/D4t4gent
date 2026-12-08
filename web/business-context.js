@@ -21,7 +21,7 @@ export function documentName(filename) {
   return (base || filename.trim() || "未命名文档").slice(0, 100);
 }
 
-export function initBusinessContext({ api, state, panel, trigger }) {
+export function initBusinessContext({ api, state, panel, trigger, adminRoute }) {
   const heading = el("div", undefined, "bc-header");
   const create = button("新建文档"), refresh = button("刷新"), upload = button("上传文档");
   const fileInput = el("input");
@@ -35,7 +35,21 @@ export function initBusinessContext({ api, state, panel, trigger }) {
   const activeHeading = el("h3", "当前会话使用");
   const activeList = el("ul", undefined, "bc-list");
   const library = el("ul", undefined, "bc-list");
-  panel.append(heading, notice, activeHeading, activeList, el("h3", "文档库"), library);
+  const libraryHeading = el("h3", "文档库");
+  const layers = el("div", undefined, "bc-layers");
+  const adminLibrary = el("ul", undefined, "bc-list");
+  const personalLibrary = el("ul", undefined, "bc-list");
+  for (const [title, list] of [["管理员文档", adminLibrary], ["我的文档", personalLibrary]]) {
+    const section = el("section");
+    section.append(el("h3", title), list);
+    layers.append(section);
+  }
+  layers.hidden = true;
+  panel.append(heading, notice, activeHeading, activeList, libraryHeading, library, layers);
+  if (adminRoute) {
+    heading.firstChild.textContent = "管理员文档";
+    activeHeading.hidden = activeList.hidden = libraryHeading.hidden = true;
+  }
 
   function makeDialog(title) {
     const dialog = el("dialog", undefined, "bc-dialog");
@@ -48,7 +62,7 @@ export function initBusinessContext({ api, state, panel, trigger }) {
     return dialog;
   }
   const picker = makeDialog("选用业务上下文");
-  const pickerHelp = el("p", "已应用的资料会随当前会话保留，不需要每次重选。应用后，下次分析使用最新勾选版本。", "muted");
+  const pickerHelp = el("p", adminRoute ? "有权限的账号新建会话时会使用这组默认文档。账号可以保存自己的选择。" : "已应用的资料会随当前会话保留，不需要每次重选。应用后，下次分析使用最新勾选版本。", "muted");
   const choices = el("div", undefined, "bc-choices");
   const estimate = el("p", undefined, "muted");
   const status = el("p", undefined, "bc-notice");
@@ -56,6 +70,10 @@ export function initBusinessContext({ api, state, panel, trigger }) {
   const defaults = button("设为连接默认"), apply = button("应用到会话", "primary");
   const actions = el("div", undefined, "buttons bc-actions");
   actions.append(defaults, apply);
+  if (adminRoute) {
+    defaults.textContent = "保存资产默认";
+    apply.hidden = true;
+  }
   picker.append(pickerHelp, choices, estimate, status, actions);
 
   const editor = makeDialog("Markdown 文档");
@@ -70,15 +88,15 @@ export function initBusinessContext({ api, state, panel, trigger }) {
   editorStatus.setAttribute("role", "status");
   const save = el("button", "保存到文档库", "primary");
   save.type = "submit";
-  form.append(nameLabel, name, markdownLabel, markdown,
-    el("p", "保存不会替换当前会话中的旧版本。请从输入框旁的「业务上下文」重新应用。", "muted"), editorStatus, save);
+  const versionHelp = el("p", adminRoute ? "已创建的会话继续使用原有文档版本。" : "如需在当前会话使用新版，请从输入框旁的「业务上下文」重新应用。", "muted");
+  form.append(nameLabel, name, markdownLabel, markdown, versionHelp, editorStatus, save);
   editor.append(form);
 
   let data = null, revision = 0, loadId = 0, viewKey = null;
   let busy = false, editingId = null, draft = new Set();
   const charLimit = () => data?.limits?.document_chars ?? MAX_IMPORT_CHARS;
-  const route = () => `/v1/sessions/${encodeURIComponent(state.sessionId)}/business-context`;
-  const connected = () => Boolean(state.sessionId && state.sessionReady);
+  const route = () => adminRoute ? adminRoute() : `/v1/sessions/${encodeURIComponent(state.sessionId)}/business-context`;
+  const connected = () => adminRoute ? Boolean(adminRoute()) : Boolean(state.sessionId && state.sessionReady);
   const isCurrent = (stamp, path) => stamp === revision && connected() && route() === path;
 
   function setBusy(value) {
@@ -90,11 +108,16 @@ export function initBusinessContext({ api, state, panel, trigger }) {
   function render() {
     trigger.disabled = !connected();
     const active = data?.active ?? state.session?.business_context ?? [];
-    trigger.textContent = "业务上下文" + (connected() && active.length ? ` · ${active.length}` : "");
+    trigger.textContent = adminRoute ? "设置资产默认文档" : "业务上下文" + (connected() && active.length ? ` · ${active.length}` : "");
     activeList.replaceChildren();
     library.replaceChildren();
+    adminLibrary.replaceChildren();
+    personalLibrary.replaceChildren();
+    layers.hidden = !data?.shared;
+    library.hidden = Boolean(data?.shared);
+    libraryHeading.hidden = Boolean(adminRoute || data?.shared);
     if (!connected()) {
-      notice.textContent = "连接数据库后可管理并选用 Markdown 文档。";
+      notice.textContent = adminRoute ? "选择一个资产后可管理文档。" : "连接数据库后可管理并选用 Markdown 文档。";
       return;
     }
     if (!data) return;
@@ -110,16 +133,21 @@ export function initBusinessContext({ api, state, panel, trigger }) {
     for (const file of data.files) {
       const row = el("li", undefined, "bc-row");
       const label = el("div", undefined, "bc-file");
-      label.append(el("strong", file.name), el("small", `约 ${file.estimatedTokens} tokens${data.default_ids.includes(file.id) ? " · 默认" : ""}`, "muted"));
-      const edit = button("编辑"), remove = button("删除", "ghost danger");
-      edit.setAttribute("aria-label", `编辑 ${file.name}`);
+      label.append(el("strong", file.name), el("small", `约 ${file.estimatedTokens} tokens${file.readonly ? " · 由管理员维护" : ""}${data.default_ids.includes(file.id) ? " · 默认" : ""}`, "muted"));
+      const edit = button(file.readonly ? "查看" : "编辑"), remove = button("删除", "ghost danger");
+      edit.setAttribute("aria-label", `${edit.textContent} ${file.name}`);
       remove.setAttribute("aria-label", `删除 ${file.name}`);
-      edit.onclick = () => void openEditor(file.id);
+      edit.onclick = () => void openEditor(file.id, Boolean(file.readonly));
       remove.onclick = () => void removeFile(file);
-      row.append(label, edit, remove);
-      library.append(row);
+      row.append(label, edit);
+      if (!file.readonly) row.append(remove);
+      (data.shared ? (file.readonly ? adminLibrary : personalLibrary) : library).append(row);
     }
-    if (!data.files.length) library.append(el("li", "还没有文档，可新建，或拖入 / 上传 .md 文件（指标口径、业务规则、事件字段说明）。", "muted"));
+    if (!data.shared && !data.files.length) library.append(el("li", "还没有文档。可新建或上传 .md 文件。", "muted"));
+    if (data.shared) {
+      if (!adminLibrary.children.length) adminLibrary.append(el("li", "暂无管理员文档", "muted"));
+      if (!personalLibrary.children.length) personalLibrary.append(el("li", "暂无个人文档", "muted"));
+    }
   }
 
   async function load({ report = notice } = {}) {
@@ -128,7 +156,9 @@ export function initBusinessContext({ api, state, panel, trigger }) {
     try {
       const loaded = await api(path);
       if (!isCurrent(stamp, path) || request !== loadId) return false;
-      data = loaded;
+      data = adminRoute ? { ...loaded, active: loaded.files.filter(file => loaded.default_ids.includes(file.id)),
+        limits: { document_tokens: loaded.limits.documentTokens, document_chars: loaded.limits.documentChars,
+          selection_tokens: loaded.limits.selectionTokens } } : loaded;
       render();
       return true;
     } catch (error) {
@@ -138,7 +168,7 @@ export function initBusinessContext({ api, state, panel, trigger }) {
   }
 
   function sessionChanged() {
-    const key = connected() ? JSON.stringify([state.sessionId, state.session?.created_at, state.token]) : null;
+    const key = connected() ? (adminRoute ? route() : JSON.stringify([state.sessionId, state.session?.created_at, state.token])) : null;
     // A status refresh after task completion must not close an open editor or discard its draft.
     if (key !== null && key === viewKey) {
       if (!busy && !editor.open && !picker.open) void load();
@@ -191,7 +221,7 @@ export function initBusinessContext({ api, state, panel, trigger }) {
         draftChanged();
       };
       const updated = check.checked && active.get(file.id) !== file.revision;
-      option.append(check, el("span", `${file.name} · 约 ${file.estimatedTokens} tokens${updated ? " · 有新版" : ""}`));
+      option.append(check, el("span", `${file.name} · 约 ${file.estimatedTokens} tokens${file.readonly ? " · 由管理员维护" : file.source ? " · 我的文档" : ""}${updated ? " · 有新版" : ""}`));
       choices.append(option);
     }
     if (!data.files.length) choices.append(el("p", "暂无文档。请先在右侧「业务资料」新建或上传 .md 文件。", "muted"));
@@ -213,7 +243,8 @@ export function initBusinessContext({ api, state, panel, trigger }) {
         if (state.session?.session_id === state.sessionId) state.session.business_context = updated.active;
         picker.close();
       } else {
-        status.textContent = "已保存为此连接的默认选用项；不改变当前会话。";
+        if (adminRoute) await load();
+        status.textContent = adminRoute ? "已保存资产默认文档。" : "已保存为此连接的默认选用项。";
       }
     } catch (error) {
       if (isCurrent(stamp, path)) status.textContent = error.message;
@@ -224,7 +255,7 @@ export function initBusinessContext({ api, state, panel, trigger }) {
   apply.onclick = () => void updateSelection("selection");
   defaults.onclick = () => void updateSelection("defaults");
 
-  async function openEditor(id = null) {
+  async function openEditor(id = null, readonly = false) {
     if (!connected() || busy) return;
     const stamp = revision, path = route();
     setBusy(true);
@@ -234,6 +265,8 @@ export function initBusinessContext({ api, state, panel, trigger }) {
       editingId = id;
       editorStatus.textContent = "";
       name.value = file.name;
+      name.readOnly = markdown.readOnly = readonly;
+      save.hidden = versionHelp.hidden = readonly;
       markdown.maxLength = charLimit();
       markdown.value = file.content;
       editor.showModal();
@@ -280,7 +313,7 @@ export function initBusinessContext({ api, state, panel, trigger }) {
       if (result.updated.length) summary.push(`替换同名 ${result.updated.length} 篇：${result.updated.map((file) => file.name).join("、")}`);
       for (const item of result.failed) summary.push(`${item.name}：${item.message}`);
       summary.push(...rejected);
-      if (result.created.length || result.updated.length) summary.push("已存入文档库；重新应用「业务上下文」后才会进入本会话。");
+      if (!adminRoute && (result.created.length || result.updated.length)) summary.push("如需在当前会话使用，请重新应用「业务上下文」。");
       await load();
       if (isCurrent(stamp, path)) notice.textContent = summary.join("\n");
     } catch (error) {
@@ -314,7 +347,7 @@ export function initBusinessContext({ api, state, panel, trigger }) {
   });
   form.onsubmit = async (event) => {
     event.preventDefault();
-    if (!connected() || busy) return;
+    if (!connected() || busy || name.readOnly) return;
     const stamp = revision, path = route(), id = editingId;
     setBusy(true);
     try {

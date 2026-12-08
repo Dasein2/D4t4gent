@@ -230,6 +230,20 @@ export class MysqlEngine implements Engine {
     );
   }
 
+  async assertReadOnlyAccount(): Promise<void> {
+    const { fields, rows } = await this.buffered("SHOW GRANTS", 15_000);
+    const analysis = analyzeGrantRows(fields, rows);
+    const roles = fields.findIndex(field => field.name.toLowerCase() === "roles");
+    const hasUnverifiedGrant = rows.some(row => {
+      if (roles >= 0 && !/^(?:null|none|\[\]|\\N)?$/i.test(String(row[roles] ?? "").trim())) return true;
+      return row.some(cell => /^GRANT\b.*\bWITH GRANT OPTION\b/i.test(String(cell ?? "")));
+    });
+    if (!analysis.parsed || analysis.writes.length || analysis.unparsed.length || hasUnverifiedGrant ||
+        !analysis.reads.some(read => read === "SELECT" || read === "SELECT_PRIV")) {
+      throw new AppError("READONLY_UNVERIFIED", "共享资产需要可验证的 SELECT 只读账号，且不能包含写入、转授权或未验证的角色权限。");
+    }
+  }
+
   async businessPermissionKey(): Promise<string> {
     if (this.kind !== "doris" || this.proof !== "grants") throw new AppError("READONLY_UNVERIFIED", "Business analysis requires proven Doris SELECT-only grants");
     const { fields, rows } = await this.buffered("SHOW GRANTS", 15_000);

@@ -47,6 +47,7 @@ export class AccountStore {
     this.db = new DatabaseSync(file, { timeout: 5000 });
     try {
       this.db.exec(`
+        PRAGMA foreign_keys = ON;
         CREATE TABLE IF NOT EXISTS accounts (
           id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
           salt TEXT NOT NULL, hash TEXT NOT NULL
@@ -57,7 +58,28 @@ export class AccountStore {
         ) STRICT;
         CREATE INDEX IF NOT EXISTS sessions_account ON sessions(account_id);
         CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
+        CREATE TABLE IF NOT EXISTS account_groups (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, description TEXT NOT NULL,
+          is_system INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS account_group_members (
+          group_id TEXT NOT NULL REFERENCES account_groups(id) ON DELETE CASCADE,
+          account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+          PRIMARY KEY (group_id, account_id)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS asset_grants (
+          asset_id TEXT NOT NULL, principal_type TEXT NOT NULL CHECK (principal_type IN ('account','group')),
+          principal_id TEXT NOT NULL, granted_by TEXT NOT NULL, granted_at INTEGER NOT NULL,
+          PRIMARY KEY (asset_id, principal_type, principal_id)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS asset_grants_principal ON asset_grants(principal_type, principal_id);
+        CREATE TABLE IF NOT EXISTS shared_asset_audit (
+          id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,
+          asset_id TEXT NOT NULL, summary TEXT NOT NULL
+        ) STRICT;
       `);
+      const now = Date.now();
+      this.db.prepare("INSERT OR IGNORE INTO account_groups VALUES ('all', '所有账号', '', 1, ?, ?)").run(now, now);
     } catch (error) {
       this.db.close();
       throw error;
@@ -146,26 +168,145 @@ export class AccountStore {
   }
 
   /** Delete an account and all its sessions (admin only). */
-  deleteAccount(username: string): void {
-    const account = this.db.prepare("SELECT id, role FROM accounts WHERE username = ?").get(username.toLowerCase()) as Pick<AccountRow, "id" | "role"> | undefined;
-    if (!account) throw new AppError("NOT_FOUND", `Account "${username}" not found`);
-    
-    // Prevent deleting the last admin
-    if (account.role === "admin") {
-      const adminCount = (this.db.prepare("SELECT COUNT(*) as count FROM accounts WHERE role = 'admin'").get() as { count: number }).count;
-      if (adminCount <= 1) {
-        throw new AppError("FORBIDDEN", "Cannot delete the last administrator account");
+  deleteAccount(username: string, actor?: string): void {
+    this.transaction(() => {
+      const account = this.db.prepare("SELECT id, role FROM accounts WHERE username = ?").get(username.toLowerCase()) as Pick<AccountRow, "id" | "role"> | undefined;
+      if (!account) throw new AppError("NOT_FOUND", `Account "${username}" not found`);
+      if (account.role === "admin") {
+        const adminCount = (this.db.prepare("SELECT COUNT(*) as count FROM accounts WHERE role = 'admin'").get() as { count: number }).count;
+        if (adminCount <= 1) throw new AppError("FORBIDDEN", "Cannot delete the last administrator account");
       }
-    }
-    
+      if (actor) {
+        const assets = this.db.prepare(`SELECT DISTINCT asset_id FROM asset_grants
+          WHERE (principal_type = 'account' AND principal_id = ?) OR (principal_type = 'group' AND principal_id IN
+          (SELECT group_id FROM account_group_members WHERE account_id = ?))`).all(account.id, account.id);
+        for (const asset of assets) this.auditAsset(actor, "account_deleted", String(asset.asset_id), { accountId: account.id });
+      }
+      this.db.prepare("DELETE FROM asset_grants WHERE principal_type = 'account' AND principal_id = ?").run(account.id);
+      this.db.prepare("DELETE FROM accounts WHERE id = ?").run(account.id);
+    });
+  }
+
+  private transaction<T>(fn: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.db.prepare("DELETE FROM sessions WHERE account_id = ?").run(account.id);
-      this.db.prepare("DELETE FROM accounts WHERE id = ?").run(account.id);
+      const result = fn();
       this.db.exec("COMMIT");
+      return result;
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
     }
+  }
+
+  groups() {
+    const groups = this.db.prepare("SELECT * FROM account_groups ORDER BY is_system DESC, name").all();
+    const members = this.db.prepare("SELECT account_id FROM account_group_members WHERE group_id = ? ORDER BY account_id");
+    return groups.map(group => ({
+      id: String(group.id), name: String(group.name), description: String(group.description),
+      created_at: Number(group.created_at), updated_at: Number(group.updated_at), is_system: Boolean(group.is_system),
+      accountIds: members.all(String(group.id)).map(row => String(row.account_id)),
+    }));
+  }
+
+  private group(id: string) {
+    const row = this.db.prepare("SELECT * FROM account_groups WHERE id = ?").get(id);
+    if (!row) throw new AppError("NOT_FOUND", "找不到该账号组");
+    if (row.is_system) throw new AppError("FORBIDDEN", "系统账号组为只读");
+    return row;
+  }
+
+  saveGroup(id: string | undefined, patch: { name?: string; description?: string }) {
+    return this.transaction(() => {
+      const old = id ? this.group(id) : undefined;
+      const name = patch.name ?? String(old?.name ?? "");
+      if (!name) throw new AppError("INVALID_INPUT", "请输入账号组名称");
+      const groupId = id ?? randomUUID();
+      if (this.db.prepare("SELECT 1 FROM account_groups WHERE name = ? AND id <> ?").get(name, groupId)) {
+        throw new AppError("INVALID_INPUT", "账号组名称已存在");
+      }
+      const now = Date.now();
+      this.db.prepare(`INSERT INTO account_groups VALUES (?, ?, ?, 0, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description, updated_at=excluded.updated_at`)
+        .run(groupId, name, patch.description ?? String(old?.description ?? ""), old?.created_at ?? now, now);
+      return this.groups().find(group => group.id === groupId)!;
+    });
+  }
+
+  deleteGroup(id: string, actor: string) {
+    this.transaction(() => {
+      this.group(id);
+      const assets = this.db.prepare("SELECT asset_id FROM asset_grants WHERE principal_type = 'group' AND principal_id = ?").all(id);
+      for (const asset of assets) this.auditAsset(actor, "group_deleted", String(asset.asset_id), { groupId: id });
+      this.db.prepare("DELETE FROM asset_grants WHERE principal_type = 'group' AND principal_id = ?").run(id);
+      this.db.prepare("DELETE FROM account_groups WHERE id = ?").run(id);
+    });
+  }
+
+  setMembers(id: string, accountIds: string[], actor: string) {
+    this.transaction(() => {
+      this.group(id);
+      for (const accountId of accountIds) {
+        if (!this.db.prepare("SELECT 1 FROM accounts WHERE id = ?").get(accountId)) throw new AppError("INVALID_INPUT", "存在无效账号");
+      }
+      this.db.prepare("DELETE FROM account_group_members WHERE group_id = ?").run(id);
+      const insert = this.db.prepare("INSERT INTO account_group_members VALUES (?, ?)");
+      for (const accountId of new Set(accountIds)) insert.run(id, accountId);
+      this.db.prepare("UPDATE account_groups SET updated_at = ? WHERE id = ?").run(Date.now(), id);
+      const assets = this.db.prepare("SELECT asset_id FROM asset_grants WHERE principal_type = 'group' AND principal_id = ?").all(id);
+      for (const asset of assets) this.auditAsset(actor, "group_members", String(asset.asset_id), { groupId: id, accountIds });
+    });
+  }
+
+  grants(assetId: string) {
+    const rows = this.db.prepare("SELECT principal_type, principal_id FROM asset_grants WHERE asset_id = ? ORDER BY principal_id").all(assetId);
+    return {
+      accounts: rows.filter(row => row.principal_type === "account").map(row => String(row.principal_id)),
+      groups: rows.filter(row => row.principal_type === "group").map(row => String(row.principal_id)),
+    };
+  }
+
+  setGrants(assetId: string, grants: ReturnType<AccountStore["grants"]>, actor: string) {
+    this.transaction(() => {
+      const previous = this.grants(assetId);
+      this.deleteGrants(assetId);
+      const insert = this.db.prepare("INSERT INTO asset_grants VALUES (?, ?, ?, ?, ?)");
+      for (const [type, ids, lookup] of [
+        ["account", grants.accounts, this.db.prepare("SELECT 1 FROM accounts WHERE id = ?")],
+        ["group", grants.groups, this.db.prepare("SELECT 1 FROM account_groups WHERE id = ?")],
+      ] as const) {
+        for (const id of new Set(ids)) {
+          if (!lookup.get(id)) throw new AppError("INVALID_INPUT", "存在无效授权对象");
+          insert.run(assetId, type, id, actor, Date.now());
+        }
+      }
+      this.auditAsset(actor, "grants_updated", assetId, { previous, ...grants });
+    });
+  }
+
+  deleteGrants(assetId: string) {
+    this.db.prepare("DELETE FROM asset_grants WHERE asset_id = ?").run(assetId);
+  }
+
+  canUseAsset(owner: string, assetId: string): boolean {
+    if (!owner.startsWith("account/")) return false;
+    return Boolean(this.db.prepare(`SELECT 1 FROM accounts a WHERE a.id = ? AND
+      (a.role = 'admin' OR EXISTS (
+        SELECT 1 FROM asset_grants g WHERE g.asset_id = ? AND (
+          (g.principal_type = 'account' AND g.principal_id = a.id) OR
+          (g.principal_type = 'group' AND (g.principal_id = 'all' OR g.principal_id IN
+            (SELECT group_id FROM account_group_members WHERE account_id = a.id)))
+        )
+      ))`).get(owner.slice("account/".length), assetId));
+  }
+
+  auditAsset(actor: string, action: string, assetId: string, summary: Record<string, unknown>) {
+    this.db.prepare("INSERT INTO shared_asset_audit (at, actor, action, asset_id, summary) VALUES (?, ?, ?, ?, ?)")
+      .run(Date.now(), actor, action, assetId, JSON.stringify(summary));
+  }
+
+  assetAudit() {
+    return this.db.prepare("SELECT at, actor, action, asset_id, summary FROM shared_asset_audit ORDER BY id DESC LIMIT 200").all()
+      .map(row => ({ ...row, summary: JSON.parse(String(row.summary)) }));
   }
 }

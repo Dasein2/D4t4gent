@@ -737,6 +737,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
         const key = tool.name === "query_execute" && typeof input?.sql === "string" && taskId ? input.sql.trim().replace(/;$/, "").trimEnd() : undefined;
         const runsAnalysis = ANALYSIS_EXECUTION_TOOLS.has(tool.name) || (tool.name === "query_explain" && input?.analyze === true);
         try {
+          if (SOURCE_TOOLS.has(tool.name)) db.assertAssetAccess?.();
           if (SOURCE_TOOLS.has(tool.name) && runtime.sourceBlocked?.())
             throw new AppError("SESSION_UNAVAILABLE", "Source tools are paused. Use saved evidence or reconnect.", { source_blocked: true });
           if (runsAnalysis && (runtime.analysisWaiting?.() || runtime.analysisPlan?.()?.scope_status === "needs_clarification"))

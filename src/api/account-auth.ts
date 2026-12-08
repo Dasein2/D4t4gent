@@ -61,6 +61,7 @@ export function accountAuth(accounts: AccountStore | undefined, secure: boolean)
   };
 
   router.get("/accounts", (req, res) => {
+    assertSameOrigin(req);
     requireAdmin(req);
     const accounts = store();
     res.json({ accounts: accounts.listAccounts() });
@@ -90,13 +91,13 @@ export function accountAuth(accounts: AccountStore | undefined, secure: boolean)
   });
 
   router.delete("/accounts/:username", (req, res) => {
-    requireAdmin(req);
+    const actor = requireAdmin(req);
     assertSameOrigin(req);
     const accounts = store();
     const username = AccountName.parse(req.params.username);
-    accounts.deleteAccount(username);
+    accounts.deleteAccount(username, actor.ownerKey);
     res.status(204).end();
   });
 
-  return { router, account, assertSameOrigin };
+  return { router, account, assertSameOrigin, requireAdmin };
 }

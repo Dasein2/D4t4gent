@@ -1,5 +1,6 @@
 const engineNames = { postgres: "PostgreSQL", mysql: "MySQL", doris: "Apache Doris", starrocks: "StarRocks" };
 const iconPaths = {
+  lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   pin: '<path d="M16 3H8l1 6-3 4v2h12v-2l-3-4 1-6ZM12 15v6"/>',
   rename: '<path d="m14 6 4 4M4 20l1-5L16 4a2.8 2.8 0 0 1 4 4L9 19l-5 1Z"/>',
@@ -24,6 +25,13 @@ export function buildAssetGroups(profiles, sessions, pinnedGroups = new Set(), p
   }
   for (const profile of [...profiles].sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))) {
     const group = profile.group || "";
+    if (profile.shared) {
+      addAsset("shared-group:" + group, group || "未分组", {
+        key: profile.ref, title: profile.name, engine: profile.engine, profile, sessions: [],
+        target: [profile.database, profile.environment === "non_production" ? "非生产" : "生产"].filter(Boolean).join(" · "),
+      });
+      continue;
+    }
     addAsset("group:" + group, group || "未分组", {
       key: profile.id || "legacy:" + profile.name, title: profile.name,
       engine: profile.engine, target: [profile.host, profile.database].filter(Boolean).join(" / "), profile, sessions: [],
@@ -32,11 +40,11 @@ export function buildAssetGroups(profiles, sessions, pinnedGroups = new Set(), p
   // A pinned session floats to the top of its connection; otherwise the order is creation time, so
   // opening a session no longer moves it (opening touches last_used_at, not created_at).
   for (const session of [...sessions].sort((a, b) => sessionOrder(a, b, pinnedSessions))) {
-    let asset = session.connection_profile_id && byId.get(session.connection_profile_id);
+    let asset = byId.get(session.assetRef) || (session.connection_profile_id && byId.get(session.connection_profile_id));
     if (!asset) {
-      const key = "history:" + JSON.stringify([session.connection_profile_id, session.engine, session.host, session.database]);
+      const key = "history:" + JSON.stringify([session.assetRef, session.connection_profile_id, session.engine, session.host, session.database]);
       asset = byId.get(key) || addAsset("history", "未关联历史", {
-        key, title: session.database || "数据库", engine: session.engine, target: session.host || "", sessions: [],
+        key, title: session.label || session.database || "数据库", engine: session.engine, target: session.host || "", sessions: [],
       });
     }
     asset.sessions.push(session);
@@ -436,8 +444,9 @@ export function initAssets({ list, search, toggle, groupButton, onCreateSession,
     const focusKey = document.activeElement?.dataset?.assetFocus;
     const query = search.value.trim().toLowerCase();
     const matches = (...parts) => parts.join(" ").toLowerCase().includes(query);
-    const groupNodes = [];
+    const groupNodes = [], sharedNodes = [];
     for (const group of groups) {
+      const shared = group.key.startsWith("shared-group:");
       const assets = group.assets.flatMap((asset) => {
         const visible = matches(group.title, asset.title, asset.target, engineNames[asset.engine]);
         const sessions = visible ? asset.sessions : asset.sessions.filter((s) => matches(sessionTitle(s), s.session_id));
@@ -449,7 +458,7 @@ export function initAssets({ list, search, toggle, groupButton, onCreateSession,
         else pinnedGroups.add(group.key);
         refreshPins();
       } }];
-      if (group.key !== "history") {
+      if (group.key.startsWith("group:")) {
         const oldName = group.key.slice("group:".length);
         groupActions.push({ glyph: "rename", label: "重命名", run: () => {
           let nextKey = group.key;
@@ -472,11 +481,14 @@ export function initAssets({ list, search, toggle, groupButton, onCreateSession,
       groupNode.summary.prepend(element("span", "asset-folder"));
       if (group.pinned) groupNode.summary.title = group.title + " · 已置顶";
       groupNode.children.classList.add("asset-group-children");
-      acceptDrop(groupNode.branch, group);
+      if (!shared) acceptDrop(groupNode.branch, group);
       if (!assets.length) groupNode.children.append(element("p", "asset-empty", "拖拽连接到这里"));
       for (const asset of assets) {
         const active = asset.sessions.some((session) => session.session_id === selected);
-        const items = asset.profile ? [
+        const items = asset.profile?.shared ? [
+          { glyph: "add", label: "新建会话", run: () => onCreateSession(asset.profile) },
+          { glyph: "settings", label: "选择文档并新建会话", run: () => onCreateSession(asset.profile, true) },
+        ] : asset.profile ? [
           { glyph: "add", label: "新建会话", run: () => onCreateSession(asset.profile) },
           { glyph: "settings", label: "连接设置", run: () => onEdit(asset.profile) },
           { glyph: "remove", label: "删除连接…", run: () => onDeleteAsset(asset.profile), danger: true },
@@ -484,10 +496,11 @@ export function initAssets({ list, search, toggle, groupButton, onCreateSession,
         const connection = branch(asset.key, "asset-connection", asset.title, asset.sessions.length, active || !asset.profile, items);
         const engine = engineNames[asset.engine] || asset.engine || "数据库";
         connection.summary.title = [asset.title, engine, asset.target].filter(Boolean).join(" · ");
-        const db = element("span", "asset-db");
+        const db = shared ? icon("lock") : element("span", "asset-db");
         db.dataset.engine = asset.engine || "";
         connection.summary.prepend(db);
-        if (asset.profile) makeDraggable(connection.branch.firstElementChild, asset.profile);
+        if (shared) connection.summary.querySelector(".asset-label").append(element("small", "asset-shared-meta", [engine, asset.target].filter(Boolean).join(" · ")));
+        else if (asset.profile) makeDraggable(connection.branch.firstElementChild, asset.profile);
         for (const session of asset.sessions) {
           const row = element("div", "asset-row asset-session");
           const open = button("asset-session-open");
@@ -528,12 +541,16 @@ export function initAssets({ list, search, toggle, groupButton, onCreateSession,
         if (!asset.sessions.length) connection.children.append(element("p", "asset-empty", "暂无会话"));
         groupNode.children.append(connection.branch);
       }
-      groupNodes.push(groupNode.branch);
+      (shared ? sharedNodes : groupNodes).push(groupNode.branch);
     }
     const messages = [];
     if (error) messages.push(element("p", "asset-empty", error));
-    if (!groupNodes.length && !error) messages.push(element("p", "asset-empty", loading ? "正在载入资产…" : query ? "没有匹配的资产或会话" : "暂无数据库连接，点击 ＋ 添加。"));
-    list.replaceChildren(...messages, ...groupNodes);
+    if (!groupNodes.length && !sharedNodes.length && !error) messages.push(element("p", "asset-empty", loading ? "正在载入资产…" : query ? "没有匹配的资产或会话" : "暂无数据库连接，点击 ＋ 添加。"));
+    if (sharedNodes.length) {
+      if (groupNodes.length) groupNodes.unshift(element("h3", "asset-section-label", "我的"));
+      sharedNodes.unshift(element("h3", "asset-section-label", "共享"));
+    }
+    list.replaceChildren(...messages, ...groupNodes, ...sharedNodes);
     if (focusKey) focusRow(focusKey);
   }
 

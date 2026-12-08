@@ -40,6 +40,8 @@ import { readBusinessView } from "../business/view.js";
 import { parseResultValueRef } from "../business/types.js";
 import { compileResultOperation, type ResultOperation } from "../analysis/operations.js";
 import { BusinessContextStore, businessContextScope, DEFAULT_BUSINESS_CONTEXT_LIMITS } from "../business-context/store.js";
+import { personalScope } from "../business-context/shared.js";
+import { SharedAssets, SharedRef, type SharedConnectionAccess } from "../db/shared-assets.js";
 import type { BusinessContextFile } from "../business-context/types.js";
 import { ProfileStore } from "../db/profiles-store.js";
 import { AccountStore } from "../auth/accounts.js";
@@ -143,6 +145,7 @@ export interface ModelTestResult {
 
 export function callerKey(token: string, headerIdentity?: string): string {
   const identity = (headerIdentity ?? "").trim().toLowerCase().slice(0, 64);
+  if (identity === "shared") throw new AppError("FORBIDDEN", "Reserved caller identity");
   if (identity && /^[a-z0-9._:-]+$/.test(identity)) return identity;
   return createHash("sha256").update(token || "anonymous").digest("hex").slice(0, 16);
 }
@@ -159,6 +162,7 @@ export class AnalysisService {
   readonly diagrams: DiagramService;
   readonly profiles: ProfileStore;
   readonly businessContext: BusinessContextStore;
+  readonly sharedAssets?: SharedAssets;
   readonly glossary: GlossaryStore;
   readonly sqlLibrary: SqlLibraryStore;
   private readonly modelSettings: ModelSettingsStore;
@@ -198,8 +202,9 @@ export class AnalysisService {
     this.history = new HistoryStore(join(app.dataDir, "history"));
     this.diagrams = new DiagramService(app.dataDir, results, artifacts);
     this.broker = new EventBroker(5_000, this.history);
-    this.profiles = new ProfileStore(join(app.dataDir, "connections.json"), app.profileSecretKey);
+    this.profiles = new ProfileStore(join(app.dataDir, "connections.json"), app.profileSecretKey, 50, app.sharedAssetLimit);
     this.businessContext = new BusinessContextStore(join(app.dataDir, "business-context"), app.businessContext ?? DEFAULT_BUSINESS_CONTEXT_LIMITS);
+    if (accounts) this.sharedAssets = new SharedAssets(app, this.profiles, accounts, this.businessContext);
     this.glossary = new GlossaryStore(join(app.dataDir, "glossary"));
     this.sqlLibrary = new SqlLibraryStore(join(app.dataDir, "sql-library"));
   }
@@ -734,14 +739,19 @@ export class AnalysisService {
    * `options.observe` re-reads an already-pinned host and reports whether the key changed, which is
    * how an operator re-pins after a rebuild; nothing is written until `pinHostKey()` is called.
    */
-  async probeHostKey(config: ConnectionConfig, options: { observe?: boolean } = {}): Promise<HostKeyProbeResult> {
+  async probeHostKey(config: ConnectionConfig, options: { observe?: boolean; index?: number } = {}): Promise<HostKeyProbeResult> {
     const hops = config.ssh?.hops ?? [];
     if (hops.length === 0) return { status: "direct" };
     // The probe opens a socket, so it carries the same private-network policy as a connection.
     for (const hop of hops) await assertTargetAllowed(hop.host, this.app.allowPrivateNetwork);
-    const hop = await probeHostKeys(hops, undefined, { observe: options.observe });
+    const index = options.index ?? 0;
+    if (index < 0 || index >= hops.length) throw new AppError("INVALID_INPUT", "找不到所选 SSH 跳板");
+    const path = options.observe && index > 0
+      ? hops.slice(0, index + 1).map((hop, i) => i === index ? { ...hop, hostFingerprint: undefined } : hop)
+      : hops;
+    const hop = await probeHostKeys(path, undefined, { observe: options.observe && index === 0 });
     if (!hop) return { status: "verified" };
-    const pinned = hops[0]?.hostFingerprint;
+    const pinned = hops[hop.index]?.hostFingerprint;
     if (!options.observe || !pinned) return { status: "unverified", hop };
     return {
       status: "unverified",
@@ -761,10 +771,11 @@ export class AnalysisService {
   async pinHostKey(
     config: ConnectionConfig,
     ownerKey: string,
-    accepted: { profile?: string; fingerprint: string },
+    accepted: { profile?: string; fingerprint: string; index?: number },
   ): Promise<HostKeyProbeResult> {
-    const { hop } = await this.probeHostKey(config, { observe: true });
+    const { hop } = await this.probeHostKey(config, { observe: true, index: accepted.index });
     if (!hop) return { status: "verified" };
+    if (accepted.index !== undefined && hop.index !== accepted.index) throw new AppError("SSH_HOST_KEY_UNPINNED", "请先确认前一个跳板的指纹");
     if (normalizeHostKeyFingerprint(hop.fingerprint) !== normalizeHostKeyFingerprint(accepted.fingerprint)) {
       throw new AppError(
         "SSH_HOST_KEY_MISMATCH",
@@ -797,6 +808,20 @@ export class AnalysisService {
   }
 
   // ---------------------------------------------------------------- sessions
+
+  get shared(): SharedAssets {
+    if (!this.sharedAssets) throw new AppError("NOT_FOUND", "共享资产需要启用账号登录");
+    return this.sharedAssets;
+  }
+
+  createSharedSession(ref: string, ownerKey: string, sessionId?: string, contextRefs?: string[]): Promise<AnalysisSession> {
+    const id = SharedRef.parse(ref);
+    const create = () => {
+      const { connection, access } = this.shared.resolve(ownerKey, id);
+      return this.createSessionInner(connection, ownerKey, sessionId, undefined, access, contextRefs);
+    };
+    return sessionId ? this.withSessionTransition(sessionId, ownerKey, create) : create();
+  }
 
   connectionForResume(sessionId: string, ownerKey: string): { connection: ConnectionConfig; profileId: string } {
     const previous = this.history.getSession(sessionId, ownerKey);
@@ -918,16 +943,22 @@ export class AnalysisService {
     return sessionId ? this.withSessionTransition(sessionId, ownerKey, create) : create();
   }
 
-  private async createSessionInner(config: ConnectionConfig, ownerKey: string, sessionId?: string, profileId?: string): Promise<AnalysisSession> {
+  private async createSessionInner(config: ConnectionConfig, ownerKey: string, sessionId?: string, profileId?: string,
+    shared?: SharedConnectionAccess, contextRefs?: string[]): Promise<AnalysisSession> {
     if (this.closed) throw new AppError("INTERNAL_ERROR", "Service is shutting down");
-    const scope = businessContextScope(ownerKey, config);
+    const sharedId = shared?.ref.slice(7);
+    const scope = sharedId ? personalScope(sharedId, ownerKey) : businessContextScope(ownerKey, config);
     let files: BusinessContextFile[] | undefined;
     let savedTitle: string | undefined;
     let selection: ChannelSelectionRequest | undefined;
     if (sessionId) {
       const previous = this.history.getSession(sessionId, ownerKey);
       savedTitle = typeof previous.snapshot.title === "string" ? previous.snapshot.title : undefined;
-      if (!this.matchesHistory(previous, config, ownerKey)) {
+      const previousShared = String(previous.snapshot.assetRef ?? "").startsWith("shared:");
+      const matches = previousShared || shared
+        ? previous.snapshot.assetRef === shared?.ref
+        : this.matchesHistory(previous, config, ownerKey);
+      if (!matches) {
         throw new AppError("INVALID_INPUT", "Reconnect must use the original database connection and account");
       }
       files = previous.businessContext?.files;
@@ -962,7 +993,9 @@ export class AnalysisService {
       if (active.isBusy) throw new AppError("SESSION_BUSY", "请等待当前任务结束后再恢复分析。");
       await this.closeLiveSession(active);
     }
-    files ??= this.businessContext.select(scope, config.businessContextIds ?? this.businessContext.getDefaults(scope));
+    files ??= sharedId ? this.shared.contexts.select(sharedId, ownerKey, contextRefs)
+      : this.businessContext.select(scope, config.businessContextIds ?? this.businessContext.getDefaults(scope));
+    shared?.assert();
     const session = await AnalysisSession.create({
       config,
       app: { ...this.app, model: { ...this.app.model, thinkingLevel: selected.thinkingLevel } },
@@ -974,13 +1007,20 @@ export class AnalysisService {
       artifacts: this.artifacts,
       createDiagram: (id, request) => this.createDiagram(id, ownerKey, request),
       sessionId,
+      shared,
+      assetRef: profileId ? `profile:${profileId}` : shared?.ref,
       title: savedTitle,
       modelSelection: selection,
       businessContext: { scope, files },
       glossary: this.glossary,
     });
-    this.history.saveSession(ownerKey, session.snapshot(), connectionKey(config), { scope, files }, profileId);
+    try { shared?.assert(); } catch (error) {
+      await session.close({ persist: false });
+      throw error;
+    }
+    this.history.saveSession(ownerKey, session.snapshot(), shared ? undefined : connectionKey(config), { scope, files }, profileId);
     this.sessions.set(session.id, session);
+    if (sharedId) this.accounts?.auditAsset(ownerKey, "session_open", sharedId, { sessionId: session.id, assetRef: shared!.ref });
     return session;
   }
 
@@ -1014,7 +1054,8 @@ export class AnalysisService {
       const snapshot = live?.ownerKey === ownerKey ? live.snapshot() : record.snapshot;
       const matches = record.connectionProfileId ? [] : candidates.filter((candidate) =>
         candidate.key === record.connectionKey && (record.scope ? candidate.scope === record.scope : !candidate.usesSsh));
-      return { ...snapshot, connection_profile_id: record.connectionProfileId ?? (matches.length === 1 ? matches[0]!.id : undefined) };
+      const profileId = record.connectionProfileId ?? (matches.length === 1 ? matches[0]!.id : undefined);
+      return { ...snapshot, assetRef: snapshot.assetRef ?? (profileId && `profile:${profileId}`), connection_profile_id: profileId };
     });
   }
 

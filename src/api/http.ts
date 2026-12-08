@@ -26,6 +26,9 @@ import { RevisionRequest } from "../storage/revisions.js";
 import { SqlDraft } from "../sql-library/types.js";
 import { ProviderWrite, ProviderId } from "../agent/provider-store.js";
 import { accountAuth } from "./account-auth.js";
+import { adminAssetsRouter, userAssetsRouter } from "./shared-assets.js";
+import { ContextRefs, contextWithSource } from "../business-context/shared.js";
+import { BusinessContextId } from "../business-context/types.js";
 import { auditLibrary } from "../audit.js";
 import { DiagramRequest } from "../artifacts/diagram-types.js";
 import { diagramResponsePolicy } from "../artifacts/diagram-renderer.js";
@@ -143,6 +146,23 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
   });
 
   const auth = accountAuth(service.accounts, config.secureAuthCookie ?? config.env === "production");
+  const accountManagement: RequestHandler = (req, res, next) => {
+    if (req.path === "/accounts" || req.path.startsWith("/accounts/")) auth.router(req, res, next);
+    else next();
+  };
+  const requireAdmin: RequestHandler = (req, _res, next) => {
+    auth.assertSameOrigin(req);
+    const account = auth.requireAdmin(req);
+    const expected = req.header("x-data-agent-account");
+    if (expected !== undefined && expected !== account.username) throw new AppError("UNAUTHORIZED", "Account has changed; reload the console");
+    next();
+  };
+  app.use("/api/admin", requireAdmin, express.json({ limit: "2mb" }), accountManagement, adminAssetsRouter(service, auth));
+  app.use("/api/account", requireAdmin, express.json({ limit: "4kb" }), accountManagement);
+  app.use((req, _res, next) => {
+    if (/^\/api\/(?:profiles|sessions|assets)(?:[/?]|$)/.test(req.url)) req.url = "/v1" + req.url.slice(4);
+    next();
+  });
   app.use("/v1/auth", express.json({ limit: "4kb" }), auth.router);
   const legacyAuth = authMiddleware(config.apiToken);
   app.use("/v1", (req, res, next) => {
@@ -166,10 +186,22 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
   });
 
   app.use("/v1", express.json({ limit: "2mb" }));
+  app.use("/v1/assets", userAssetsRouter(service, config));
+  app.get("/v1/profiles", (req, res) => {
+    const owner = ownerOf(req);
+    res.json({ personal: service.profiles.list(owner).map(profile => ({ ...profile, ref: `profile:${profile.id}` })),
+      shared: service.sharedAssets?.listFor(owner) ?? [], secret_storage_enabled: service.profiles.secretStorageEnabled });
+  });
 
   const requestConnection = (req: Request): ConnectionConfig => {
-    if (typeof req.body?.profile === "string") {
-      const stored = service.profiles.reveal(ownerOf(req), req.body.profile);
+    const assetRef = req.body?.assetRef;
+    const profile = typeof assetRef === "string" && assetRef.startsWith("profile:")
+      ? service.profiles.getById(ownerOf(req), assetRef.slice(8))?.name : req.body?.profile;
+    if (assetRef !== undefined && (typeof assetRef !== "string" || !assetRef.startsWith("profile:") || !profile)) {
+      throw new AppError("NOT_FOUND", "找不到个人连接");
+    }
+    if (typeof profile === "string") {
+      const stored = service.profiles.reveal(ownerOf(req), profile);
       // Credentials + timeout policy may change; the saved database target stays fixed.
       // null explicitly restores auto mode, including when saving an existing manual profile.
       if (Object.hasOwn(req.body, "queryTimeoutMs")) {
@@ -349,12 +381,14 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
     res.json(await service.testConnection(connection));
   });
 
-  const requestProfileId = (req: Request) => typeof req.body?.profile === "string"
-    ? service.profiles.get(ownerOf(req), req.body.profile)?.id : undefined;
+  const requestProfileId = (req: Request) => typeof req.body?.assetRef === "string" && req.body.assetRef.startsWith("profile:")
+    ? req.body.assetRef.slice(8) : typeof req.body?.profile === "string" ? service.profiles.get(ownerOf(req), req.body.profile)?.id : undefined;
 
   app.post("/v1/sessions", async (req, res) => {
-    const connection = requestConnection(req);
-    const session = await service.createSession(connection, ownerOf(req), undefined, requestProfileId(req));
+    const ref = req.body?.assetRef;
+    const session = typeof ref === "string" && ref.startsWith("shared:")
+      ? await service.createSharedSession(ref, ownerOf(req), undefined, ContextRefs.optional().parse(req.body.contextRefs))
+      : await service.createSession(requestConnection(req), ownerOf(req), undefined, requestProfileId(req));
     res.status(201).json({ session: session.snapshot() });
   });
 
@@ -368,7 +402,15 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
 
   app.post("/v1/sessions/:id/reconnect", async (req, res) => {
     const owner = ownerOf(req);
-    service.history.getSession(req.params.id, owner);
+    const previous = service.history.getSession(req.params.id, owner);
+    if (String(previous.snapshot.assetRef ?? "").startsWith("shared:")) {
+      if (req.body && Object.keys(req.body).length && req.body.assetRef !== previous.snapshot.assetRef) {
+        throw new AppError("INVALID_INPUT", "恢复共享资产会话时必须使用原资产");
+      }
+      const session = await service.createSharedSession(previous.snapshot.assetRef, owner, req.params.id);
+      res.json({ session: session.snapshot() });
+      return;
+    }
     const resolved = req.body === undefined || (req.body && Object.keys(req.body).length === 0)
       ? service.connectionForResume(req.params.id, owner)
       : { connection: requestConnection(req), profileId: requestProfileId(req) };
@@ -430,6 +472,7 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
 
   app.post("/v1/sessions/:id/tasks", async (req, res) => {
     const session = service.getSession(req.params.id, ownerOf(req));
+    session.db.assertAssetAccess?.();
     const goal = typeof req.body?.goal === "string" ? req.body.goal.trim() : "";
     if (!goal || goal.length > 20_000) {
       throw new AppError("INVALID_INPUT", "goal must be a non-empty string under 20000 characters");
@@ -756,13 +799,25 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
     res.json(await service.runLibrarySql(session, req.params.itemId));
   });
 
-  app.get("/v1/sessions/:id/business-context", (req, res) => {
+  const sessionContexts = (req: Request<{ id: string }>) => {
     const session = service.getSession(req.params.id, ownerOf(req));
+    session.db.assertAssetAccess?.();
+    return { session, businessContextScope: session.businessContextScope, sharedId: session.db.shared?.ref.slice(7) };
+  };
+  const writableContextId = (id: string, sharedId?: string) => {
+    if (!sharedId) return id;
+    if (!id.startsWith("personal:")) throw new AppError("FORBIDDEN", "管理员文档为只读");
+    return BusinessContextId.parse(id.slice(9));
+  };
+  app.get("/v1/sessions/:id/business-context", (req, res) => {
+    const { session, sharedId } = sessionContexts(req);
     const scope = session.businessContextScope;
+    const layers = sharedId ? service.shared.contexts.list(sharedId, session.ownerKey) : undefined;
     res.json({
-      files: service.businessContext.list(scope),
+      files: layers ? [...layers.admin, ...layers.personal] : service.businessContext.list(scope),
       active: session.businessContextSelection(),
-      default_ids: service.businessContext.getDefaults(scope),
+      default_ids: layers?.defaults ?? service.businessContext.getDefaults(scope),
+      shared: Boolean(layers),
       limits: {
         document_tokens: service.businessContext.limits.documentTokens,
         selection_tokens: service.businessContext.limits.selectionTokens,
@@ -771,41 +826,48 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
     });
   });
   app.post("/v1/sessions/:id/business-context", (req, res) => {
-    const { businessContextScope } = service.getSession(req.params.id, ownerOf(req));
+    const { businessContextScope, sharedId } = sessionContexts(req);
     const file = service.businessContext.create(businessContextScope, BusinessContextDraft.parse(req.body));
-    res.status(201).json({ file });
+    res.status(201).json({ file: sharedId ? contextWithSource(file, "personal") : file });
   });
   // Uploaded .md files are read in the browser and posted as text, so no multipart handling or temp
   // files are needed. Same-named documents are replaced; one bad file never fails the batch.
   app.post("/v1/sessions/:id/business-context/import", (req, res) => {
-    const { businessContextScope } = service.getSession(req.params.id, ownerOf(req));
+    const { businessContextScope, sharedId } = sessionContexts(req);
     const { documents } = BusinessContextImport.parse(req.body);
     const result = service.businessContext.import(businessContextScope, documents);
-    res.json({ ...result, created: result.created.map(contextSummary), updated: result.updated.map(contextSummary) });
+    const summarize = (file: Parameters<typeof contextSummary>[0]) =>
+      contextSummary(sharedId ? contextWithSource(file, "personal") : file);
+    res.json({ ...result, created: result.created.map(summarize), updated: result.updated.map(summarize) });
   });
   const selectionBody = z.object({ ids: BusinessContextIds });
   app.put("/v1/sessions/:id/business-context/selection", (req, res) => {
-    const session = service.getSession(req.params.id, ownerOf(req));
-    const { ids } = selectionBody.parse(req.body);
-    session.setBusinessContext(service.businessContext.select(session.businessContextScope, ids));
+    const { session, sharedId } = sessionContexts(req);
+    session.setBusinessContext(sharedId
+      ? service.shared.contexts.select(sharedId, session.ownerKey, ContextRefs.parse(req.body?.ids))
+      : service.businessContext.select(session.businessContextScope, selectionBody.parse(req.body).ids));
     res.json({ active: session.businessContextSelection() });
   });
   app.put("/v1/sessions/:id/business-context/defaults", (req, res) => {
-    const { businessContextScope } = service.getSession(req.params.id, ownerOf(req));
-    const { ids } = selectionBody.parse(req.body);
-    res.json({ default_ids: service.businessContext.setDefaults(businessContextScope, ids) });
+    const { session, businessContextScope, sharedId } = sessionContexts(req);
+    res.json({ default_ids: sharedId
+      ? service.shared.contexts.setDefaults(sharedId, session.ownerKey, ContextRefs.parse(req.body?.ids))
+      : service.businessContext.setDefaults(businessContextScope, selectionBody.parse(req.body).ids) });
   });
   app.get("/v1/sessions/:id/business-context/:fileId", (req, res) => {
-    const { businessContextScope } = service.getSession(req.params.id, ownerOf(req));
-    res.json({ file: service.businessContext.get(businessContextScope, req.params.fileId) });
+    const { session, businessContextScope, sharedId } = sessionContexts(req);
+    res.json({ file: sharedId ? service.shared.contexts.get(sharedId, session.ownerKey, req.params.fileId)
+      : service.businessContext.get(businessContextScope, req.params.fileId) });
   });
   app.put("/v1/sessions/:id/business-context/:fileId", (req, res) => {
-    const { businessContextScope } = service.getSession(req.params.id, ownerOf(req));
-    res.json({ file: service.businessContext.update(businessContextScope, req.params.fileId, BusinessContextDraft.parse(req.body)) });
+    const { businessContextScope, sharedId } = sessionContexts(req);
+    const file = service.businessContext.update(businessContextScope,
+      writableContextId(req.params.fileId, sharedId), BusinessContextDraft.parse(req.body));
+    res.json({ file: sharedId ? contextWithSource(file, "personal") : file });
   });
   app.delete("/v1/sessions/:id/business-context/:fileId", (req, res) => {
-    const { businessContextScope } = service.getSession(req.params.id, ownerOf(req));
-    service.businessContext.delete(businessContextScope, req.params.fileId);
+    const { businessContextScope, sharedId } = sessionContexts(req);
+    service.businessContext.delete(businessContextScope, writableContextId(req.params.fileId, sharedId));
     res.status(204).end();
   });
 
@@ -823,7 +885,7 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
       () => res.status(404).end(),
     );
   });
-  for (const file of ["composer-context.js", "chat-composer.js", "explore.js", "charts.js", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "glossary.js", "sql-library.js", "library-ui.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "business-report.js", "diagrams.js", "diagrams.css"]) {
+  for (const file of ["composer-context.js", "chat-composer.js", "explore.js", "charts.js", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "glossary.js", "sql-library.js", "library-ui.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "business-report.js", "diagrams.js", "diagrams.css", "admin-console.js", "admin-console.css"]) {
     app.get("/" + file, (_req, res) => { void readFile(new URL(file, webRoot), "utf8").then(code => res.type(file.endsWith("css") ? "text/css" : "application/javascript").send(code), () => res.status(404).end()); });
   }
   // Brand assets are an explicit allowlist: a fixed filename can never escape `web/brand`.
@@ -845,7 +907,7 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
       () => res.status(404).end(),
     );
   });
-  app.get("/accounts", (_req, res) => {
+  app.get(["/admin", "/accounts"], (_req, res) => {
     void readFile(new URL("accounts.html", webRoot), "utf8").then(
       (html) => res.type("html").send(html),
       () => res.status(404).end(),
