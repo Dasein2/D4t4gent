@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { Script, createContext, runInContext } from "node:vm";
 import { test } from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 
 const html = await readFile(new URL("../web/accounts.html", import.meta.url), "utf8");
 const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
@@ -26,6 +27,41 @@ test("account management calls the action 修改密码 and explains that the exi
   // Only new input is unmasked. No endpoint or extra recoverable credential store is introduced.
   assert.match(script!, /\/reset-password`, \{ method: "POST", body: JSON\.stringify\(\{ password \}\)/);
   assert.doesNotMatch(script!, /reveal-password|current-password|localStorage\.setItem/);
+});
+
+test("admin documents load without a workbench session and ignore a previous asset's response", async () => {
+  class Element {
+    children: Element[] = [];
+    textContent = "";
+    className = "";
+    get firstChild() { return this.children[0]; }
+    append(...nodes: Element[]) { this.children.push(...nodes); }
+    replaceChildren(...nodes: Element[]) { this.children = nodes; }
+    setAttribute() {}
+    addEventListener() {}
+    close() {}
+  }
+  const document = { body: new Element(), createElement: () => new Element() };
+  const panel = new Element(), trigger = new Element();
+  const source = await readFile(new URL("../web/business-context.js", import.meta.url), "utf8");
+  const init = runInContext(source.replaceAll("export function", "function") + "\ninitBusinessContext", createContext({ document }));
+  let route = "/assets/first/contexts";
+  const first = Promise.withResolvers<unknown>(), second = Promise.withResolvers<unknown>();
+  const library = init({ panel, trigger, adminRoute: () => route, api: (path: string) =>
+    path === "/assets/first/contexts" ? first.promise : second.promise });
+  assert.equal(trigger.textContent, "设置资产默认文档");
+  route = "/assets/second/contexts";
+  library.sessionChanged();
+  const response = (name: string) => ({ files: [{ id: "doc", name, estimatedTokens: 10 }], default_ids: [],
+    limits: { documentTokens: 100, documentChars: 400, selectionTokens: 200 } });
+  second.resolve(response("第二个资产的文档"));
+  await nextTurn();
+  first.resolve(response("第一个资产的文档"));
+  await nextTurn();
+  const names = panel.children.flatMap(list => list.children.filter(row => row.className === "bc-row")
+    .map(row => row.firstChild?.firstChild?.textContent));
+  assert.deepEqual(names, ["第二个资产的文档"]);
+  assert.equal(document.body.children.length, 2, "the picker and editor are reused after switching assets");
 });
 
 test("the new-password eye toggles input visibility, and closing the dialog clears and remasks it", () => {

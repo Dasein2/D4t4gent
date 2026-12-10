@@ -166,7 +166,7 @@ function connectionEditor(asset) {
   };
 }
 
-export function initAdminConsole({ username }) {
+export function initAdminConsole({ username, icon }) {
   const nav = document.querySelector("#adminNav");
   const panels = [...nav.querySelectorAll("[data-admin-panel]")];
   const roots = Object.fromEntries(panels.map(tab => [tab.dataset.adminPanel, document.getElementById(tab.dataset.adminPanel)]));
@@ -242,8 +242,16 @@ export function initAdminConsole({ username }) {
   }
 
   let assets = [], personalProfiles = [], currentAsset = null, assetTab = "connection";
-  let assetDetail = null, assetTabs = null, contextRoot = null, contextLibrary = null;
+  let assetDetail = null, assetTabs = null;
   const assetUI = master(roots.assetSection, "数据库资产", () => openAsset(null));
+  const contextRoot = node("section", undefined, "admin-context");
+  const defaults = button("设置资产默认文档", null, "ghost");
+  defaults.setAttribute("aria-haspopup", "dialog");
+  const contextLibrary = initBusinessContext({ api, icon, panel: contextRoot, trigger: defaults,
+    adminRoute: () => assetTab === "contexts" && currentAsset ? `/assets/${encoded(currentAsset.id)}/contexts` : null });
+  const footer = node("div", undefined, "admin-context-footer");
+  footer.append(defaults);
+  contextRoot.append(footer);
   async function loadAssets(id = currentAsset?.id) {
     const [assetData, groupData, accountData, profileData] = await Promise.all([api("/assets"), api("/groups"), api("/accounts"),
       fetch("/api/profiles", { headers: { "x-data-agent-account": username } }).then(response => response.ok ? response.json() : { personal: [] })]);
@@ -265,7 +273,6 @@ export function initAdminConsole({ username }) {
     assetTabs = node("div", undefined, "admin-tabs");
     assetDetail = node("div");
     assetUI.details.replaceChildren(node("h2", asset ? asset.name : "新建共享资产"), assetTabs, assetDetail);
-    if (contextRoot) assetUI.details.append(contextRoot);
     showAssetTab(asset ? tab : "connection");
   }
   function showAssetTab(tab) {
@@ -279,21 +286,11 @@ export function initAdminConsole({ username }) {
         assetTabs.append(trigger);
       }
     }
-    if (contextRoot) contextRoot.hidden = tab !== "contexts";
     assetDetail.replaceChildren();
     if (tab === "connection") renderConnection(asset);
     else if (tab === "grants") renderGrants(asset);
-    else {
-      if (!contextLibrary) {
-        contextRoot = node("div");
-        const defaults = button("设置资产默认文档", null, "ghost");
-        contextRoot.append(defaults);
-        assetUI.details.append(contextRoot);
-        contextLibrary = initBusinessContext({ api, panel: contextRoot, trigger: defaults,
-          adminRoute: () => currentAsset && `/assets/${encoded(currentAsset.id)}/contexts` });
-      }
-      contextLibrary.sessionChanged();
-    }
+    else assetDetail.append(contextRoot);
+    contextLibrary.sessionChanged();
   }
   function renderConnection(asset) {
     const message = status();

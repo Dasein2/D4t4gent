@@ -5,6 +5,14 @@
 .admin-card h2, .admin-card h3, .bc-dialog h2 { margin: 0 0 12px; }
 .admin-toolbar, .admin-tabs, .admin-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
 .admin-toolbar h2 { margin: 0 auto 0 0; }
+.admin-tabs:not(:empty) {
+  width: fit-content; max-width: 100%; gap: 2px; padding: 3px; margin-bottom: 20px;
+  background: var(--panel-2); border-radius: var(--radius-md);
+}
+.admin-tabs .button { border-color: transparent; color: var(--text-secondary); }
+.admin-tabs .button[aria-pressed="true"] {
+  border-color: var(--border); background: var(--panel); color: var(--accent); box-shadow: var(--shadow-sm);
+}
 .admin-list { display: grid; gap: 8px; }
 .admin-list button { justify-content: flex-start; width: 100%; text-align: left; white-space: normal; padding-block: 8px; }
 .admin-list button[aria-current="true"] { border-color: var(--accent); }
@@ -28,15 +36,34 @@
 .admin-table { width: 100%; border-collapse: collapse; text-align: left; }
 .admin-table :is(td, th) { padding: 8px 5px; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 .admin-table-wrap { overflow: auto; }
-.bc-header, .bc-row, .bc-option, .bc-dialog header, .bc-actions { display: flex; align-items: center; gap: 8px; }
+.bc-header, .bc-tools, .bc-row, .bc-option, .bc-dialog header, .bc-actions { display: flex; align-items: center; gap: 8px; }
 .bc-header { flex-wrap: wrap; }
-.bc-header h3, .bc-file, .bc-dialog header h2 { flex: 1; }
-.bc-list { padding-left: 0; list-style: none; }
-.bc-row, .bc-option { padding: 8px 0; border-top: 1px solid var(--border); }
+.bc-header h3, .bc-dialog header h2 { flex: 1 0 auto; margin: 0; }
+.bc-tools { flex-wrap: wrap; gap: 6px; }
+.bc-tools .icon { width: 15px; height: 15px; }
+.bc-file { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.bc-list { padding: 0; margin: 14px 0; list-style: none; }
+.bc-list:not(:empty) { border: 1px solid var(--border); border-radius: var(--radius-md); }
+.bc-list > li { padding: 12px; }
+.bc-row + .bc-row { border-top: 1px solid var(--border); }
+.bc-row .button { min-height: 30px; padding: 4px 10px; }
+.bc-row .danger { border-color: transparent; }
 .bc-file small { display: block; }
-.bc-notice { white-space: pre-wrap; }
-.bc-dialog { width: min(620px, calc(100% - 28px)); max-height: calc(100% - 28px); padding: 18px; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
+.bc-notice { white-space: pre-wrap; overflow-wrap: anywhere; }
+.bc-header + .bc-notice { font-size: 12px; margin: 8px 0 0; }
+.bc-notice:empty { display: none; }
+.admin-context-footer { display: flex; justify-content: flex-end; }
+.admin-context.bc-drop { outline: 2px dashed var(--accent); outline-offset: 3px; }
+.bc-option { padding: 8px 0; border-top: 1px solid var(--border); cursor: pointer; overflow-wrap: anywhere; }
+.bc-dialog {
+  width: min(620px, calc(100% - 28px)); max-height: calc(100% - 28px); padding: 18px;
+  color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-lg);
+}
+.bc-dialog header { padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--border); }
 .bc-dialog::backdrop { background: rgb(0 0 0 / .4); }
 .bc-dialog form { display: grid; gap: 8px; }
+.bc-dialog form .primary { justify-self: end; }
+.bc-actions { justify-content: flex-end; }
 .bc-choices { max-height: 42vh; overflow: auto; }
 @media (max-width: 790px) { .admin-split { grid-template-columns: 1fr; } }
+@media (max-width: 540px) { .bc-header h3 { flex-basis: 100%; } }
