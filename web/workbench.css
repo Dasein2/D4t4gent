@@ -642,6 +642,15 @@ dialog header button:last-child { margin-left: auto; }
 .task-process-status { margin-left: 8px; color: var(--muted); }
 .task-process-body { padding-top: 8px; }
 .answer-prose { overflow-wrap: anywhere; }
+.citation { vertical-align: super; font-size: .78em; line-height: 0; white-space: nowrap; }
+.citation > button {
+  display: inline; min-height: 0; padding: 0 .1em; border: 0; border-radius: 3px;
+  background: transparent; box-shadow: none; color: var(--accent);
+  font: inherit; font-weight: 600; line-height: 1;
+}
+.citation > button:hover:not(:disabled), .citation > button:focus-visible {
+  background: var(--accent-soft); text-decoration: underline;
+}
 .answer-partial { color: var(--warn); font-size: 12px; font-weight: 600; }
 .answer-sql, .task-result-evidence { margin: 8px 0; min-width: 0; font-size: 12px; }
 .answer-sql > summary, .task-result-evidence > summary { color: var(--muted); cursor: pointer; }

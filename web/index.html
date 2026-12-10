@@ -2196,20 +2196,29 @@ function addMessage(who, options = {}) {
   return body;
 }
 
-function renderInline(text) {
+function renderInline(text, citationNumbers) {
   const refs = [];
-  const replaced = text.replace(/art_[a-z0-9]{8,32}#(?:cell\[[^\]\s]*\]|row=\d+)|res_[a-z0-9]{8,32}#row=\d+&col=\d+/g, (ref) => {
+  const replaced = text.replaceAll("\u0000", "").replace(/art_[a-z0-9]{8,32}#(?:cell\[[^\]\s]*\]|row=\d+)|res_[a-z0-9]{8,40}#row=\d+&col=\d+/g, (ref) => {
     refs.push(ref);
     return "\u0000" + (refs.length - 1) + "\u0000";
   });
+  const marker = /\u0000(\d+)\u0000/g;
   return escapeHtml(replaced)
-    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/`([^`]+)`/g, (_, code) => {
+      if (/^\u0000\d+\u0000$/.test(code.trim())) return code.trim();
+      return "<code>" + code.replace(marker, (_, index) => escapeHtml(refs[index])) + "</code>";
+    })
+    // Drop parentheses around citations alone. Keep scope notes and other parenthetical prose.
+    .replace(/[ \t]*[（(]\s*(?:(?:数据)?(?:来源|依据)[：:]\s*)?(\u0000\d+\u0000(?:[\s、,，;；]*\u0000\d+\u0000)*)\s*[)）]/g,
+      (_, group) => group.replace(/[\s、,，;；]/g, ""))
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
-    .replace(/\u0000(\d+)\u0000/g, (_, index) => {
-      const ref = refs[Number(index)];
-      if (!ref) return "";
-      return '<button class="ghost" data-value-ref="' + escapeHtml(ref) + '" title="查看数值和来源">' + escapeHtml(ref) + '</button>';
+    .replace(marker, (_, index) => {
+      const ref = refs[index];
+      if (!citationNumbers.has(ref)) citationNumbers.set(ref, citationNumbers.size + 1);
+      const number = citationNumbers.get(ref);
+      const label = `查看数据依据 ${number}`;
+      return `<sup class="citation"><button type="button" data-value-ref="${escapeHtml(ref)}" aria-label="${label}" aria-haspopup="dialog" title="${label}">[${number}]</button></sup>`;
     });
 }
 
@@ -2248,9 +2257,11 @@ async function openRef(ref) {
 
 /** Minimal but practical markdown: fences, headings, tables, lists, bold/inline code, rules. */
 function renderMarkdown(text, options = {}) {
+  const citationNumbers = new Map();
+  const inline = value => renderInline(value, citationNumbers);
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const parts = [], prose = [];
-  const flush = () => { if (prose.length) parts.push(renderBlocks(prose.splice(0).join("\n"))); };
+  const flush = () => { if (prose.length) parts.push(renderBlocks(prose.splice(0).join("\n"), inline)); };
   for (let i = 0; i < lines.length; i++) {
     const open = /^ {0,3}(`{3,}|~{3,})([^`~]*)$/.exec(lines[i]);
     if (!open) { prose.push(lines[i]); continue; }
@@ -2304,7 +2315,7 @@ function setSqlOpen(block, open) {
   }
 }
 
-function renderBlocks(source) {
+function renderBlocks(source, inline) {
   const lines = source.split("\n");
   const out = [];
   let list = null;
@@ -2320,7 +2331,7 @@ function renderBlocks(source) {
     if (heading) {
       closeList();
       const level = Math.min(6, heading[1].length + 2);
-      out.push("<h" + level + ">" + renderInline(heading[2]) + "</h" + level + ">");
+      out.push("<h" + level + ">" + inline(heading[2]) + "</h" + level + ">");
       continue;
     }
     // Tables: a header row, a separator row, then body rows.
@@ -2341,7 +2352,7 @@ function renderBlocks(source) {
         body.some((row) => row[column]) && body.every((row) => !row[column] || isNumeric(row[column])));
       const renderCell = (tag, text, column) => {
         const cls = numeric[column] || aligns[column] === "right" ? "numeric-cell" : aligns[column] === "center" ? "align-center" : "";
-        return "<" + tag + (cls ? ' class="' + cls + '"' : "") + ">" + renderInline(text) + "</" + tag + ">";
+        return "<" + tag + (cls ? ' class="' + cls + '"' : "") + ">" + inline(text) + "</" + tag + ">";
       };
       out.push(
         "<table><thead><tr>" + head.map((cell, column) => renderCell("th", cell, column)).join("") + "</tr></thead><tbody>" +
@@ -2355,11 +2366,11 @@ function renderBlocks(source) {
     if (bullet || numbered) {
       const tag = bullet ? "ul" : "ol";
       if (list !== tag) { closeList(); out.push("<" + tag + ">"); list = tag; }
-      out.push("<li>" + renderInline((bullet || numbered)[1]) + "</li>");
+      out.push("<li>" + inline((bullet || numbered)[1]) + "</li>");
       continue;
     }
     closeList();
-    out.push("<p>" + renderInline(trimmed) + "</p>");
+    out.push("<p>" + inline(trimmed) + "</p>");
   }
   closeList();
   return out.join("");
