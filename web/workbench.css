@@ -91,14 +91,16 @@ body.rail-resizing * { user-select: none; }
 .asset-heading h2 { flex: 1; }
 .asset-heading button { width: 28px; min-width: 28px; height: 28px; min-height: 28px; padding: 0; flex: none; }
 .asset-heading button .icon { width: 15px; height: 15px; }
-main.assets-collapsed { --asset-width: 48px; }
-.assets-collapsed .asset-panel { padding: 8px !important; align-items: center; }
-.assets-collapsed .asset-heading { flex-direction: column; gap: 6px; }
-.assets-collapsed .asset-heading h2,
-.assets-collapsed #btnNewGroup,
-.assets-collapsed #btnNewConnection,
-.assets-collapsed #assetSearch,
-.assets-collapsed #assetList { display: none; }
+@media (min-width: 761px) {
+  main.assets-collapsed { --asset-width: 48px; }
+  .assets-collapsed .asset-panel { padding: 8px !important; align-items: center; }
+  .assets-collapsed .asset-heading { flex-direction: column; gap: 6px; }
+  .assets-collapsed .asset-heading h2,
+  .assets-collapsed #btnNewGroup,
+  .assets-collapsed #btnNewConnection,
+  .assets-collapsed #assetSearch,
+  .assets-collapsed #assetList { display: none; }
+}
 #btnToggleAssets { min-width: 28px; }
 #assetSearch { min-height: 34px; font-size: 13px; }
 #assetList { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; min-height: 0; flex: 1 1 auto; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
@@ -171,7 +173,13 @@ main.assets-collapsed { --asset-width: 48px; }
 .connection-dialog #connStatus:empty { display: none; }
 .session-notice { font-size: 12px; color: var(--muted); }
 .session-notice.warning-text { color: var(--warn); }
-@media (hover: none) { .asset-row > .asset-more { opacity: 1; } }
+@media (pointer: coarse) {
+  .asset-heading button, .asset-more, #btnTheme, #analysisContext .catalog-refresh,
+  main .mobile-panels button, #composer :is(#btnSend, #btnCancel) {
+    min-width: 44px; min-height: 44px;
+  }
+  .asset-row > .asset-more { opacity: 1; }
+}
 .asset-rename-dialog { width: min(360px, calc(100vw - 32px)); }
 .asset-rename-dialog h2 { margin: 0 0 14px; font-size: 15px; }
 .asset-rename-dialog label { display: block; margin-bottom: 5px; }
@@ -207,12 +215,14 @@ main.assets-collapsed { --asset-width: 48px; }
 .context-content h3 { margin: 14px 0 6px; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
 .context-content h3:first-child { margin-top: 0; }
 .context-content .muted { font-size: 12px; }
-.context-collapsed { --context-width: 44px; }
-.context-collapsed .context-panel { background: var(--bg); }
-.context-collapsed .context-tabs { flex-direction: column; min-height: 0; height: auto; padding: 6px 0; }
-.context-collapsed .context-tabs > button:not(.context-collapse) { display: none; }
-.context-collapsed .context-tabs .context-collapse { margin: 0 auto; }
-.context-collapsed .context-content { display: none !important; }
+@media (min-width: 761px) {
+  .context-collapsed { --context-width: 44px; }
+  .context-collapsed .context-panel { background: var(--bg); }
+  .context-collapsed .context-tabs { flex-direction: column; min-height: 0; height: auto; padding: 6px 0; }
+  .context-collapsed .context-tabs > button:not(.context-collapse) { display: none; }
+  .context-collapsed .context-tabs .context-collapse { margin: 0 auto; }
+  .context-collapsed .context-content { display: none !important; }
+}
 @media (min-width: 1002px) {
   /* Keep the folded rail discoverable with a quiet vertical label. */
   .context-collapsed .context-panel::after {
@@ -490,15 +500,28 @@ dialog header button:last-child { margin-left: auto; }
   .dashboard-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
-  main { display: flex; flex-direction: column; padding: 0; gap: 0; }
-  .sidebar, #chat, .context-panel { width: 100%; }
-  .sidebar { border-right: 0; border-bottom: 1px solid var(--border); }
-  .asset-panel { max-height: 40dvh; }
-  .assets-collapsed .asset-panel { align-self: flex-start; }
-  #chat { height: auto; min-height: 65vh; }
-  #messages { max-height: 60vh; }
+  body { height: 100dvh; min-height: 0; overflow: hidden; }
+  main { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); height: auto; padding: 0; gap: 0; }
+  .mobile-panels { display: flex; gap: 6px; padding: 4px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
+  .mobile-panels button { min-height: 36px; }
+  .mobile-panels :is([aria-expanded="true"], [aria-current="true"]) { color: var(--accent); background: var(--accent-soft); }
+  main > :is(.sidebar, #chat, .context-panel) { grid-area: 2 / 1; width: 100%; min-height: 0; height: 100%; max-height: none; }
+  main > :is(.sidebar, .context-panel) { display: none; border: 0; }
+  main[data-mobile-panel="assets"] > .sidebar, main[data-mobile-panel="context"] > .context-panel { display: flex; }
+  main[data-mobile-panel]:not([data-mobile-panel=""]) > #chat { visibility: hidden; }
+  .catalog-drawer:modal { visibility: visible; }
+  #btnToggleAssets, .context-tabs .context-collapse { display: none; }
+  .asset-panel, .context-content, #context-catalog:not([hidden]), #messages { max-height: none; }
+  .context-tabs { overflow-x: auto; }
+  .context-tabs button { flex: 1 0 auto; }
+  #messages:has(.empty-state) { padding-top: 8px; }
+  .chat-heading:has(#chatTitle[data-empty="true"]) #btnTitle:disabled { display: none; }
+  .empty-state { padding-block: 12px; }
+  .empty-mark { display: none; }
+  .prompt-grid { margin-top: 12px; }
   .header-actions { gap: 4px; flex-wrap: wrap; }
   body > header { padding: 6px 12px; gap: 8px; }
+  body > header .brand-lockup { height: 26px; }
   #btnCommands { display: none; }
   .explorer { width: calc(100vw - 12px); height: calc(100dvh - 12px); padding: 12px; max-width: none; max-height: none; }
   .explore-head { gap: 8px; flex-wrap: wrap; }
@@ -608,7 +631,7 @@ dialog header button:last-child { margin-left: auto; }
 }
 
 @media (max-width: 760px) {
-  #composer { padding: 10px; }
+  #composer { padding: 10px 10px max(10px, env(safe-area-inset-bottom)); }
   .composer-meta, .model-provider, #composer .composer-hint { display: none; }
   /* The level itself is the useful part on a narrow screen, so keep it inside its chip. */
   #composer .thinking-chip .composer-meta { display: inline; }

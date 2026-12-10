@@ -21,7 +21,7 @@ export function qualifiedTableName(engine, schema, name) {
   return [schema, name].map((value) => quote + value.replaceAll(quote, quote + quote) + quote).join(".");
 }
 
-export function initCatalog({ api, state, panel, reveal, openErd }) {
+export function initCatalog({ api, state, panel, reveal, openErd, onDraft }) {
   const heading = make("div", "catalog-heading");
   const title = make("h3", "", "数据库目录");
   const refresh = button("↻", "ghost catalog-refresh");
@@ -482,6 +482,9 @@ export function initCatalog({ api, state, panel, reveal, openErd }) {
     highlight();
   }
   close.onclick = () => closeObject();
+  matchMedia("(max-width: 760px)").addEventListener("change", () => {
+    if (drawer.open) closeObject();
+  });
   drawer.addEventListener("cancel", (event) => { event.preventDefault(); closeObject(); });
 
   async function openObject(object, origin, fieldMatch) {
@@ -510,13 +513,17 @@ export function initCatalog({ api, state, panel, reveal, openErd }) {
       const prefix = `请分析 ${fullName}：`;
       goal.value = goal.value ? `${prefix}\n${goal.value}` : prefix;
       closeObject(false);
+      onDraft?.();
       goal.focus();
     };
     copy.onclick = async () => {
       try { await navigator.clipboard.writeText(fullName); if (!signal.aborted) copy.textContent = "已复制"; }
       catch { if (!signal.aborted) detailStatus.textContent = `请手动复制：${fullName}`; }
     };
-    if (!drawer.open) drawer.show();
+    if (!drawer.open) {
+      if (matchMedia("(max-width: 760px)").matches) drawer.showModal();
+      else drawer.show();
+    }
     close.focus({ preventScroll: true });
     try {
       let data = view.details.get(selected);
@@ -635,5 +642,5 @@ export function initCatalog({ api, state, panel, reveal, openErd }) {
       search.focus();
     }
   });
-  return { sessionChanged, close: () => closeObject(false) };
+  return { sessionChanged, refresh: () => refresh.click(), close: () => closeObject(false) };
 }

@@ -73,34 +73,31 @@ test("the new-password eye toggles input visibility, and closing the dialog clea
     setAttribute: (name: string, value: string) => { attributes[name] = value; },
     querySelector: () => ({ setAttribute: (name: string, value: string) => { useAttributes[name] = value; } }),
   };
-  const removed: string[] = [];
   const nodes: Record<string, any> = {
     resetPassword: input,
     toggleResetPassword: button,
     resetForm: { reset: () => { input.value = ""; } },
-    resetModal: { hidden: false },
-    deleteModal: { hidden: true },
   };
   const context = createContext({
     $: (id: string) => nodes[id],
-    document: { body: { classList: { remove: (name: string) => removed.push(name) } } },
     updatePasswordMeter: () => {},
     setStatus: () => {},
   });
   runInContext("let pendingUsername = 'review-user';\n" +
     sourceBetween("    function setPasswordVisible(", "    function openModal(") +
-    sourceBetween("    function closeModal(", "    function openResetModal("), context);
+    sourceBetween("    function resetModalState(", "    function openResetModal("), context);
   runInContext('togglePassword("resetPassword", "toggleResetPassword")', context);
   assert.equal(input.type, "text");
   assert.equal(input.value, "test-new-password");
   assert.equal(attributes["aria-label"], "隐藏密码");
   assert.equal(useAttributes.href, "#i-eye-off");
-  runInContext('closeModal("resetModal")', context);
+  runInContext('resetModalState("resetModal")', context);
   assert.equal(input.value, "");
   assert.equal(input.type, "password");
   assert.equal(attributes["aria-label"], "显示密码");
   assert.equal(useAttributes.href, "#i-eye");
-  assert.equal(nodes.resetModal.hidden, true);
   assert.equal(runInContext("pendingUsername", context), "");
-  assert.deepEqual(removed, ["modal-open"]);
+  assert.match(html, /<dialog class="modal" id="resetModal"/);
+  assert.match(html, /id="resetPassword" type="password" autofocus/);
+  assert.match(html, /data-close-modal="deleteModal" autofocus>取消/);
 });

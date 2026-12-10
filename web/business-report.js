@@ -1,3 +1,5 @@
+import { chartAppearance } from "./charts.js";
+
 const el = (tag, text, cls) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (cls) node.className = cls; return node; };
 const button = (label, click, cls = "ghost") => { const b = el("button", label, cls); b.type = "button"; b.onclick = click; return b; };
 const signed = value => value === null ? "—" : value.startsWith("-") ? "−" + value.slice(1) : value === "0" ? "0" : "+" + value;
@@ -57,7 +59,7 @@ export function createBusinessReports({ api, ensureEcharts, openRef }) {
     if (hasTrend) layout.append(trend);
     layout.append(channels);
     card.replaceChildren(heading, context, headline, controls, layout, reasons, definition);
-    const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const motionPreference = matchMedia("(prefers-reduced-motion: reduce)");
     const cell = (label, datum, unit = metric.unit) => datum ? button(`${label}${datum.value} ${unit}`, () => openRef(datum.ref)) : el("span", `${label}—`);
     function breakdown(label, current, previous, change, currentDay, previousDay, deductions = []) {
       const dlg = el("dialog", undefined, "object-dialog business-evidence");
@@ -108,7 +110,7 @@ export function createBusinessReports({ api, ensureEcharts, openRef }) {
         } else b.append(el("strong", `${c.current?.value?.value ?? "—"} / ${c.comparison?.value?.value ?? "—"} ${metric.unit}`));
         channels.append(b);
       }
-      if (chart) chart.setOption({ animationDurationUpdate: reduced() ? 0 : 240, series: [{ id: "current", markPoint: { data: d.current ? [{ coord: [d.day, Number(d.current.value.value)], symbolSize: 24 }] : [] } }] });
+      if (chart) chart.setOption({ animationDurationUpdate: motionPreference.matches ? 0 : 240, series: [{ id: "current", markPoint: { data: d.current ? [{ coord: [d.day, Number(d.current.value.value)], symbolSize: 24 }] : [] } }] });
     }
     select.onchange = () => { index = select.selectedIndex; selectedChannel = undefined; update(); };
     update();
@@ -122,14 +124,18 @@ export function createBusinessReports({ api, ensureEcharts, openRef }) {
           const range = chart.getOption().dataZoom?.[0];
           return range && { start: range.start, end: range.end };
         };
-        chart.setOption(optionForView(!reduced()));
+        const repaint = (zoom, animation = false) => {
+          const dark = document.documentElement.classList.contains("dark");
+          chart.setOption(chartAppearance({ ...optionForView(animation, zoom), animationDuration: 220 }, dark), true);
+        };
+        repaint(undefined, !motionPreference.matches);
         chart.on("click", p => { if (p.componentType !== "series") return; index = p.dataIndex; select.selectedIndex = index; selectedChannel = undefined; update(); });
         update();
         const toggle = button("切换为柱状图", () => {
           type = type === "line" ? "bar" : "line";
           toggle.textContent = type === "line" ? "切换为柱状图" : "切换为折线图";
           // ECharts creates a new series model for a new type, so resend the data too.
-          chart.setOption(optionForView(!reduced(), currentZoom()), true);
+          repaint(currentZoom());
         });
         controls.append(toggle);
         const exportStatus = el("span", "", "muted"); exportStatus.setAttribute("role", "status");
@@ -150,7 +156,18 @@ export function createBusinessReports({ api, ensureEcharts, openRef }) {
         }));
         controls.append(exportStatus);
         const resize = new ResizeObserver(() => chart.resize()); resize.observe(trend);
-        const remove = new MutationObserver(() => { if (card.isConnected) return; remove.disconnect(); resize.disconnect(); chart.dispose(); });
+        const refreshAppearance = () => repaint(currentZoom());
+        const theme = new MutationObserver(refreshAppearance);
+        theme.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+        motionPreference.addEventListener("change", refreshAppearance);
+        const remove = new MutationObserver(() => {
+          if (card.isConnected) return;
+          remove.disconnect();
+          resize.disconnect();
+          theme.disconnect();
+          motionPreference.removeEventListener("change", refreshAppearance);
+          chart.dispose();
+        });
         remove.observe(document.body, { subtree: true, childList: true });
       }).catch(error => { trend.textContent = error.message; });
     }
