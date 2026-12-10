@@ -126,3 +126,9 @@ test("analysis prompt requires proportional work, stop rules and keeps correctne
   const source = await readFile(new URL("../src/agent/prompts.ts", import.meta.url), "utf8");
   for (const text of ["Stop using tools once", "JOIN cardinality", "Single value:", "Why-question:", "SQL and tool traces", "no quota of questions", "Do not paste SQL", "full report is appropriate only when requested"]) assert.ok(source.includes(text), text);
 });
+
+test("the answer's opening paragraph is marked as the conclusion", async () => {
+  const source = await readFile(new URL("../web/answer-evidence.js", import.meta.url), "utf8");
+  assert.match(source, /const lead = prose\.querySelector\("p"\)/);
+  assert.match(source, /lead\.classList\.add\("answer-lead"\)/);
+});

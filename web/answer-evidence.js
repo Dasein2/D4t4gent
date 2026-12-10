@@ -30,7 +30,11 @@ export function renderAnswer(node, source, { renderMarkdown, status = "succeeded
   }
   if (parts.answer) {
     const prose = document.createElement("div"); prose.className = "answer-prose";
-    prose.innerHTML = renderMarkdown(parts.answer); node.append(prose);
+    prose.innerHTML = renderMarkdown(parts.answer);
+    // The opening line is the conclusion; supporting prose keeps the body size.
+    const lead = prose.querySelector("p");
+    if (lead) lead.classList.add("answer-lead");
+    node.append(prose);
   }
   if (parts.sql.length) {
     const details = document.createElement("details"); details.className = "answer-sql";

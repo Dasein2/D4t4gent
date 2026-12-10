@@ -9,7 +9,7 @@ export function initModelManager({ api, enhanceSelect, onChange }) {
   root.innerHTML = `
     <div class="mm-heading"><div><div class="mm-eyebrow">MODEL WORKSPACE</div><h2>模型管理</h2><p>你的渠道、凭证与模型，独立保存在此服务中。</p></div><button id="mmNew" class="primary">＋ 新建渠道</button></div>
     <div id="mmActive" class="mm-active"></div>
-    <div class="mm-layout">
+    <div class="mm-layout" data-view="list">
       <aside class="mm-sidebar"><input id="mmSearch" type="search" placeholder="搜索渠道或模型…" aria-label="搜索渠道或模型" /><div id="mmList"></div>
         <details><summary>从 pi 迁移渠道</summary><p class="hint">只读导入一次，复制后独立管理；不会修改 pi。</p><div id="mmPi"></div></details>
         <details><summary>配置备份 / 迁移</summary><p class="hint">导出仅含渠道与模型，不含 API key 或私有请求头。服务器迁移请另行备份 data 与加密主密钥。</p><button class="ghost" id="mmExport">导出配置 JSON</button><label>导入配置文件<input type="file" id="mmImport" accept=".json,application/json" /></label></details>
@@ -47,9 +47,12 @@ export function initModelManager({ api, enhanceSelect, onChange }) {
     dirty = false;
     revision++;
     discovered = [];
+    // Narrow screens show one pane at a time: the list, or the editor it opened.
+    const panelLayout = root.querySelector(".mm-layout");
+    if (panelLayout) panelLayout.dataset.view = "editor";
     const p = provider || { name: "", id: "", baseUrl: "", api: "openai-completions", authMode: "key", models: [{ id: "", contextWindow: 128000, maxTokens: 16384 }] };
     $("mmEditor").innerHTML = `
-      <div class="mm-editor-head"><h3>${provider ? "编辑渠道" : "新建渠道"}</h3><span class="pill">${provider ? "项目独立配置" : "尚未保存"}</span></div>
+      <div class="mm-editor-head"><button class="ghost mm-back" type="button" data-mm-back aria-label="返回渠道列表">← 渠道列表</button><h3>${provider ? "编辑渠道" : "新建渠道"}</h3><span class="pill">${provider ? "项目独立配置" : "尚未保存"}</span></div>
       <fieldset id="mmFields" ${catalog.editable ? "" : "disabled"}>
       <div class="grid-2"><label>渠道标识<input id="mmId" value="${esc(p.id)}" ${provider ? "readonly" : ""} placeholder="例如 company-gateway" /><span class="hint">唯一标识，保存后不可更改</span></label><label>显示名称<input id="mmName" value="${esc(p.name)}" placeholder="例如 团队主渠道" /></label></div>
       <div class="grid-2"><label>API 协议<select id="mmApi">${catalog.api_options.map((a) => `<option value="${esc(a.id)}" ${a.id === p.api ? "selected" : ""}>${esc(a.label)}</option>`).join("")}</select></label><label>API Base URL<input id="mmUrl" value="${esc(p.baseUrl)}" placeholder="https://api.example.com/v1" /></label></div>
@@ -206,6 +209,12 @@ export function initModelManager({ api, enhanceSelect, onChange }) {
   root.addEventListener("click", async (event) => {
     const button = event.target.closest("button");
     if (!button || busy || !catalog) return;
+    if (button.dataset.mmBack !== undefined) {
+      const panelLayout = root.querySelector(".mm-layout");
+      if (panelLayout) panelLayout.dataset.view = "list";
+      $("mmSearch")?.focus();
+      return;
+    }
     if (button.dataset.edit) { if (confirmDiscard()) edit(catalog.providers.find((p) => p.id === button.dataset.edit)); return; }
     if (button.id === "mmNew") { if (confirmDiscard()) edit(); return; }
     if (button.hasAttribute("data-remove-model")) {

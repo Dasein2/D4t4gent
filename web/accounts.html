@@ -307,10 +307,14 @@
 
     .workspace {
       display: grid;
-      grid-template-columns: minmax(300px, 350px) minmax(0, 1fr);
+      /* The directory is the page's primary task; creation opens beside it on demand. */
+      grid-template-columns: minmax(0, 1fr);
       gap: 20px;
       align-items: start;
     }
+    .workspace[data-creating] { grid-template-columns: minmax(300px, 350px) minmax(0, 1fr); }
+    .create-panel { display: none; }
+    .workspace[data-creating] .create-panel { display: block; }
     .panel {
       min-width: 0;
       border: 1px solid var(--border);
