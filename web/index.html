@@ -442,9 +442,13 @@
   #drawer .content > button { margin: 14px 0; }
   #system {
     --system-gutter: 24px;
-    position: fixed; inset: var(--header-h, 52px) 0 0; width: auto; max-width: none; max-height: none;
+    position: fixed; inset: var(--header-h, 52px) 0 0; width: auto; max-width: none;
+    /* A native dialog sizes to its content by default. Bound it to the visible workspace. */
+    height: calc(100dvh - var(--header-h, 52px)); max-height: none;
     margin: 0; padding: 0 var(--system-gutter) 32px;
-    overflow: auto; border: 0; border-top: 1px solid var(--border); border-radius: 0;
+    overflow-y: auto; overscroll-behavior-y: contain;
+    scrollbar-gutter: stable; scrollbar-color: var(--muted) transparent;
+    border: 0; border-top: 1px solid var(--border); border-radius: 0;
     box-shadow: var(--shadow-lg); background: var(--bg);
   }
   #system::backdrop { background: transparent; backdrop-filter: none; }
@@ -3494,8 +3498,8 @@ function openSystemPanel(tab, trigger = tab) {
   }
   const model = tab.dataset.panel === "panelModel";
   $("systemTitle").textContent = model ? "模型配置" : "工具";
-  systemPanel.scrollTop = 0;
   if (!systemPanel.open) systemPanel.showModal();
+  systemPanel.scrollTop = 0;
   if (model) {
     void loadChannels();
     void openModelManager();

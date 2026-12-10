@@ -437,3 +437,10 @@ test("the settings screen is modal and the compact evidence entry opens the evid
   assert.match(script!, /if \(!systemPanel\.open\) systemPanel\.showModal\(\)/);
   assert.match(script!, /if \(opening && panel === "context"\) workbench\.selectEvidence\(\)/);
 });
+
+test("the modal settings viewport has its own bounded vertical scroll area", () => {
+  const rule = html.match(/#system\s*\{([^}]+)\}/)?.[1] ?? "";
+  assert.match(rule, /height: calc\(100dvh - var\(--header-h, 52px\)\)/);
+  assert.match(rule, /overflow-y: auto/);
+  assert.match(rule, /scrollbar-gutter: stable/);
+});

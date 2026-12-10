@@ -109,6 +109,8 @@ test("the account directory leads the page; creating an account opens on demand"
   assert.match(html, /\.workspace\[data-creating\] \{ grid-template-columns: minmax\(300px, 350px\) minmax\(0, 1fr\); \}/);
   assert.match(html, /id="accountSearch"/);
   assert.match(html, /id="toggleCreatePanel"[^>]*aria-expanded="false"/);
+  const styles = html.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? "";
+  assert.doesNotMatch(styles, /[^{}]*#(?:toggle|cancel)CreatePanel[^{}]*\{[^{}]*display:\s*none\b/);
 });
 
 test("the narrow account workspace keeps one column when the create form is visible", () => {
