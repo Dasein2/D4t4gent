@@ -19,7 +19,9 @@ it("all eagerly imported console modules are served over HTTP, including progres
     assert.ok(urls.includes("/task-progress.js"));
     assert.ok(urls.includes("/answer-evidence.js"));
     const workbench = await fetch(base + "/workbench.js").then(res => res.text());
-    assert.match(workbench, /业务知识[\s\S]*术语库[\s\S]*SQL 库/);
+    // Three top-level rails stay: catalog, evidence, knowledge; the knowledge library keeps its panes.
+    assert.match(workbench, /\["catalog", "目录"\][\s\S]*\["evidence", "证据"\][\s\S]*\["business", "知识"\]/);
+    assert.match(workbench, /业务资料[\s\S]*术语库[\s\S]*SQL 库/);
     for (const url of [...urls, "/glossary.js", "/sql-library.js", "/library-ui.js"]) {
       const response = await fetch(base + url);
       assert.equal(response.status, 200, url);
@@ -176,4 +178,23 @@ it("console and workbench modules parse, and chart downloads retain live authent
   );
   assert.deepEqual(downloads, ["证据.csv", "证据.csv"]);
   assert.equal(revoked, 2);
+});
+
+it("the right rail groups evidence behind one tab, with results, figures and execution as panes", async () => {
+  const workbench = await readFile(new URL("../web/workbench.js", import.meta.url), "utf8");
+  assert.match(workbench, /\["catalog", "目录"\],\s*\["evidence", "证据"\],\s*\["business", "知识"\]/);
+  assert.match(workbench, /\["results", "结果"\], \["charts", "图表"\], \["session", "执行"\]/);
+  // Diagrams only load when the figures pane is actually on screen.
+  assert.match(workbench, /activeEvidence !== "charts"/);
+  // Narrow desktops start folded, but a stored choice wins.
+  assert.match(workbench, /const computedDefaultCollapsed = \(\) =>/);
+  assert.match(workbench, /storedCollapsed === null \? computedDefaultCollapsed\(\)/);
+});
+
+it("chart exports collapse into one menu instead of competing with the evidence actions", async () => {
+  const charts = await readFile(new URL("../web/charts.js", import.meta.url), "utf8");
+  assert.match(charts, /exportMenu\.append\(csv\)/);
+  assert.match(charts, /exportMenu\.append\(svg, png\)/);
+  assert.match(charts, /textContent = "导出 ▾"/);
+  assert.doesNotMatch(charts, /tools\.appendChild\(svg\)/);
 });

@@ -192,3 +192,19 @@ test("the chart UI theme recolors both axes, legend and tooltip without mutating
   assert.deepEqual(stored.xAxis.axisLabel, { rotate: 25 });
   assert.equal(chartAppearance(stored, false).yAxis[0].axisLabel.color, "#64748b");
 });
+
+test("a phone-width figure fits its whole range and thins tick labels instead of hiding points", () => {
+  const six = bar(6);
+  const compact = chartViewport(six, 340, 260, false, { compact: true });
+  assert.equal(compact.dataZoom, undefined, "six dates fit: no slider hides the end of the range");
+  assert.equal(compact.series[0].data.length, 6, "every point stays in the option");
+  assert.ok(compact.xAxis.axisLabel.interval >= 1, "labels thin out instead of the data");
+  assert.equal(compact.xAxis.axisLabel.overflow, "truncate");
+  // The saved artifact option is untouched: intervals are view state, not evidence.
+  assert.equal(six.dataZoom, undefined);
+  assert.equal(six.xAxis.axisLabel, undefined);
+  // A wide chart is unaffected, and genuinely dense series still get a pan slider.
+  const wide = bar(6);
+  assert.equal(chartViewport(wide, 900, 260, false, { compact: true }), wide);
+  assert.deepEqual(chartViewport(bar(40), 340, 260, false, { compact: true }).dataZoom.map((z) => z.id), ["viewport-xAxis"]);
+});

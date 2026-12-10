@@ -38,7 +38,7 @@ export function chartAppearance(option, dark) {
 }
 
 /** Add a viewport to a stored figure, without changing its data, scales or category order. */
-export function chartViewport(option, width, height, dark = false) {
+export function chartViewport(option, width, height, dark = false, { compact = false } = {}) {
   const grid = option.grid;
   if (!grid || Array.isArray(grid) || option.dataZoom) return option;
   const x = categoryAxis(option, "xAxis");
@@ -60,9 +60,13 @@ export function chartViewport(option, width, height, dark = false) {
   ));
   const xCount = x?.data.length ?? 0;
   const yCount = y?.data.length ?? 0;
-  const hasY = denseScatter || yCount > yCapacity(xCount > xCapacity(false));
-  const hasX = denseScatter || xCount > xCapacity(hasY);
-  if (!hasX && !hasY) return option;
+  // A phone should show the whole time range: for a short categorical series, thin the tick
+  // labels instead of adding a pan slider the reader has to discover before seeing the end.
+  const compactFit = Boolean(compact && !denseScatter && x &&
+    xCount > xCapacity(yCount > yCapacity(false)) && xCount <= 26);
+  const hasY = denseScatter || yCount > yCapacity(compactFit ? false : xCount > xCapacity(false));
+  const hasX = !compactFit && (denseScatter || xCount > xCapacity(hasY));
+  if (!hasX && !hasY && !compactFit) return option;
 
   const bottom = option.visualMap ? 48 : option.legend ? 32 : 8;
   const view = {
@@ -72,15 +76,15 @@ export function chartViewport(option, width, height, dark = false) {
       bottom: grid.bottom + (hasX ? sliderBottomSpace : 0),
       right: grid.right + (hasY ? sliderRightSpace : 0),
     },
-    dataZoom: [],
   };
+  const zooms = [];
   for (const [axis, category, active, capacity] of [
     ["xAxis", x, hasX, xCapacity(hasY)],
     ["yAxis", y, hasY, yCapacity(hasX)],
   ]) {
     if (!active) continue;
     const horizontal = axis === "xAxis";
-    view.dataZoom.push({
+    zooms.push({
       id: "viewport-" + axis,
       type: "slider",
       [axis + "Index"]: 0,
@@ -99,9 +103,17 @@ export function chartViewport(option, width, height, dark = false) {
         : { start: 0, end: 100 }),
     });
   }
+  // Only sliders are `dataZoom`; a compact view thins labels instead and keeps the option lean.
+  if (zooms.length) view.dataZoom = zooms;
+  // A thinned categorical axis keeps "every other label" readable without hiding any data point.
+  const tickStep = compactFit ? Math.max(0, Math.ceil(xCount / xCapacity(hasY)) - 1) : 0;
   for (const [key, axis, labelWidth] of [["xAxis", x, xSlot - 8], ["yAxis", y, yLabelWidth]]) {
     if (!axis) continue;
     const config = { ...axis, axisLabel: { ...axis.axisLabel, width: labelWidth, overflow: "truncate" } };
+    if (key === "xAxis" && tickStep > 0) {
+      config.axisLabel.interval = tickStep;
+      config.axisLabel.hideOverlap = true;
+    }
     view[key] = Array.isArray(option[key]) ? [config, ...option[key].slice(1)] : config;
   }
   // Keep the reserved legend row bounded even with many series.
@@ -422,6 +434,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     }
 
     const csv = document.createElement("button");
+    csv.type = "button";
     csv.className = "ghost";
     csv.textContent = "完整数据 CSV";
     csv.title = "下载此图表的数据快照，包含视口外的点";
@@ -442,6 +455,38 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
       return card;
     }
 
+    // One export entry keeps the action row scannable: the format is picked inside the menu.
+    const exportWrap = document.createElement("div");
+    exportWrap.className = "cc-export";
+    const exportButton = document.createElement("button");
+    exportButton.type = "button";
+    exportButton.className = "ghost";
+    exportButton.textContent = "导出 ▾";
+    exportButton.setAttribute("aria-haspopup", "menu");
+    exportButton.setAttribute("aria-expanded", "false");
+    exportButton.title = "下载图表数据或图片";
+    const exportMenu = document.createElement("div");
+    exportMenu.className = "cc-export-menu";
+    exportMenu.setAttribute("role", "menu");
+    exportMenu.setAttribute("aria-label", "导出图表");
+    exportMenu.hidden = true;
+    const closeExport = () => {
+      exportMenu.hidden = true;
+      exportButton.setAttribute("aria-expanded", "false");
+    };
+    exportButton.onclick = (event) => {
+      event.stopPropagation();
+      const open = exportMenu.hidden;
+      exportMenu.hidden = !open;
+      exportButton.setAttribute("aria-expanded", String(open));
+    };
+    exportMenu.addEventListener("click", closeExport);
+    document.addEventListener("pointerdown", (event) => {
+      if (!exportMenu.hidden && !exportWrap.contains(event.target)) closeExport();
+    });
+    exportWrap.append(exportButton, exportMenu);
+    exportMenu.append(csv);
+
     const tableButton = document.createElement("button");
     tableButton.type = "button";
     tableButton.className = "ghost";
@@ -457,7 +502,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     card.appendChild(tablePane);
     card.appendChild(chartSources(artifact));
     tools.appendChild(tableButton);
-    tools.appendChild(csv);
+    tools.appendChild(exportWrap);
 
     const refs = document.createElement("div");
     for (const item of summary.top || []) {
@@ -523,7 +568,9 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
           const dark = document.documentElement.classList.contains("dark");
           const display = heatmapView?.option ?? currentOption;
           const labelled = isHeatmap ? display : chartPointValueLabels(display, showPointValues, dark);
-          const view = fullHeatmap ? labelled : chartViewport(labelled, chart.getWidth(), chart.getHeight(), dark);
+          // A phone-width figure fits its whole range and thins ticks instead of hiding points.
+          const compact = !isHeatmap && chart.getWidth() < 480;
+          const view = fullHeatmap ? labelled : chartViewport(labelled, chart.getWidth(), chart.getHeight(), dark, { compact });
           const sliders = view.dataZoom?.filter((slider) => slider.id?.startsWith("viewport-")) ?? [];
           const key = JSON.stringify(sliders);
           if (!force && key === viewportKey) return;
@@ -659,6 +706,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
         removal.observe(document.body, { childList: true, subtree: true });
 
         const svg = document.createElement("button");
+        svg.type = "button";
         svg.className = "ghost";
         svg.textContent = "下载 SVG";
         svg.onclick = async () => {
@@ -682,6 +730,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
           }
         };
         const png = document.createElement("button");
+        png.type = "button";
         png.className = "ghost";
         png.textContent = "下载 PNG";
         png.onclick = () => {
@@ -698,8 +747,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
             .then(() => pngFromOption(snapshot, artifact.id, width, height, ratio, document.documentElement.classList.contains("dark")))
             .catch((error) => alert(error.message));
         };
-        tools.appendChild(svg);
-        tools.appendChild(png);
+        exportMenu.append(svg, png);
 
         // Stored alternates: switching figure type is a UI action, not another model/tool call.
         const usable = [{ type: spec.type, option }].concat(artifact.alternates || []);

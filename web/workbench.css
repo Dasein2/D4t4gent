@@ -76,6 +76,12 @@ main.context-collapsed .rail-splitter[data-rail="context"] { display: none; }
 body.rail-resizing { cursor: col-resize; }
 body.rail-resizing * { user-select: none; }
 .sidebar .session-panel { display: none; }
+/* Before any session exists the evidence rail has nothing to show; the welcome keeps the width.
+   Only the desktop grid gains a column back — the phone shell is already a single panel. */
+@media (min-width: 1002px) {
+  main.no-context { grid-template-columns: var(--asset-width) minmax(0, 1fr); }
+}
+main.no-context > .context-panel { display: none !important; }
 /* Non-modal table details belong to the conversation pane, not the positioned main grid.
    Without this containing block they spill underneath the sticky context tabs and hide Close. */
 #chat { position: relative; height: 100%; min-height: 0; }
@@ -169,7 +175,13 @@ body.rail-resizing * { user-select: none; }
 @keyframes asset-spin { to { transform: rotate(360deg); } }
 .asset-empty { margin: 5px 8px 7px 24px; font-size: 12px; color: var(--muted); }
 .connection-dialog { width: min(600px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); }
-.connection-dialog .connection-actions { display: flex; flex-wrap: wrap; }
+.connection-dialog .connection-options { border-top: 1px solid var(--border); }
+.connection-dialog .connection-actions {
+  display: flex; flex-wrap: wrap;
+  position: sticky; bottom: -18px; z-index: 2;
+  margin: 14px -18px -18px; padding: 12px 18px 14px;
+  background: var(--panel); border-top: 1px solid var(--border);
+}
 .connection-dialog #connStatus:empty { display: none; }
 .session-notice { font-size: 12px; color: var(--muted); }
 .session-notice.warning-text { color: var(--warn); }
@@ -387,6 +399,9 @@ dialog header button:last-child { margin-left: auto; }
 .explore-tools input[type="number"] { width: 90px; min-height: 30px; }
 .explore-tools input:not([type="number"]) { flex: 1; min-width: 180px; }
 .explore-tools .mono { font-size: 11px; }
+/* Wide screens keep every tool inline; the wrapper only matters on a phone. */
+.explore-more-toggle { display: none; }
+.explore-tools-extra { display: contents; }
 .explore-viewport { overflow: auto; height: calc(100dvh - 320px); min-height: 220px; border: 1px solid var(--border); border-radius: var(--radius-md); }
 .column-controls { font-size: 12px; margin: 4px 0; }
 .column-choices { display: flex; gap: 6px 18px; flex-wrap: wrap; }
@@ -470,71 +485,142 @@ dialog header button:last-child { margin-left: auto; }
 }
 /* Compact three-column desktop: keeps the split pane on 1024-1200 CSS px viewports
    (the DPR-scaled 1280/1440 screenshots resolve here) instead of stacking the rail. */
-@media (max-width: 1200px) and (min-width: 1101px) {
-  main { --asset-w: 236px; --context-w: 304px; }
+@media (max-width: 1279px) and (min-width: 1101px) {
+  main { --asset-w: 236px; --context-w: 300px; }
 }
-@media (max-width: 1100px) and (min-width: 1001px) {
-  main { --asset-w: 220px; --context-w: 300px; }
+@media (max-width: 1100px) and (min-width: 1002px) {
+  main { --asset-w: 220px; --context-w: 292px; }
 }
-@media (max-width: 1200px) and (min-width: 1001px) {
+@media (max-width: 1200px) and (min-width: 1002px) {
   .context-tabs { gap: 0; padding: 0 2px; }
   .context-tabs button { padding: 0 2px; font-size: 11.5px; }
   .context-tabs .context-collapse { flex-basis: 28px; width: 28px; min-width: 28px; }
 }
-@media (max-width: 1001px) {
-  /* Reset the desktop height lock on the overlapping 1001px boundary, then stack. */
-  body { height: auto; overflow: visible; }
-  main { --asset-w: 264px; grid-template-columns: var(--asset-width) minmax(0, 1fr); height: auto; overflow: visible; }
-  /* Stacked rails have no seam to drag. */
-  .rail-splitter { display: none; }
-  #chat { height: calc(100dvh - var(--header-h, 52px) - 16px); min-height: 520px; }
-  .asset-panel { max-height: calc(100dvh - var(--header-h, 52px) - 16px); }
-  .context-panel { grid-column: 1 / -1; height: auto; max-height: 380px; border-left: 0; border-top: 1px solid var(--border); }
-  .context-content { max-height: 320px; overflow: auto; }
-  #context-catalog:not([hidden]) { max-height: 320px; }
-  .context-collapsed .context-panel { max-height: 44px; min-height: 44px; }
-  .context-collapsed .context-tabs { flex-direction: row; height: 44px; }
-  .context-collapsed .context-tabs .context-collapse { margin: 0 6px 0 auto; }
-  .catalog-drawer { position: fixed; inset: auto 8px 8px auto; width: min(680px, calc(100vw - 16px)); height: min(640px, 75dvh); border-radius: var(--radius-lg); }
-  .context-tabs button { flex: 0 1 120px; }
-  .dashboard-grid { grid-template-columns: 1fr; }
+/* Below 1280px the evidence rail starts folded: the report keeps at least 720px of reading width,
+   and a citation or the directory button opens it again. */
+@media (min-width: 1002px) and (max-width: 1279px) {
+  main.context-collapsed { --context-width: 44px; }
+  .context-collapsed .context-panel { background: var(--bg); }
+  .context-collapsed .context-tabs { flex-direction: column; min-height: 0; height: auto; padding: 6px 0; }
+  .context-collapsed .context-tabs > button:not(.context-collapse) { display: none; }
+  .context-collapsed .context-tabs .context-collapse { margin: 0 auto; }
+  .context-collapsed .context-content { display: none !important; }
+  .context-collapsed .context-panel::after {
+    content: "分析上下文"; writing-mode: vertical-rl; margin: 12px auto;
+    font-size: 11px; letter-spacing: .14em; color: var(--muted); user-select: none;
+  }
 }
-@media (max-width: 760px) {
+/* ------------------------------------------------ Evidence pane */
+.evidence-tabs {
+  display: flex; align-items: stretch; gap: 2px; flex: none;
+  position: sticky; top: 0; z-index: 1;
+  margin: 0 0 8px; padding-bottom: 6px;
+  background: var(--bg); border-bottom: 1px solid var(--border);
+}
+.evidence-tabs button {
+  flex: 1 1 auto; min-width: 0; min-height: 30px; padding: 3px 6px;
+  border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent;
+  box-shadow: none; color: var(--muted); font-size: 12px; font-weight: 500;
+}
+.evidence-tabs button:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+.evidence-tabs [aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border); font-weight: 600; }
+.evidence-pane { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.evidence-pane h3 { margin: 10px 0 2px; }
+.evidence-pane h3:first-child { margin-top: 0; }
+#context-evidence { padding: 10px 10px 8px; }
+.evidence-pane .result-item { padding-inline: 6px; }
+
+/* A citation answers the first question before it asks the second. */
+.value-dialog { width: min(760px, calc(100vw - 24px)); padding: 0; overflow: hidden; }
+.value-dialog header { margin: 0; padding: 14px 16px 10px; }
+.value-dialog header h2 { overflow-wrap: anywhere; }
+.value-body { padding: 4px 16px 16px; overflow: auto; max-height: min(78dvh, 720px); }
+.value-hero { display: flex; flex-direction: column; gap: 2px; padding: 12px 0 8px; border-bottom: 1px solid var(--border); }
+.value-number { font: 650 26px/1.25 var(--mono); font-variant-numeric: tabular-nums; color: var(--text); overflow-wrap: anywhere; }
+.value-metric { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.value-meta { margin: 8px 0 12px; color: var(--muted); font-size: 12px; }
+.value-row { margin: 6px 0 12px; min-width: 0; }
+.value-row-title { margin-bottom: 6px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.value-row .data-grid { font-size: 12px; }
+.value-source { margin-top: 4px; font-size: 12px; }
+.value-source summary { color: var(--muted); }
+.value-source pre { margin-top: 8px; max-height: 220px; overflow: auto; }
+
+/* Chart exports are a menu, so the action row stays scannable. */
+.chart-card .cc-export { position: relative; display: inline-flex; }
+.chart-card .cc-export > button[aria-expanded="true"] { border-color: var(--accent-border); color: var(--accent); background: var(--accent-soft); }
+.chart-card .cc-export-menu {
+  position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 40;
+  display: flex; flex-direction: column; gap: 2px; min-width: 168px; padding: 5px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+}
+.chart-card .cc-export-menu[hidden] { display: none; }
+.chart-card .cc-export-menu button {
+  justify-content: flex-start; width: 100%; min-height: 32px; padding: 5px 9px;
+  border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none;
+  color: var(--text); font-size: 12px; text-align: left;
+}
+.chart-card .cc-export-menu button:hover:not(:disabled) { background: var(--surface-hover); }
+
+@media (max-width: 1001px) {
+  /* Table and phone share one shell: the conversation owns the screen, rails open on demand. */
   body { height: 100dvh; min-height: 0; overflow: hidden; }
   main { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); height: auto; padding: 0; gap: 0; }
-  .mobile-panels { display: flex; gap: 6px; padding: 4px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
-  .mobile-panels button { min-height: 36px; }
+  .rail-splitter { display: none; }
+  .mobile-panels {
+    display: flex; gap: 6px; padding: 3px 12px;
+    background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  .mobile-panels button { min-height: 34px; flex: 1 1 0; font-size: 12.5px; }
   .mobile-panels :is([aria-expanded="true"], [aria-current="true"]) { color: var(--accent); background: var(--accent-soft); }
   main > :is(.sidebar, #chat, .context-panel) { grid-area: 2 / 1; width: 100%; min-height: 0; height: 100%; max-height: none; }
   main > :is(.sidebar, .context-panel) { display: none; border: 0; }
-  main[data-mobile-panel="assets"] > .sidebar, main[data-mobile-panel="context"] > .context-panel { display: flex; }
+  main[data-mobile-panel="assets"] > .sidebar,
+  main[data-mobile-panel="context"] > .context-panel { display: flex; }
   main[data-mobile-panel]:not([data-mobile-panel=""]) > #chat { visibility: hidden; }
+  .catalog-drawer { position: fixed; inset: auto 8px 8px auto; width: min(680px, calc(100vw - 16px)); height: min(640px, 75dvh); border-radius: var(--radius-lg); }
   .catalog-drawer:modal { visibility: visible; }
   #btnToggleAssets, .context-tabs .context-collapse { display: none; }
   .asset-panel, .context-content, #context-catalog:not([hidden]), #messages { max-height: none; }
   .context-tabs { overflow-x: auto; }
   .context-tabs button { flex: 1 0 auto; }
+  #composer { position: sticky; bottom: 0; }
+  .context-panel { background: var(--bg); }
+}
+@media (max-width: 760px) {
+  .mobile-panels { padding: 2px 10px; }
+  .mobile-panels button { min-height: 32px; padding-inline: 4px; }
   #messages:has(.empty-state) { padding-top: 8px; }
   .chat-heading:has(#chatTitle[data-empty="true"]) #btnTitle:disabled { display: none; }
   .empty-state { padding-block: 12px; }
   .empty-mark { display: none; }
   .prompt-grid { margin-top: 12px; }
-  .header-actions { gap: 4px; flex-wrap: wrap; }
-  body > header { padding: 6px 12px; gap: 8px; }
-  body > header .brand-lockup { height: 26px; }
-  #btnCommands { display: none; }
-  .explorer { width: calc(100vw - 12px); height: calc(100dvh - 12px); padding: 12px; max-width: none; max-height: none; }
-  .explore-head { gap: 8px; flex-wrap: wrap; }
+  .explorer { width: calc(100vw - 8px); height: calc(100dvh - 8px); padding: 10px 10px 0; max-width: none; max-height: none; }
+  .explore-head { gap: 8px; flex-wrap: nowrap; align-items: center; padding-bottom: 4px; }
   .explore-head code { display: none; }
-  .explore-tools { gap: 5px; }
-  .explore-viewport { height: 55dvh; }
-  .data-grid th, .data-grid td { padding: 7px 10px; }
+  .explore-title { font-size: 14px; }
+  .explore-meta { margin: 6px 0; font-size: 11px; }
+  .explore-tools { gap: 4px; padding: 4px 0; }
+  .explore-tools button { min-height: 30px; padding: 3px 8px; font-size: 11.5px; }
+  .explore-tools select, .explore-tools input[type="number"] { min-height: 30px; }
+  .explore-tools input:not([type="number"]) { flex: 1 1 100%; min-width: 0; }
+  .explore-viewport { height: calc(100dvh - 210px); min-height: 200px; }
+  .data-grid th, .data-grid td { padding: 6px 9px; }
+  .data-grid th small { display: none; }
+  .explore-more-toggle { display: inline-flex; }
+  .explore-tools-extra { display: none; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .explore-tools-extra[data-open="true"] { display: flex; }
+  .explore-more-toggle[aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border); }
   .dashboard-dialog { padding: 12px; }
   .dashboard-dialog.chart-dashboard { padding: 0; }
   .dashboard-header { min-height: 52px; padding: 8px 12px; }
   .dashboard-body { padding: 12px; }
   .prompt-grid { grid-template-columns: 1fr; }
   .object-dialog { padding: 12px; }
+  .value-dialog { padding: 0; width: 100%; height: 100dvh; max-height: 100dvh; border-radius: 0; border: 0; }
+  .value-body { max-height: none; }
+  .value-number { font-size: 24px; }
 }
 
 /* ---------- Composer ---------- */

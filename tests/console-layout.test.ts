@@ -364,3 +364,66 @@ test("a failed title request for an old session does not change the new session'
   assert.equal(elements.chatTitle.textContent, "分析对话");
   assert.equal(statuses.length, 0);
 });
+
+test("narrow screens keep one header row and fold secondary actions into a menu", () => {
+  assert.match(html, /id="btnHeaderMenu"/);
+  assert.match(html, /<dialog class="header-menu" id="headerMenu"/);
+  assert.match(html, /data-header-action="model"/);
+  assert.match(html, /data-header-action="theme"/);
+  assert.match(html, /data-header-action="logout"/);
+  // The inline tabs remain the desktop control and are hidden, not removed, on narrow screens.
+  assert.match(html, /#tabModel, #tabTools, #btnCommands, #btnTheme, #adminLink, #accountUser, #btnLogout \{ display: none !important; \}/);
+  assert.match(html, /#btnHeaderMenu \{ display: inline-flex; \}/);
+});
+
+test("the composer folds model, scope and thinking into one analysis-settings entry on a phone", () => {
+  assert.match(html, /id="btnAnalysisSettings"/);
+  assert.match(html, /id="analysisSettings"/);
+  // The chips stay in the DOM for wide screens; only the narrow layout hides them behind the entry.
+  assert.match(html, /\.analysis-settings \{ display: contents; \}/);
+  assert.match(html, /#btnAnalysisSettings \{ display: none; \}/);
+  assert.match(html, /\.analysis-settings\[data-open="true"\] \{ display: flex; \}/);
+  // A stuck session offers recovery where the question is typed.
+  assert.match(html, /id="composerNotice"/);
+  assert.match(script!, /function renderComposerNotice\(\)/);
+  assert.match(script!, /state\.session\?\.unavailable_reason/);
+});
+
+test("a citation leads with its exact value and row, keeping the internal ref inside source details", () => {
+  const dialog = script!.slice(script!.indexOf("async function openRef("), script!.indexOf("/** Minimal but practical markdown"));
+  assert.ok(dialog.length > 0);
+  assert.match(dialog, /value-hero/);
+  assert.match(dialog, /value-number/);
+  assert.match(dialog, /value-row-title[\s\S]*来源数据行/);
+  // The raw reference and SQL are secondary, not the headline.
+  assert.ok(dialog.indexOf("value-hero") < dialog.indexOf("value-source"));
+  assert.match(dialog, /summary\.textContent = "来源详情"/);
+  assert.doesNotMatch(dialog, /pre\.textContent = ref \+ "\n\n精确值/);
+  assert.match(css, /\.value-number \{ font: 650 26px/);
+});
+
+test("the connection form leads with engine, host, database and credentials, and pins its actions", () => {
+  const dialog = html.slice(html.indexOf('id="connectionDialog"'), html.indexOf('id="connStatus"'));
+  const at = (needle: string) => dialog.indexOf(needle);
+  assert.ok(at('id="engine"') < at('id="host"'));
+  assert.ok(at('id="host"') < at('id="database"'));
+  assert.ok(at('id="database"') < at('id="user"'));
+  assert.ok(at('id="user"') < at('id="password"'));
+  assert.ok(at('id="password"') < at('id="profileName"'), "naming comes after the fields that connect");
+  // Timeout, credential storage and workspace are secondary.
+  const options = dialog.slice(dialog.indexOf('class="connection-options"'), dialog.indexOf('id="advancedConnection"'));
+  assert.match(options, /id="queryTimeoutMode"/);
+  assert.match(options, /id="profileRememberPassword"/);
+  const advanced = dialog.slice(dialog.indexOf('id="advancedConnection"'));
+  assert.match(advanced, /id="workspace"/);
+  // The primary action stays reachable while the dialog body scrolls.
+  assert.match(css, /\.connection-dialog \.connection-actions \{[\s\S]*?position: sticky;[\s\S]*?bottom: -18px/);
+});
+
+test("a citation reopens the evidence rail only where the rail starts folded", async () => {
+  const workbench = await readFile(new URL("../web/workbench.js", import.meta.url), "utf8");
+  const html = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
+  assert.match(workbench, /function revealEvidence\(evidence = "results"\) \{\s*if \(window\.innerWidth >= 1002 && window\.innerWidth < 1280\) revealTab\("evidence", evidence\);/);
+  assert.match(workbench, /revealEvidence,\s*\n\s*updateBudget/);
+  assert.match(html, /workbench\.revealEvidence\?\.\(\)/);
+});

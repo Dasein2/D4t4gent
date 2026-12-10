@@ -21,19 +21,27 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
   const sections = {};
   const tabButtons = {};
   let activeTab = "catalog";
+  // Evidence groups results, figures and the execution record; each pane keeps its own scroll.
+  const evidencePanes = {};
+  const evidenceButtons = {};
+  let activeEvidence = "results";
+  function activateEvidence(key) {
+    activeEvidence = key;
+    for (const [name, pane] of Object.entries(evidencePanes)) pane.hidden = name !== key;
+    for (const [name, button] of Object.entries(evidenceButtons)) button.setAttribute("aria-pressed", String(name === key));
+    if (key === "charts") void refreshDiagrams();
+  }
   function activateTab(key) {
     activeTab = key;
     for (const [name, section] of Object.entries(sections)) section.hidden = name !== key;
     for (const [name, button] of Object.entries(tabButtons)) button.setAttribute("aria-pressed", String(name === key));
     if (key !== "catalog") catalog.close();
-    if (key === "charts") void refreshDiagrams();
+    if (key === "evidence" && activeEvidence === "charts") void refreshDiagrams();
   }
   for (const [key, title] of [
     ["catalog", "目录"],
-    ["results", "结果"],
-    ["charts", "图表"],
-    ["session", "上下文"],
-    ["business", "业务知识"],
+    ["evidence", "证据"],
+    ["business", "知识"],
   ]) {
     const button = el("button", "ghost", title);
     button.setAttribute("aria-controls", "context-" + key);
@@ -53,6 +61,9 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
   const contextCollapseKey = "data-agent-context-collapsed";
   const collapseButton = el("button", "ghost context-collapse");
   collapseButton.type = "button";
+  // Narrow desktops (1002–1279px) start folded so the report keeps its reading width; the
+  // stored preference wins once someone has chosen, and 1280px+ starts open as before.
+  const computedDefaultCollapsed = () => layout.getBoundingClientRect().width < 1280;
   function setContextCollapsed(collapsed) {
     layout.classList.toggle("context-collapsed", collapsed);
     const label = collapsed ? "展开分析上下文" : "收起分析上下文";
@@ -64,13 +75,26 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
       (collapsed ? "m14 6-6 6 6 6" : "m10 6 6 6-6 6") +
       '" /></svg>';
   }
-  setContextCollapsed(localStorage.getItem(contextCollapseKey) === "true");
+  const storedCollapsed = localStorage.getItem(contextCollapseKey);
+  setContextCollapsed(storedCollapsed === null ? computedDefaultCollapsed() : storedCollapsed === "true");
   collapseButton.onclick = () => {
     const collapsed = !layout.classList.contains("context-collapsed");
     setContextCollapsed(collapsed);
     localStorage.setItem(contextCollapseKey, String(collapsed));
   };
   tabs.append(collapseButton);
+  /** Opening evidence from a citation or a figure control must never land on a folded rail. */
+  function revealTab(key, evidence) {
+    if (evidence) activateEvidence(evidence);
+    setContextCollapsed(false);
+    activateTab(key);
+    onCatalogReveal?.();
+  }
+  /** Below 1280px the rail starts folded; a citation opens it in place instead of hiding the value.
+      The phone shell is excluded: there the citation's dialog is the whole evidence view. */
+  function revealEvidence(evidence = "results") {
+    if (window.innerWidth >= 1002 && window.innerWidth < 1280) revealTab("evidence", evidence);
+  }
   const knowledgeTabs = el("div", "knowledge-tabs"), knowledge = [];
   sections.business.append(knowledgeTabs);
   for (const [key, title] of [["documents", "业务资料"], ["glossary", "术语库"], ["sql-library", "SQL 库"]]) {
@@ -101,12 +125,33 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
   const catalog = initCatalog({ api, state, panel: sections.catalog, reveal: revealCatalog, onDraft: onCompose,
     openErd: diagrams && ((objects, neighbors) => diagrams.generate({ kind: "erd", objects, neighbors })) });
   catalog.sessionChanged();
+  // Evidence: one entry, three panes (results, figures, execution context). The sub-tabs stay
+  // visible while each pane scrolls on its own, so a long result list never buries the figures.
+  const evidenceTabs = el("div", "evidence-tabs");
+  evidenceTabs.setAttribute("role", "group");
+  evidenceTabs.setAttribute("aria-label", "证据类型");
+  sections.evidence.append(evidenceTabs);
+  for (const [key, title] of [["results", "结果"], ["charts", "图表"], ["session", "执行"]] ) {
+    const pane = el("div", "evidence-pane");
+    pane.id = "evidence-" + key;
+    pane.hidden = key !== "results";
+    const button = el("button", "ghost");
+    button.type = "button";
+    button.textContent = title;
+    button.setAttribute("aria-controls", pane.id);
+    button.setAttribute("aria-pressed", String(key === "results"));
+    button.onclick = () => activateEvidence(key);
+    evidencePanes[key] = pane;
+    evidenceButtons[key] = button;
+    evidenceTabs.append(button);
+    sections.evidence.append(pane);
+  }
   const sessionDetails = el("div", "session-context"),
     datasets = el("div", "result-list"),
     snapshots = el("div", "result-list"),
     timeline = el("div", "evidence-timeline");
   const usageNote = el("p", "muted", "Token / 上下文使用量将在模型响应后更新。");
-  sections.session.append(
+  evidencePanes.session.append(
     sessionDetails,
     usageNote,
     el("h3", "", "工作区数据集"),
@@ -117,15 +162,15 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
     timeline,
   );
   const resultList = el("div", "result-list");
-  sections.results.append(el("h3", "", "已保存结果"), resultList);
+  evidencePanes.results.append(resultList);
   const dashboard = el("button", "ghost", "打开图表工作台");
   const chartList = el("div", "result-list");
-  sections.charts.append(dashboard, chartList);
+  evidencePanes.charts.append(dashboard, chartList);
   const diagramList = el("div", "result-list");
-  if (diagrams) sections.charts.append(el("h3", "", "分析图"), diagramList);
+  if (diagrams) evidencePanes.charts.append(el("h3", "", "分析图"), diagramList);
   let diagramLookup;
   async function refreshDiagrams(requested = state.sessionId) {
-    if (!diagrams || activeTab !== "charts" || requested !== state.sessionId) return;
+    if (!diagrams || activeTab !== "evidence" || activeEvidence !== "charts" || requested !== state.sessionId) return;
     diagramLookup?.abort();
     if (!requested) { diagramList.replaceChildren(); return; }
     if (diagramList.dataset.session !== requested) {
@@ -494,6 +539,7 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
     sessionChanged,
     refreshContext,
     refreshDiagrams,
+    revealEvidence,
     updateBudget,
     updateUsage,
     toolEvent,

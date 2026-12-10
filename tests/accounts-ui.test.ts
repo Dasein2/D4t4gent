@@ -101,3 +101,12 @@ test("the new-password eye toggles input visibility, and closing the dialog clea
   assert.match(html, /id="resetPassword" type="password" autofocus/);
   assert.match(html, /data-close-modal="deleteModal" autofocus>取消/);
 });
+
+test("the account directory leads the page; creating an account opens on demand", () => {
+  // Search and browsing are the daily task, so the form no longer splits attention by default.
+  assert.match(html, /\.create-panel \{ display: none; \}/);
+  assert.match(html, /\.workspace\[data-creating\] \.create-panel \{ display: block; \}/);
+  assert.match(html, /\.workspace\[data-creating\] \{ grid-template-columns: minmax\(300px, 350px\) minmax\(0, 1fr\); \}/);
+  assert.match(html, /id="accountSearch"/);
+  assert.match(html, /id="toggleCreatePanel"[^>]*aria-expanded="false"/);
+});

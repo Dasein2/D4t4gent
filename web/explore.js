@@ -57,7 +57,19 @@ export function createExplorer({ api, downloadFile, refreshContext = () => {} })
     const csv = el("button", "ghost", "下载 CSV"),
       stats = el("button", "ghost", "列统计"),
       pin = el("button", "ghost", "固定本地快照");
-    tools.append(prev, next, position, limit, jump, go, filter, stats, pin, csv);
+    // Low-frequency tools fold behind one entry on a phone so the first data row stays visible.
+    const extra = el("div", "explore-tools-extra");
+    extra.dataset.open = "false";
+    extra.append(jump, go, filter, stats, pin, csv);
+    const more = el("button", "ghost explore-more-toggle", "更多");
+    more.type = "button";
+    more.setAttribute("aria-expanded", "false");
+    more.onclick = () => {
+      const open = extra.dataset.open !== "true";
+      extra.dataset.open = String(open);
+      more.setAttribute("aria-expanded", String(open));
+    };
+    tools.append(prev, next, position, limit, more, extra);
     const source = el("details", "source-sql");
     source.append(el("summary", "", "完整 SQL · 查询时间 ≠ 数据更新时间"));
     const pre = el("pre", "sql-code");
