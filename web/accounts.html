@@ -628,12 +628,8 @@
 
     @keyframes spin { to { transform: rotate(360deg); } }
 
-    #toggleCreatePanel, #cancelCreatePanel { display: none; }
     @media (max-width: 900px) {
       .workspace, .workspace[data-creating] { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-      .create-panel { display: none; max-width: none; }
-      .workspace[data-creating] .create-panel { display: block; }
-      #toggleCreatePanel, #cancelCreatePanel { display: inline-flex; }
     }
     @media (max-width: 700px) {
       .header-inner, main { width: min(100% - 32px, 1240px); }
