@@ -229,6 +229,7 @@ function valueSwitch({ label, hint, name, isOn, setOn }) {
 
 /** Chart UI is a rendering of immutable server artifacts. No client aggregation. */
 export function createCharts({ api, state, authHeaders, escapeHtml, cellToString, openRef, refreshContext, openLineage }) {
+  let activeExport = null;
   const $ = (id) => document.getElementById(id);
   const echartsLoader = { promise: null };
   function ensureEcharts() {
@@ -462,27 +463,38 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     exportButton.type = "button";
     exportButton.className = "ghost";
     exportButton.textContent = "导出 ▾";
-    exportButton.setAttribute("aria-haspopup", "menu");
     exportButton.setAttribute("aria-expanded", "false");
     exportButton.title = "下载图表数据或图片";
     const exportMenu = document.createElement("div");
     exportMenu.className = "cc-export-menu";
-    exportMenu.setAttribute("role", "menu");
+    exportMenu.setAttribute("role", "group");
     exportMenu.setAttribute("aria-label", "导出图表");
     exportMenu.hidden = true;
-    const closeExport = () => {
+    const closeExport = (restoreFocus = false) => {
       exportMenu.hidden = true;
       exportButton.setAttribute("aria-expanded", "false");
+      if (activeExport === closeExport) activeExport = null;
+      if (restoreFocus) exportButton.focus({ preventScroll: true });
     };
-    exportButton.onclick = (event) => {
+    exportButton.onclick = () => {
+      if (!exportMenu.hidden) { closeExport(true); return; }
+      activeExport?.();
+      activeExport = closeExport;
+      exportMenu.hidden = false;
+      exportButton.setAttribute("aria-expanded", "true");
+      exportButton.focus({ preventScroll: true });
+    };
+    exportMenu.addEventListener("click", (event) => {
+      if (event.target.closest("button")) closeExport(true);
+    });
+    exportWrap.addEventListener("focusout", (event) => {
+      if (!exportWrap.contains(event.relatedTarget)) closeExport();
+    });
+    exportWrap.addEventListener("keydown", (event) => {
+      if (exportMenu.hidden || event.key !== "Escape") return;
+      event.preventDefault();
       event.stopPropagation();
-      const open = exportMenu.hidden;
-      exportMenu.hidden = !open;
-      exportButton.setAttribute("aria-expanded", String(open));
-    };
-    exportMenu.addEventListener("click", closeExport);
-    document.addEventListener("pointerdown", (event) => {
-      if (!exportMenu.hidden && !exportWrap.contains(event.target)) closeExport();
+      closeExport(true);
     });
     exportWrap.append(exportButton, exportMenu);
     exportMenu.append(csv);
@@ -697,6 +709,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
         motionPreference.addEventListener("change", refreshAppearance);
         const removal = new MutationObserver(() => {
           if (card.isConnected) return;
+          closeExport();
           resize.disconnect();
           theme.disconnect();
           motionPreference.removeEventListener("change", refreshAppearance);

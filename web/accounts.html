@@ -630,7 +630,7 @@
 
     #toggleCreatePanel, #cancelCreatePanel { display: none; }
     @media (max-width: 900px) {
-      .workspace { grid-template-columns: 1fr; gap: 12px; }
+      .workspace, .workspace[data-creating] { grid-template-columns: minmax(0, 1fr); gap: 12px; }
       .create-panel { display: none; max-width: none; }
       .workspace[data-creating] .create-panel { display: block; }
       #toggleCreatePanel, #cancelCreatePanel { display: inline-flex; }

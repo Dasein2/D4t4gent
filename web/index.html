@@ -118,6 +118,7 @@
     background: var(--surface-subtle); color: var(--muted); font-size: 12px;
   }
   .connection-badge-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #connBadgeCompact { display: none; }
   .connection-badge::before { content: ""; width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--muted); }
   .connection-badge[data-ready="true"] { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-border); }
   .connection-badge[data-ready="true"]::before { background: var(--ok); }
@@ -407,7 +408,7 @@
   .composer-hint { font-size: 11px; color: var(--muted); margin: 0 0 0 auto; }
   .composer-actions button { min-height: 28px; font-size: 12px; padding: 3px 8px; }
   /* Desktop keeps the controls inline; the narrow layout folds them behind one entry. */
-  #btnAnalysisSettings { display: none; }
+  #composer .composer-actions > #btnAnalysisSettings { display: none; }
   .analysis-settings { display: contents; }
   .composer-notice { display: flex; align-items: center; gap: 10px; margin: 0 0 7px; padding: 7px 10px; border: 1px solid var(--warn-border); border-radius: var(--radius-md); background: var(--warn-bg); color: var(--warn); font-size: var(--text-ui); }
   .composer-notice[hidden] { display: none; }
@@ -440,15 +441,16 @@
   #drawer .content { overflow: auto; padding: 16px; flex: 1; }
   #drawer .content > button { margin: 14px 0; }
   #system {
-    /* A settings page, not a dropdown: it covers the workspace below the header. */
-    position: fixed; inset: var(--header-h, 52px) 0 0; width: auto; z-index: 25;
-    margin: 0; padding: 0 24px 32px;
+    --system-gutter: 24px;
+    position: fixed; inset: var(--header-h, 52px) 0 0; width: auto; max-width: none; max-height: none;
+    margin: 0; padding: 0 var(--system-gutter) 32px;
     overflow: auto; border: 0; border-top: 1px solid var(--border); border-radius: 0;
     box-shadow: var(--shadow-lg); background: var(--bg);
   }
+  #system::backdrop { background: transparent; backdrop-filter: none; }
   #system .system-bar {
     position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 12px;
-    margin: 0 -24px 14px; padding: 12px 24px;
+    margin: 0 calc(-1 * var(--system-gutter)) 14px; padding: 12px var(--system-gutter);
     background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(10px);
     border-bottom: 1px solid var(--border);
   }
@@ -573,7 +575,6 @@
     main { height: calc(100dvh - var(--header-h, 52px)); overflow: hidden; }
     #chat { height: 100%; }
   }
-  @media (max-width: 1500px) { #system { width: min(1080px, calc(100vw - 32px)); } }
   @media (max-width: 1200px) { header .tab-tag { max-width: 110px; } .connection-badge { max-width: 220px; } }
   @media (max-width: 1100px) { .composer-hint { display: none; } .composer-actions #btnSend { margin-left: auto; } .prompt-card { padding: 12px; } }
   /* Tablet and phone share one shell: a single-line header and on-demand side panels. */
@@ -582,7 +583,7 @@
     .brand { flex: none; }
     body > header .brand-lockup { height: 26px; }
     .header-actions { flex-wrap: nowrap; gap: 2px; margin-left: auto; }
-    .header-actions .connection-badge { flex: 0 1 auto; max-width: 40vw; height: 32px; padding: 0 8px; }
+    .header-actions .connection-badge { flex: 0 1 auto; min-width: 0; max-width: 40vw; height: 32px; margin-right: 0; padding: 0 8px; }
     #btnHeaderMenu { display: inline-flex; }
     #tabModel, #tabTools, #btnCommands, #btnTheme, #adminLink, #accountUser, #btnLogout { display: none !important; }
     .composer-hint { display: none; }
@@ -592,6 +593,10 @@
     .session-toolbar { flex-wrap: nowrap; gap: 4px; }
     .session-notice { display: none; }
     .session-toolbar button { min-height: 26px; padding: 2px 7px; font-size: 11px; }
+  }
+  @media (max-width: 360px) {
+    #connBadgeText { display: none; }
+    #connBadgeCompact { display: block; }
   }
   @media (max-width: 900px) {
     body > header { padding-inline: 10px; }
@@ -617,7 +622,7 @@
     .empty-footnote { font-size: 11px; }
     #composer { padding: 8px 10px max(8px, env(safe-area-inset-bottom)); }
     .chat-title-text { font-size: 13.5px; }
-    #system { right: 0; width: 100%; padding: 14px; }
+    #system { --system-gutter: 14px; }
     #system .kv { grid-template-columns: 100px minmax(0, 1fr); }
     #system .side { max-height: 34vh; }
     .row-3 { grid-template-columns: 1.2fr .65fr 1fr; }
@@ -633,7 +638,7 @@
     .mm-heading p { max-width: 210px; }
     .mm-active > .hint { margin-left: 0; }
     /* One entry replaces the row of chips; the panel expands inside the composer. */
-    #btnAnalysisSettings { display: inline-flex; }
+    #composer .composer-actions > #btnAnalysisSettings { display: inline-flex; }
     #btnAnalysisSettings[aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border); }
     .analysis-settings { display: none; position: absolute; left: 8px; right: 8px; bottom: calc(100% + 8px); z-index: 72; flex-direction: column; align-items: stretch; gap: 8px; padding: 10px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); max-height: min(60dvh, 430px); overflow: auto; overscroll-behavior: contain; }
     .analysis-settings[data-open="true"] { display: flex; }
@@ -675,7 +680,7 @@
     <h1><img class="brand-lockup on-light" src="/brand/lockup-bar.svg" alt="D4t4gent" width="184" height="34" /><img class="brand-lockup on-dark" src="/brand/lockup-bar-dark.svg" alt="D4t4gent" width="184" height="34" /></h1>
   </div>
   <div class="header-actions">
-  <span class="connection-badge" id="connBadge" data-ready="false" role="status"><span class="connection-badge-text" id="connBadgeText">未连接</span></span>
+  <span class="connection-badge" id="connBadge" data-ready="false" role="status"><span class="connection-badge-text" id="connBadgeText">未连接</span><span class="connection-badge-text" id="connBadgeCompact">未连接</span></span>
   <button class="tab" id="tabModel" data-panel="panelModel" aria-controls="panelModel" aria-expanded="false" title="模型渠道与当前生效设置">
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6m8 4v6" /></svg>
     模型配置
@@ -987,13 +992,13 @@
 </main>
 
 <!-- Opened from the header buttons; hidden entirely while neither panel is open. -->
-<section class="panel" id="system" hidden>
+<dialog class="panel" id="system" aria-labelledby="systemTitle">
   <div class="system-bar">
     <div>
       <div class="mm-eyebrow">SETTINGS</div>
       <h2 id="systemTitle">模型配置</h2>
     </div>
-    <button type="button" class="ghost" id="btnSystemClose">关闭 Esc</button>
+    <button type="button" class="ghost" id="btnSystemClose" autofocus>关闭 Esc</button>
   </div>
   <div class="tabpanel" id="panelModel" hidden>
     <div id="modelManager"></div>
@@ -1060,7 +1065,7 @@
       <div id="toolDetail"><div class="hint">选一个工具查看它的参数与行为。</div></div>
     </div>
   </div>
-</section>
+</dialog>
 
 <div id="drawer">
   <header>
@@ -1145,24 +1150,27 @@ const diagrams = createDiagramViewer({ api, state, authHeaders, openResult, open
 const layout = document.querySelector("main");
 const mobilePanels = [...layout.querySelectorAll(".mobile-panels [data-mobile-panel]")];
 const mobileConversation = $("mobileConversation");
+const stackedWorkspace = matchMedia("(max-width: 1001px)");
 const mobileWorkspace = matchMedia("(max-width: 760px)");
 function setMobilePanel(panel = "") {
   const previous = layout.dataset.mobilePanel;
   layout.dataset.mobilePanel = panel;
   mobileConversation.setAttribute("aria-current", String(!panel));
   for (const button of mobilePanels) button.setAttribute("aria-expanded", String(button.dataset.mobilePanel === panel));
-  return previous && mobileWorkspace.matches;
+  return previous && stackedWorkspace.matches;
 }
 for (const button of mobilePanels) button.onclick = () => {
   const panel = button.dataset.mobilePanel;
-  setMobilePanel(layout.dataset.mobilePanel === panel ? "" : panel);
+  const opening = layout.dataset.mobilePanel !== panel;
+  if (opening && panel === "context") workbench.selectEvidence();
+  setMobilePanel(opening ? panel : "");
 };
 mobileConversation.onclick = () => setMobilePanel();
-mobileWorkspace.addEventListener("change", () => setMobilePanel());
+stackedWorkspace.addEventListener("change", () => setMobilePanel());
 document.body.append($("connectionDialog"));
 const workbench = initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport, openSource: openSqlSource, diagrams,
   onCompose: () => setMobilePanel(),
-  onCatalogReveal: () => { if (mobileWorkspace.matches) setMobilePanel("context"); },
+  onCatalogReveal: () => { if (stackedWorkspace.matches) setMobilePanel("context"); },
 });
 // Both rails resize from their seam; the collapse toggles stay the shortcut to 0-width.
 initRailResize({ main: document.querySelector("main") });
@@ -1533,7 +1541,7 @@ function renderWelcome() {
 }
 
 function chooseDatabase() {
-  if (mobileWorkspace.matches) setMobilePanel("assets");
+  if (stackedWorkspace.matches) setMobilePanel("assets");
   else if (layout.classList.contains("assets-collapsed")) $("btnToggleAssets").click();
   $("assetSearch").focus();
 }
@@ -2188,6 +2196,7 @@ function setConnectionBadge(session) {
   badge.dataset.ready = String(ready);
   badge.title = text;
   $("connBadgeText").textContent = text;
+  $("connBadgeCompact").textContent = status;
 }
 
 function applySession(session) {
@@ -3430,8 +3439,7 @@ headerMenu.addEventListener("click", (event) => {
   if (!action) return;
   headerMenu.close();
   if (action === "model" || action === "tools") {
-    const tab = $(action === "model" ? "tabModel" : "tabTools");
-    if (tab) tab.click();
+    openSystemPanel($(action === "model" ? "tabModel" : "tabTools"), $("btnHeaderMenu"));
   } else if (action === "theme") {
     $("btnTheme").click();
   } else if (action === "logout") {
@@ -3472,18 +3480,41 @@ analysisSettings.addEventListener("click", (event) => {
   }
 });
 
-function syncSystemPanel() {
-  const anyOpen = ["panelModel", "panelTools"].some((id) => { const el = $(id); return el && !el.hidden; });
-  const system = $("system");
-  if (system) system.hidden = !anyOpen;
-  if (anyOpen) {
-    const model = !$("panelModel").hidden;
-    $("systemTitle").textContent = model ? "模型配置" : "工具";
-    document.body.dataset.systemOpen = "";
-  } else {
-    delete document.body.dataset.systemOpen;
+const systemPanel = $("system");
+const systemTabs = [...document.querySelectorAll(".tab")];
+let systemTrigger = null;
+
+function openSystemPanel(tab, trigger = tab) {
+  if (tab.hidden) return;
+  systemTrigger = trigger;
+  for (const other of systemTabs) {
+    const active = other === tab;
+    $(other.dataset.panel).hidden = !active;
+    other.setAttribute("aria-expanded", String(active));
+  }
+  const model = tab.dataset.panel === "panelModel";
+  $("systemTitle").textContent = model ? "模型配置" : "工具";
+  systemPanel.scrollTop = 0;
+  if (!systemPanel.open) systemPanel.showModal();
+  if (model) {
+    void loadChannels();
+    void openModelManager();
   }
 }
+
+for (const tab of systemTabs) tab.onclick = () => openSystemPanel(tab);
+$("btnSystemClose").onclick = () => systemPanel.close();
+systemPanel.addEventListener("close", () => {
+  if (systemPanel.open) return;
+  const tab = systemTabs.find((item) => item.getAttribute("aria-expanded") === "true");
+  for (const other of systemTabs) {
+    $(other.dataset.panel).hidden = true;
+    other.setAttribute("aria-expanded", "false");
+  }
+  const trigger = systemTrigger?.getClientRects().length ? systemTrigger : stackedWorkspace.matches ? $("btnHeaderMenu") : tab;
+  systemTrigger = null;
+  trigger?.focus({ preventScroll: true });
+});
 
 syncHeaderHeight();
 addEventListener("resize", syncHeaderHeight);
@@ -3492,50 +3523,13 @@ if (typeof ResizeObserver !== "undefined") {
   if (header) new ResizeObserver(syncHeaderHeight).observe(header);
 }
 
-document.querySelectorAll(".tab").forEach((tab) => {
-  tab.onclick = () => {
-    const panel = $(tab.dataset.panel);
-    const open = panel.hidden;
-    if (open) {
-      document.querySelectorAll(".tab").forEach((other) => {
-        if (other === tab) return;
-        $(other.dataset.panel).hidden = true;
-        other.setAttribute("aria-expanded", "false");
-      });
-    }
-    panel.hidden = !open;
-    tab.setAttribute("aria-expanded", open ? "true" : "false");
-    syncSystemPanel();
-    // Opening the model panel re-reads the channels: the operator may have just edited their pi config.
-    if (open && tab.dataset.panel === "panelModel") {
-      void loadChannels();
-      void openModelManager();
-    }
-  };
-});
-
-function closeSystemPanels() {
-  let closed = false;
-  for (const id of ["panelModel", "panelTools"]) {
-    const panel = $(id);
-    if (panel && !panel.hidden) { panel.hidden = true; closed = true; }
-  }
-  if (!closed) return false;
-  document.querySelectorAll(".tab").forEach((tab) => tab.setAttribute("aria-expanded", "false"));
-  syncSystemPanel();
-  return true;
-}
-$("btnSystemClose").onclick = () => closeSystemPanels();
-
-// The dropdown covers the page, so Escape has to be able to dismiss it.
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || event.defaultPrevented || document.querySelector("dialog:modal")) return;
   if ($("drawer").classList.contains("open")) {
     $("drawer").classList.remove("open");
     return;
   }
-  if (closeSystemPanels()) return;
-  if (mobileWorkspace.matches && layout.dataset.mobilePanel) {
+  if (stackedWorkspace.matches && layout.dataset.mobilePanel) {
     const trigger = mobilePanels.find((button) => button.dataset.mobilePanel === layout.dataset.mobilePanel);
     setMobilePanel();
     trigger?.focus();

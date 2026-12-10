@@ -187,8 +187,8 @@ it("the right rail groups evidence behind one tab, with results, figures and exe
   // Diagrams only load when the figures pane is actually on screen.
   assert.match(workbench, /activeEvidence !== "charts"/);
   // Narrow desktops start folded, but a stored choice wins.
-  assert.match(workbench, /const computedDefaultCollapsed = \(\) =>/);
-  assert.match(workbench, /storedCollapsed === null \? computedDefaultCollapsed\(\)/);
+  assert.match(workbench, /const narrowDesktop = matchMedia\("\(width < 1280px\)"\)/);
+  assert.match(workbench, /storedCollapsed === null \? narrowDesktop\.matches/);
 });
 
 it("chart exports collapse into one menu instead of competing with the evidence actions", async () => {
@@ -197,4 +197,5 @@ it("chart exports collapse into one menu instead of competing with the evidence 
   assert.match(charts, /exportMenu\.append\(svg, png\)/);
   assert.match(charts, /textContent = "导出 ▾"/);
   assert.doesNotMatch(charts, /tools\.appendChild\(svg\)/);
+  assert.match(charts, /exportWrap\.addEventListener\("keydown"[\s\S]*?event\.key !== "Escape"[\s\S]*?event\.preventDefault\(\)[\s\S]*?closeExport\(true\)/);
 });
