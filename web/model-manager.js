@@ -11,7 +11,7 @@ export function initModelManager({ api, enhanceSelect, onChange }) {
     <div id="mmActive" class="mm-active"></div>
     <div class="mm-layout">
       <aside class="mm-sidebar"><input id="mmSearch" type="search" placeholder="搜索渠道或模型…" aria-label="搜索渠道或模型" /><div id="mmList"></div>
-        <details><summary>从 pi 迁移渠道</summary><p class="hint">只读导入一次，复制后独立管理；不会修改 pi。</p><div id="mmPi"></div></details>
+        <details id="mmPiMigration" hidden><summary>从 pi 迁移渠道</summary><p class="hint">只读导入一次，复制后独立管理；不会修改 pi。</p><div id="mmPi"></div></details>
         <details><summary>配置备份 / 迁移</summary><p class="hint">导出仅含渠道与模型，不含 API key 或私有请求头。服务器迁移请另行备份 data 与加密主密钥。</p><button class="ghost" id="mmExport">导出配置 JSON</button><label>导入配置文件<input type="file" id="mmImport" accept=".json,application/json" /></label></details>
       </aside>
       <div id="mmEditor"></div>
@@ -27,7 +27,7 @@ export function initModelManager({ api, enhanceSelect, onChange }) {
   function renderList() {
     const query = $("mmSearch").value.trim().toLowerCase();
     $("mmList").innerHTML = catalog.providers.filter((p) => (p.id + p.name + p.models.map((m) => m.id).join(" ")).toLowerCase().includes(query)).map((p) =>
-      `<button class="mm-channel ${selected === p.id ? "active" : ""}" data-edit="${esc(p.id)}"><span class="mm-channel-top"><b>${esc(p.name)}</b><span class="pill">${p.models.length} 模型</span></span><span class="hint">${esc(p.id)} · ${p.authMode === "none" ? "无需密钥" : p.has_api_key ? "已配置凭证" : "待配置凭证"}</span>${catalog.active.provider === p.id ? '<span class="mm-default">当前默认渠道</span>' : ""}</button>`).join("") || '<div class="mm-empty">暂无项目渠道<br><span class="hint">新建一个渠道，或从 pi 导入。</span></div>';
+      `<button class="mm-channel ${selected === p.id ? "active" : ""}" data-edit="${esc(p.id)}"><span class="mm-channel-top"><b>${esc(p.name)}</b><span class="pill">${p.models.length} 模型</span></span><span class="hint">${esc(p.id)} · ${p.authMode === "none" ? "无需密钥" : p.has_api_key ? "已配置凭证" : "待配置凭证"}</span>${catalog.active.provider === p.id ? '<span class="mm-default">当前默认渠道</span>' : ""}</button>`).join("") || '<div class="mm-empty">暂无项目渠道<br><span class="hint">点击「新建渠道」添加模型。</span></div>';
     const a = catalog.active;
     $("mmActive").innerHTML = '<span class="dot' + (a.ready ? ' ok' : '') + '"></span><span>当前默认 <b>' + esc(a.provider + " / " + a.modelId) + '</b> · ' + esc(a.thinkingLevel) + (a.ready ? '' : ' · 待配置凭证') + '</span><span class="hint">仅影响新建会话</span>';
   }
@@ -105,8 +105,11 @@ export function initModelManager({ api, enhanceSelect, onChange }) {
     try {
       catalog = await api("/v1/model/providers");
       renderList();
-      const channels = await api("/v1/model/channels");
-      $("mmPi").innerHTML = channels.channels.filter((c) => c.source === "pi-models").map((c) => `<button class="ghost mm-import" data-import-pi="${esc(c.id)}">导入 ${esc(c.name)}</button>`).join("") || '<span class="hint">服务器未连接 pi 配置。独立管理不需要安装 pi CLI 或挂载其目录。</span>';
+      $("mmPiMigration").hidden = !catalog.pi_available;
+      if (catalog.pi_available) {
+        const channels = await api("/v1/model/channels");
+        $("mmPi").innerHTML = channels.channels.filter((c) => c.source === "pi-models").map((c) => `<button class="ghost mm-import" data-import-pi="${esc(c.id)}">导入 ${esc(c.name)}</button>`).join("") || '<span class="hint">服务器未连接 pi 配置。独立管理不需要安装 pi CLI 或挂载其目录。</span>';
+      }
       if (!$("mmFields") || !dirty) edit(catalog.providers.find((p) => p.id === selected) || catalog.providers[0]);
       if (!dirty) status("独立渠道 " + catalog.providers.length + " 个 · 保存后重启仍然有效", "info");
       $("mmNew").disabled = !catalog.editable;

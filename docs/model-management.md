@@ -68,7 +68,7 @@ D4t4gent 使用 pi SDK 调用模型，但**不依赖 pi CLI 的个人配置目�
 - 开发环境保留原来的 pi 只读集成。
 - 「从 pi 迁移渠道」把某个自定义渠道复制到一个新项目标识，包含可读取的字面量 key。导入后保存为项目自己的配置，不再依赖 pi 文件；不会写回 `~/.pi/agent/`。
 - `!command` / `$ENV` 形式的凭证表达式不会通过网页执行；导入此类配置后需要自行输入字面量凭证。OAuth 凭证不复制。
-- `DATA_AGENT_PI_IMPORT=0` 完全关闭外部 pi models/settings/auth 的读取。生产环境默认关闭，开发环境默认开启。
+- `DATA_AGENT_PI_IMPORT=0` 完全关闭外部 pi models/settings/auth 的读取。部署分支的 Docker Compose 固定关闭，网页隐藏迁移入口，API 不开放迁移路由。开发环境默认允许读取已有的 Pi 配置。
 
 独立渠道定义优先于同名 pi 渠道。它不会借用同名 pi/.env 的 key；项目渠道仅使用它自己保存的凭证。
 
@@ -94,7 +94,7 @@ Docker Compose 已挂载 `/data`，无需挂载任何个人 pi 目录。请在 `
 
 ## HTTP API
 
-以下路由均需服务认证；写入、测试草稿、模型发现、pi 导入需要 `DATA_AGENT_ALLOW_MODEL_EDIT=1`。读取不回显任何凭证。
+以下路由均需服务认证；写入、测试草稿、模型发现、pi 导入需要 `DATA_AGENT_ALLOW_MODEL_EDIT=1`。pi 导入路由仅在服务启用外部 Pi 配置且已配置 models.json 路径时开放。读取不回显任何凭证。
 
 | Method | Path | 用途 |
 | --- | --- | --- |

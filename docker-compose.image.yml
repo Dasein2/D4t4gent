@@ -28,6 +28,7 @@ services:
     env_file: [.env.prod]
     environment:
       DATA_AGENT_DATA_DIR: /data
+      DATA_AGENT_PI_IMPORT: "0"
       DATA_AGENT_HOST: 0.0.0.0
       DATA_AGENT_PORT: "8787"
     ports:

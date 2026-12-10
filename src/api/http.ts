@@ -297,10 +297,12 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
   app.post("/v1/model/providers/:id/discover", async (req, res) => {
     res.json(await service.discoverProvider(ProviderId.parse(req.params.id), ProviderWrite.parse(req.body)));
   });
-  app.post("/v1/model/import-pi", async (req, res) => {
-    const body = z.object({ sourceId: ProviderId, targetId: ProviderId }).parse(req.body);
-    res.json(await service.importPiProvider(body.sourceId, body.targetId));
-  });
+  if (config.piModelsPath) {
+    app.post("/v1/model/import-pi", async (req, res) => {
+      const body = z.object({ sourceId: ProviderId, targetId: ProviderId }).parse(req.body);
+      res.json(await service.importPiProvider(body.sourceId, body.targetId));
+    });
+  }
 
   app.post("/v1/model/select", async (req, res) => {
     const body = ChannelSelection.safeParse(req.body ?? {});

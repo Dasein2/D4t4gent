@@ -6,7 +6,7 @@ import { test } from "node:test";
 const source = (await readFile(new URL("../web/model-manager.js", import.meta.url), "utf8")).replace("export function", "function");
 
 // Simulate the DOM boundary only: run the real delegated handlers and payload construction.
-async function manager(activeProvider = "gw") {
+async function manager(activeProvider = "gw", piAvailable = false) {
   const nodes = new Map<string, any>();
   const rows: any[] = [], discoveredChecks: any[] = [], calls: any[] = [];
   const handlers: Record<string, (event: any) => any> = {};
@@ -23,7 +23,7 @@ async function manager(activeProvider = "gw") {
   };
   let catalog: any = { providers: [{ id: "gw", name: "Gateway", api: "openai-completions", baseUrl: "https://example.test/v1",
     models: [{ id: "alpha" }], authMode: "key" }], active: { provider: activeProvider, modelId: "alpha", thinkingLevel: "high" },
-    editable: true, storage: { protection: "aes-256-gcm" }, api_options: [], thinking_levels: ["off", "high"] };
+    editable: true, pi_available: piAvailable, storage: { protection: "aes-256-gcm" }, api_options: [], thinking_levels: ["off", "high"] };
   node("mmDiscovered").querySelectorAll = () => discoveredChecks.filter((n) => n.checked);
   node("mmModels").insertAdjacentHTML = (_where: string, html: string) => {
     const fields: Record<string, any> = {};
@@ -40,7 +40,7 @@ async function manager(activeProvider = "gw") {
     document: { getElementById: () => root }, window: { confirm: () => true },
     api: async (path: string, options?: any) => {
       calls.push({ path, ...options });
-      if (path === "/v1/model/channels") return { channels: [] };
+      if (path === "/v1/model/channels") return { channels: [{ id: "local", name: "Local", source: "pi-models" }] };
       if (path.endsWith("/discover")) return { models: [{ id: "beta" }, { id: "vision", name: "Vision", contextWindow: 8192, maxTokens: 2048, reasoning: true, input: ["text", "image"] }] };
       if (options?.method === "PUT") {
         const { selectModel, selectThinkingLevel, ...body } = options.body;
@@ -61,6 +61,16 @@ async function manager(activeProvider = "gw") {
   };
   return { node, rows, calls, click, addRow, discoveredChecks };
 }
+
+test("Pi migration is shown and queried only when a Pi model configuration is available", async () => {
+  const deployed = await manager();
+  assert.equal(deployed.node("mmPiMigration").hidden, true);
+  assert.equal(deployed.calls.some((call) => call.path === "/v1/model/channels"), false);
+
+  const local = await manager("gw", true);
+  assert.equal(local.node("mmPiMigration").hidden, false);
+  assert.match(local.node("mmPi").innerHTML, /data-import-pi="local"/);
+});
 
 test("selected discovered models fill the form and replace untouched blank placeholders", async () => {
   const m = await manager("other");

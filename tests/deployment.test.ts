@@ -113,6 +113,21 @@ async function startApp(configure: (config: Awaited<ReturnType<typeof testConfig
   };
 }
 
+test("deployments without external Pi configuration do not expose model migration", async () => {
+  const app = await startApp((config) => { config.allowModelEdit = true; });
+  try {
+    const headers = { authorization: "Bearer " + app.service.config.apiToken };
+    const catalog = await fetch(app.origin + "/v1/model/providers", { headers });
+    assert.equal(catalog.status, 200);
+    assert.equal((await catalog.json() as { pi_available: boolean }).pi_available, false);
+    const migration = await fetch(app.origin + "/v1/model/import-pi", { method: "POST", headers });
+    assert.equal(migration.status, 404);
+  } finally {
+    await app.stop();
+    await cleanup(app.service.config);
+  }
+});
+
 test("healthz is liveness while readyz reports whether a model credential resolves", async () => {
   const app = await startApp(() => {});
   try {
