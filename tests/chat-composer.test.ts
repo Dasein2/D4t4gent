@@ -80,6 +80,30 @@ test("streaming markdown renders headings/tables/bold and incomplete SQL without
   assert.match(render('```sql\nSELECT 1;', false), /<pre><code>SELECT 1;<\/code>/);
 });
 
+test("answers number clickable citations by first appearance across blocks and preserve their exact targets", () => {
+  const render = markdownHarness();
+  const count = "res_abc12345#row=0&col=1";
+  const median = "res_abc12345#row=0&col=8";
+  const chart = "art_abc12345#cell[day=Mon,hour=20]";
+  const source = [
+    `31,240 条结束记录（\`${count}\`），中位时长 27.6 秒 (${median})。`,
+    `\`SELECT '${median}'\``, "```sql", `SELECT '${chart}'`, "```",
+    "| 指标 | 依据 |", "| --- | --- |", `| 分布 | ${chart} |`,
+    `- 总计（来源：${count}、${median}）。（仅统计已结束事件 ${count}）`,
+  ].join("\n");
+  const html = render(source);
+  const citations = [...html.matchAll(/<sup class="citation"><button [^>]*data-value-ref="([^"]+)"[^>]*>\[(\d+)\]<\/button><\/sup>/g)]
+    .map(([, target, n]) => [target.replaceAll("&amp;", "&"), Number(n)]);
+  assert.deepEqual(citations, [[count, 1], [median, 2], [chart, 3], [count, 1], [median, 2], [count, 1]]);
+  const visible = html.replace(/<[^>]+>/g, "");
+  assert.ok(visible.includes("31,240 条结束记录[1]，中位时长 27.6 秒[2]。"));
+  assert.ok(visible.includes("总计[1][2]。（仅统计已结束事件 [1]）"));
+  assert.match(html, /<code>SELECT &#39;res_abc12345#row=0&amp;col=8&#39;<\/code>/);
+  assert.ok(html.includes(`SELECT &#39;${chart}&#39;`));
+  assert.equal(render(source, true), html);
+  assert.ok(render(median).includes(">[1]</button>"), "a new answer starts at one");
+});
+
 test("stream rendering batches deltas, cancels stale frames and preserves scroll/fold state", () => {
   let pending: (() => void) | undefined, renders = 0, htmlValue = "", folded = 0;
   const node: any = { contains: () => false, classList: { add() {} },
