@@ -110,3 +110,7 @@ test("the account directory leads the page; creating an account opens on demand"
   assert.match(html, /id="accountSearch"/);
   assert.match(html, /id="toggleCreatePanel"[^>]*aria-expanded="false"/);
 });
+
+test("the narrow account workspace keeps one column when the create form is visible", () => {
+  assert.match(html, /@media \(max-width: 900px\) \{\s*\.workspace, \.workspace\[data-creating\] \{\s*grid-template-columns: minmax\(0, 1fr\)/);
+});

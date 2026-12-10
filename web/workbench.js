@@ -63,7 +63,7 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
   collapseButton.type = "button";
   // Narrow desktops (1002–1279px) start folded so the report keeps its reading width; the
   // stored preference wins once someone has chosen, and 1280px+ starts open as before.
-  const computedDefaultCollapsed = () => layout.getBoundingClientRect().width < 1280;
+  const narrowDesktop = matchMedia("(width < 1280px)");
   function setContextCollapsed(collapsed) {
     layout.classList.toggle("context-collapsed", collapsed);
     const label = collapsed ? "展开分析上下文" : "收起分析上下文";
@@ -76,7 +76,10 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
       '" /></svg>';
   }
   const storedCollapsed = localStorage.getItem(contextCollapseKey);
-  setContextCollapsed(storedCollapsed === null ? computedDefaultCollapsed() : storedCollapsed === "true");
+  setContextCollapsed(storedCollapsed === null ? narrowDesktop.matches : storedCollapsed === "true");
+  narrowDesktop.addEventListener("change", (event) => {
+    if (localStorage.getItem(contextCollapseKey) === null) setContextCollapsed(event.matches);
+  });
   collapseButton.onclick = () => {
     const collapsed = !layout.classList.contains("context-collapsed");
     setContextCollapsed(collapsed);
@@ -539,6 +542,7 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
     sessionChanged,
     refreshContext,
     refreshDiagrams,
+    selectEvidence: () => activateTab("evidence"),
     revealEvidence,
     updateBudget,
     updateUsage,

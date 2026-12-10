@@ -107,17 +107,20 @@ test("user messages align right with content-sized bubbles and bounded wrapping"
 
 test("connection status updates preserve the ellipsis wrapper and full hover text", () => {
   const badge = { dataset: {} as Record<string, string>, title: "" };
-  const label = { textContent: "" };
-  const context = createContext({ $: (id: string) => id === "connBadge" ? badge : label });
+  const label = { textContent: "" }, compact = { textContent: "" };
+  const nodes = { connBadge: badge, connBadgeText: label, connBadgeCompact: compact };
+  const context = createContext({ $: (id: keyof typeof nodes) => nodes[id] });
   runInContext(sourceBetween("function setConnectionBadge(", "function applySession("), context);
   runInContext('setConnectionBadge({ engine: "doris", database: "analytics", status: "ready" })', context);
   assert.equal(badge.dataset.ready, "true");
   assert.equal(label.textContent, "doris · analytics · 已连接");
   assert.equal(badge.title, label.textContent);
+  assert.equal(compact.textContent, "已连接");
 
   runInContext('setConnectionBadge({ engine: "doris", database: "analytics", status: "disconnected" })', context);
   assert.equal(badge.dataset.ready, "false");
   assert.equal(label.textContent, "doris · analytics · 已断开");
+  assert.equal(compact.textContent, "已断开");
   runInContext("setConnectionBadge(null)", context);
   assert.equal(label.textContent, "未连接");
   assert.equal(badge.title, "未连接");
@@ -426,4 +429,11 @@ test("a citation reopens the evidence rail only where the rail starts folded", a
   assert.match(workbench, /function revealEvidence\(evidence = "results"\) \{\s*if \(window\.innerWidth >= 1002 && window\.innerWidth < 1280\) revealTab\("evidence", evidence\);/);
   assert.match(workbench, /revealEvidence,\s*\n\s*updateBudget/);
   assert.match(html, /workbench\.revealEvidence\?\.\(\)/);
+});
+
+test("the settings screen is modal and the compact evidence entry opens the evidence tab", () => {
+  assert.match(html, /<dialog class="panel" id="system" aria-labelledby="systemTitle">/);
+  assert.match(html, /id="btnSystemClose" autofocus/);
+  assert.match(script!, /if \(!systemPanel\.open\) systemPanel\.showModal\(\)/);
+  assert.match(script!, /if \(opening && panel === "context"\) workbench\.selectEvidence\(\)/);
 });
