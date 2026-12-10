@@ -11,7 +11,7 @@ const el = (tag, cls, text) => {
   return n;
 };
 
-export function initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport, openSource, diagrams }) {
+export function initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport, openSource, diagrams, onCompose, onCatalogReveal }) {
   let results = [],
     artifacts = [];
   const context = el("aside", "context-panel");
@@ -97,7 +97,8 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
   const budget = el("div", "budget-strip");
   budget.setAttribute("role", "status");
   document.querySelector("#taskbar").after(budget);
-  const catalog = initCatalog({ api, state, panel: sections.catalog, reveal: () => activateTab("catalog"),
+  const revealCatalog = () => { activateTab("catalog"); onCatalogReveal?.(); };
+  const catalog = initCatalog({ api, state, panel: sections.catalog, reveal: revealCatalog, onDraft: onCompose,
     openErd: diagrams && ((objects, neighbors) => diagrams.generate({ kind: "erd", objects, neighbors })) });
   catalog.sessionChanged();
   const sessionDetails = el("div", "session-context"),
@@ -398,7 +399,7 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
       row.dataset.call = data.call_id;
       row.onclick = () => {
         const card = [...document.querySelectorAll(".tool[data-call]")].find((n) => n.dataset.call === data.call_id);
-        card?.scrollIntoView({ behavior: "smooth", block: "center" });
+        card?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "center" });
       };
       timeline.prepend(row);
     }
@@ -436,9 +437,9 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
   }
   function openCommands() {
     commands = [
-      { name: "聚焦提问", run: () => document.querySelector("#goal").focus() },
+      { name: "聚焦提问", run: () => { onCompose?.(); document.querySelector("#goal").focus(); } },
       { name: "打开图表工作台", run: () => void showDashboard() },
-      { name: "刷新数据目录", run: () => void browseCatalog(true) },
+      { name: "刷新数据目录", run: () => { revealCatalog(); catalog.refresh(); } },
       ...(!state.account || state.account.role === "admin" ? [{
         name: "模型配置",
         run: () => document.querySelector("#tabModel").click(),

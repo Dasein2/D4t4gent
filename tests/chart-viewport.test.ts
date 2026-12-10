@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as echarts from "echarts";
-import { chartViewport, heatmapDisplay } from "../web/charts.js";
+import { chartAppearance, chartViewport, heatmapDisplay } from "../web/charts.js";
 import { businessTrendOption } from "../web/business-report.js";
 
 const paymentDays = Array.from({ length: 10 }, (_, i) => ({ day: `2026-11-${i + 11}`, current: i < 8 ? null : { value: { value: i === 8 ? "450" : "360" } }, comparison: null }));
@@ -171,4 +171,24 @@ test("a bar viewport keeps the value scale while a dense scatter exposes both va
     ["viewport-xAxis", 0, 100],
     ["viewport-yAxis", 0, 100],
   ]);
+});
+
+test("the chart UI theme recolors both axes, legend and tooltip without mutating the stored view", () => {
+  const stored = {
+    xAxis: { type: "category", data: ["第一周", "第二周"], axisLabel: { rotate: 25 } },
+    yAxis: [{ type: "value", min: 0 }],
+    legend: { type: "scroll" },
+    tooltip: { trigger: "axis" },
+    dataZoom: [{ start: 20, end: 100 }],
+    series: [{ type: "line", data: [5, 10] }],
+  };
+  const dark = chartAppearance(stored, true);
+  assert.deepEqual(dark.xAxis.axisLabel, { rotate: 25, color: "#94a3b8" });
+  assert.equal(dark.yAxis[0].splitLine.lineStyle.color, "#263244");
+  assert.equal(dark.legend.textStyle.color, "#cbd5e1");
+  assert.equal(dark.tooltip.backgroundColor, "#1a2234");
+  assert.deepEqual(dark.dataZoom, stored.dataZoom);
+  assert.deepEqual(dark.series, stored.series);
+  assert.deepEqual(stored.xAxis.axisLabel, { rotate: 25 });
+  assert.equal(chartAppearance(stored, false).yAxis[0].axisLabel.color, "#64748b");
 });

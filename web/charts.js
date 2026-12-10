@@ -3,6 +3,40 @@ function categoryAxis(option, axis) {
   return config?.type === "category" && Array.isArray(config.data) ? config : null;
 }
 
+const chartPalette = ["#3b82f6", "#0ea5e9", "#8b5cf6", "#14b8a6", "#f59e0b", "#ec4899"];
+
+/** Apply the current UI palette without changing stored data or axis geometry. */
+export function chartAppearance(option, dark) {
+  const text = dark ? "#cbd5e1" : "#475569";
+  const muted = dark ? "#94a3b8" : "#64748b";
+  const border = dark ? "#3b4b63" : "#cbd5e1";
+  const grid = dark ? "#263244" : "#e2e8f0";
+  const next = { ...option, color: option.color ?? chartPalette, textStyle: { ...option.textStyle, color: text } };
+  const themeComponent = (key, patch) => {
+    const component = option[key];
+    if (!component) return;
+    next[key] = Array.isArray(component) ? component.map(patch) : patch(component);
+  };
+  for (const key of ["xAxis", "yAxis"]) {
+    themeComponent(key, (axis) => ({
+      ...axis,
+      axisLabel: { ...axis.axisLabel, color: muted },
+      axisLine: { ...axis.axisLine, lineStyle: { ...axis.axisLine?.lineStyle, color: border } },
+      splitLine: { ...axis.splitLine, lineStyle: { ...axis.splitLine?.lineStyle, color: grid } },
+    }));
+  }
+  themeComponent("title", (title) => ({ ...title, textStyle: { ...title.textStyle, color: text } }));
+  themeComponent("legend", (legend) => ({ ...legend, textStyle: { ...legend.textStyle, color: text }, inactiveColor: muted }));
+  themeComponent("tooltip", (tooltip) => ({
+    ...tooltip,
+    backgroundColor: dark ? "#1a2234" : "#ffffff",
+    borderColor: border,
+    textStyle: { ...tooltip.textStyle, color: text },
+  }));
+  themeComponent("visualMap", (visualMap) => ({ ...visualMap, textStyle: { ...visualMap.textStyle, color: text } }));
+  return next;
+}
+
 /** Add a viewport to a stored figure, without changing its data, scales or category order. */
 export function chartViewport(option, width, height, dark = false) {
   const grid = option.grid;
@@ -232,7 +266,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     return (summary.type || spec.type || "chart") + " · " + String((spec.result_id || "").slice(0, 12));
   }
 
-  async function renderArtifactInto(host, artifactId) {
+  async function renderArtifactInto(host, artifactId, { followBottom = true } = {}) {
     if (host.querySelector('[data-artifact="' + artifactId + '"]')) return;
     const holder = document.createElement("div");
     holder.className = "cc-note";
@@ -243,8 +277,8 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
       const { artifact } = await api("/v1/artifacts/" + artifactId);
       if (!host.isConnected) return;
       const messages = host.closest("#messages");
-      const follow = messages && messages.scrollHeight - messages.clientHeight - messages.scrollTop < 80;
-      holder.replaceWith(buildChartCard(artifact));
+      const follow = followBottom && messages && messages.scrollHeight - messages.clientHeight - messages.scrollTop < 80;
+      holder.replaceWith(buildChartCard(artifact, { animate: followBottom }));
       // History charts arrive asynchronously: stay at the newest turn only if the user
       // is still at the bottom, rather than pulling them away from earlier messages.
       if (follow) messages.scrollTop = messages.scrollHeight;
@@ -319,7 +353,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     return panel;
   }
 
-  function buildChartCard(artifact, { showLineage = false } = {}) {
+  function buildChartCard(artifact, { showLineage = false, animate = true } = {}) {
     const spec = artifact.spec || {};
     const summary = artifact.summary || {};
     const compiled = artifact.compiled || {};
@@ -470,28 +504,8 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
         let showHeatmapValues = Boolean(option.series?.find(s => s.type === "heatmap")?.label?.show);
         let showPointValues = Boolean(option.series?.some((item) => ["line", "bar", "scatter"].includes(item.type) && item.label?.show));
         let heatmapView = isHeatmap ? heatmapDisplay(option, { showValues: showHeatmapValues }) : null;
-        const dark = document.documentElement.classList.contains("dark");
-        const theme = {
-          // Cool, restrained data palette that matches the console's indigo/slate tokens.
-          color: ["#3b82f6", "#0ea5e9", "#8b5cf6", "#14b8a6", "#f59e0b", "#ec4899"],
-          backgroundColor: "transparent",
-          textStyle: {
-            color: dark ? "#cbd5e1" : "#475569",
-            fontFamily: "Inter, -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei UI\", \"Segoe UI\", sans-serif",
-          },
-          title: {
-            textStyle: { color: dark ? "#f1f5f9" : "#0f172a", fontSize: 14 },
-          },
-          categoryAxis: {
-            axisLine: { lineStyle: { color: dark ? "#3b4b63" : "#cbd5e1" } },
-            axisLabel: { color: dark ? "#94a3b8" : "#64748b" },
-          },
-          valueAxis: {
-            splitLine: { lineStyle: { color: dark ? "#263244" : "#e2e8f0" } },
-            axisLabel: { color: dark ? "#94a3b8" : "#64748b" },
-          },
-        };
-        const chart = echarts.init(plot, theme, { renderer: "svg" });
+        const motionPreference = matchMedia("(prefers-reduced-motion: reduce)");
+        const chart = echarts.init(plot, null, { renderer: "svg" });
         chart.on("click", (event) => {
           const ref = chartPointRef(artifact, event);
           if (ref) void openRef(ref);
@@ -505,16 +519,19 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
             }
           }
         });
-        function applyViewport(force = false) {
+        function applyViewport(force = false, entering = false) {
+          const dark = document.documentElement.classList.contains("dark");
           const display = heatmapView?.option ?? currentOption;
-          const labelled = isHeatmap ? display : chartPointValueLabels(display, showPointValues, document.documentElement.classList.contains("dark"));
+          const labelled = isHeatmap ? display : chartPointValueLabels(display, showPointValues, dark);
           const view = fullHeatmap ? labelled : chartViewport(labelled, chart.getWidth(), chart.getHeight(), dark);
           const sliders = view.dataZoom?.filter((slider) => slider.id?.startsWith("viewport-")) ?? [];
           const key = JSON.stringify(sliders);
           if (!force && key === viewportKey) return;
           viewportKey = key;
 
-          const next = structuredClone(view);
+          const next = chartAppearance(structuredClone(view), dark);
+          next.animation = entering && animate && !motionPreference.matches && next.animation !== false;
+          next.animationDuration = Math.min(next.animationDuration ?? 220, 220);
           for (const slider of next.dataZoom ?? []) {
             const range = chosenRanges.get(slider.id);
             if (!range) continue;
@@ -531,7 +548,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
             scrollHint.textContent = `拖动${direction}滑条浏览数据，拖动滑条两端可调整显示范围。`;
           }
         }
-        applyViewport();
+        applyViewport(true, true);
         if (isHeatmap) {
           const heatmapTools = document.createElement("div");
           heatmapTools.className = "cc-actions cc-heatmap-actions";
@@ -619,14 +636,23 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
           applyViewport();
         });
         resize.observe(plot);
-        const labelTheme = new MutationObserver(() => {
-          if (showPointValues) applyViewport(true);
-        });
-        labelTheme.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+        const refreshAppearance = () => {
+          const zoomBefore = chart.getOption().dataZoom ?? [];
+          applyViewport(true);
+          // The normal viewport ranges already survive via chosenRanges.
+          const savedRanges = zoomBefore.flatMap(({ id, start, end }, dataZoomIndex) =>
+            id?.startsWith("viewport-") ? [] : [{ dataZoomIndex, start, end }],
+          );
+          if (savedRanges.length) chart.dispatchAction({ type: "dataZoom", batch: savedRanges });
+        };
+        const theme = new MutationObserver(refreshAppearance);
+        theme.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+        motionPreference.addEventListener("change", refreshAppearance);
         const removal = new MutationObserver(() => {
           if (card.isConnected) return;
           resize.disconnect();
-          labelTheme.disconnect();
+          theme.disconnect();
+          motionPreference.removeEventListener("change", refreshAppearance);
           removal.disconnect();
           chart.dispose();
         });
@@ -669,7 +695,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
             return;
           }
           return api("/v1/artifacts/" + artifact.id + "/export-action", { method: "POST", body: { format: "png" } })
-            .then(() => pngFromOption(snapshot, theme, artifact.id, width, height, ratio, document.documentElement.classList.contains("dark")))
+            .then(() => pngFromOption(snapshot, artifact.id, width, height, ratio, document.documentElement.classList.contains("dark")))
             .catch((error) => alert(error.message));
         };
         tools.appendChild(svg);
@@ -704,14 +730,14 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
   }
 
   /** Draw the current figure and its visible range with the canvas renderer for PNG. */
-  async function pngFromOption(option, theme, id, width, height, ratio, dark = false) {
+  async function pngFromOption(option, id, width, height, ratio, dark = false) {
     const echarts = await ensureEcharts();
     const holder = document.createElement("div");
     holder.style.cssText = "position:absolute;left:-99999px;top:0";
     document.body.appendChild(holder);
     let chart;
     try {
-      chart = echarts.init(holder, theme, { renderer: "canvas", width, height });
+      chart = echarts.init(holder, null, { renderer: "canvas", width, height });
       chart.setOption({ ...structuredClone(option), animation: false }, true);
       const url = chart.getDataURL({
         type: "png",

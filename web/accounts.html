@@ -193,10 +193,10 @@
       box-shadow: var(--shadow);
     }
     .button:active:not(:disabled) {
-      transform: translateY(1px);
       background: var(--surface-hover);
       box-shadow: none;
     }
+    .button:active:not(:disabled, :focus-visible) { transform: scale(.97); }
     .button:focus-visible,
     input:focus-visible,
     .role-option:has(input:focus-visible),
@@ -541,22 +541,18 @@
     .current-note { color: var(--muted); font-size: 11px; white-space: nowrap; }
 
     .modal {
-      position: fixed;
-      inset: 0;
-      z-index: 30;
-      display: grid;
-      place-items: center;
-      padding: 20px;
-      background: rgba(15, 23, 42, .38);
-    }
-    .modal-card {
-      width: min(100%, 430px);
+      width: min(430px, calc(100% - 28px));
+      max-height: calc(100dvh - 28px);
+      padding: 0;
+      color: var(--text);
       border: 1px solid var(--border);
       border-radius: var(--radius-lg);
       background: var(--panel);
       box-shadow: var(--shadow-lg);
-      animation: modal-in .16s ease-out;
     }
+    .modal::backdrop { background: rgba(15, 23, 42, .38); }
+    .modal[data-pointer] { transition: opacity 180ms ease, scale 180ms cubic-bezier(.23, 1, .32, 1); }
+    @starting-style { .modal[data-pointer][open] { opacity: 0; scale: .98; } }
     .modal-header {
       display: flex;
       align-items: flex-start;
@@ -596,7 +592,7 @@
     .modal-copy strong { color: var(--text); font-weight: 600; }
     .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 19px; }
     .modal-status { min-height: 0; margin-top: 10px; color: var(--err); font-size: 11px; }
-    body.modal-open { overflow: hidden; }
+    body:has(.modal:modal) { overflow: hidden; }
 
     .toast {
       position: fixed;
@@ -627,28 +623,33 @@
     .toast[data-type="error"] .icon { color: var(--err); }
 
     @keyframes spin { to { transform: rotate(360deg); } }
-    @keyframes modal-in { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: none; } }
 
+    #toggleCreatePanel, #cancelCreatePanel { display: none; }
     @media (max-width: 900px) {
-      .workspace { grid-template-columns: 1fr; }
-      .create-panel { max-width: none; }
+      .workspace { grid-template-columns: 1fr; gap: 12px; }
+      .create-panel { display: none; max-width: none; }
+      .workspace[data-creating] .create-panel { display: block; }
+      #toggleCreatePanel, #cancelCreatePanel { display: inline-flex; }
     }
     @media (max-width: 700px) {
       .header-inner, main { width: min(100% - 32px, 1240px); }
       .header-inner { min-height: 62px; gap: 12px; flex-wrap: wrap; padding: 10px 0; }
       .header-actions { width: 100%; margin-left: 0; justify-content: flex-end; }
-      .identity-chip { margin-right: auto; }
+      .identity-chip { margin-right: auto; flex: 0 1 auto; min-width: 0; }
+      .header-actions > .button { flex: none; white-space: nowrap; }
       .page-intro { align-items: flex-start; flex-direction: column; gap: 13px; }
       .page-state { align-self: flex-start; }
       main { padding-top: 22px; }
     }
     @media (max-width: 520px) {
-      .summary-grid { grid-template-columns: 1fr; }
-      .summary-item { padding: 11px 0; }
-      .summary-item + .summary-item { border-top: 1px solid var(--border); border-left: 0; padding-left: 0; }
+      .summary-grid { margin-bottom: 12px; }
+      .summary-item { padding-block: 8px; }
+      .summary-item + .summary-item { padding-left: 10px; }
+      .summary-value { font-size: 19px; }
+      .summary-note, .directory-header .panel-description { display: none; }
       .panel-header, .panel-body { padding-left: 16px; padding-right: 16px; }
       .directory-header { padding-bottom: 15px; }
-      .directory-toolbar { align-items: stretch; flex-direction: column; padding-left: 16px; padding-right: 16px; }
+      .directory-toolbar { padding-left: 16px; padding-right: 16px; }
       .search-box { max-width: none; }
       .list-meta { align-self: flex-start; }
       .table-wrap { overflow: visible; }
@@ -664,11 +665,10 @@
       .accounts-table td.actions-column::before { display: block; margin-bottom: 7px; }
       .account-cell { min-width: 0; }
       .table-actions { justify-content: flex-start; }
-      .modal { padding: 14px; }
       .toast { right: 16px; bottom: 16px; width: calc(100% - 32px); }
     }
     @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+      *, *::before, *::after { animation: none !important; transition: none !important; }
     }
   </style>
 </head>
@@ -706,7 +706,7 @@
           <span class="identity-name" id="currentUser">加载中</span>
           <span id="currentRole" class="role-badge"><svg class="icon"><use href="#i-shield"></use></svg>管理员</span>
         </div>
-        <a class="button ghost" href="/"><svg class="icon"><use href="#i-arrow-left"></use></svg>返回工作台</a>
+        <a class="button ghost" href="/" aria-label="返回工作台"><svg class="icon"><use href="#i-arrow-left"></use></svg>工作台</a>
         <button class="button ghost" id="logoutButton" type="button"><span class="button-icon"><svg class="icon"><use href="#i-log-out"></use></svg></span>退出</button>
       </div>
     </div>
@@ -746,14 +746,15 @@
       </div>
     </section>
 
-    <section class="workspace">
-      <section class="panel create-panel" aria-labelledby="createHeading">
+    <section class="workspace" id="accountsWorkspace">
+      <section class="panel create-panel" id="createPanel" aria-labelledby="createHeading">
         <div class="panel-header">
           <span class="panel-icon"><svg class="icon"><use href="#i-plus"></use></svg></span>
           <div class="panel-heading">
             <h2 id="createHeading">创建账户</h2>
             <p class="panel-description">为新的协作者配置登录身份和权限。</p>
           </div>
+          <button class="button ghost" id="cancelCreatePanel" type="button">收起</button>
         </div>
         <div class="panel-body">
           <form id="createForm" novalidate>
@@ -813,6 +814,7 @@
             <p class="panel-description">查看权限和会话状态，按需执行账户操作。</p>
           </div>
           <div class="directory-actions">
+            <button class="button primary" id="toggleCreatePanel" type="button" aria-expanded="false" aria-controls="createPanel">创建账户</button>
             <button class="button icon-only" id="refreshButton" type="button" aria-label="刷新账户列表" title="刷新账户列表"><span class="button-icon"><svg class="icon"><use href="#i-refresh"></use></svg></span></button>
           </div>
         </div>
@@ -835,8 +837,7 @@
     <section id="auditSection" class="panel admin-card" aria-label="审计日志" hidden></section>
   </main>
 
-  <div class="modal" id="resetModal" hidden role="dialog" aria-modal="true" aria-labelledby="resetHeading">
-    <div class="modal-card">
+  <dialog class="modal" id="resetModal" aria-labelledby="resetHeading">
       <div class="modal-header">
         <span class="panel-icon"><svg class="icon"><use href="#i-key"></use></svg></span>
         <div class="panel-heading">
@@ -850,7 +851,7 @@
         <form id="resetForm" novalidate>
           <label class="field-label" for="resetPassword">新密码 <span>至少 8 个字符</span></label>
           <div class="password-wrap">
-            <input id="resetPassword" type="password" autocomplete="new-password" minlength="8" maxlength="256" placeholder="输入新的登录密码" required>
+            <input id="resetPassword" type="password" autofocus autocomplete="new-password" minlength="8" maxlength="256" placeholder="输入新的登录密码" required>
             <button class="password-toggle" id="toggleResetPassword" type="button" aria-label="显示密码" title="显示密码"><svg class="icon"><use href="#i-eye"></use></svg></button>
           </div>
           <p class="field-hint">小眼睛仅显示正在输入的新密码。修改后此账户须重新登录，分析历史和连接配置不受影响。</p>
@@ -863,11 +864,9 @@
           </div>
         </form>
       </div>
-    </div>
-  </div>
+  </dialog>
 
-  <div class="modal" id="deleteModal" hidden role="dialog" aria-modal="true" aria-labelledby="deleteHeading">
-    <div class="modal-card">
+  <dialog class="modal" id="deleteModal" aria-labelledby="deleteHeading">
       <div class="modal-header">
         <span class="panel-icon" style="background:var(--err-bg);color:var(--err)"><svg class="icon"><use href="#i-trash"></use></svg></span>
         <div class="panel-heading">
@@ -880,12 +879,11 @@
         <p class="modal-copy">确定删除账户 <strong id="deleteUsername"></strong> 吗？该操作会同时撤销它的登录会话，但不会删除账户已经产生的分析历史。</p>
         <p class="modal-status" id="deleteStatus" role="alert"></p>
         <div class="modal-actions">
-          <button class="button" type="button" data-close-modal="deleteModal">取消</button>
+          <button class="button" type="button" data-close-modal="deleteModal" autofocus>取消</button>
           <button class="button danger" id="deleteButton" type="button"><span class="button-icon"><svg class="icon"><use href="#i-trash"></use></svg></span>确认删除</button>
         </div>
       </div>
-    </div>
-  </div>
+  </dialog>
 
   <div class="toast" id="toast" role="status" aria-live="polite"><svg class="icon"><use href="#i-check"></use></svg><span id="toastText"></span></div>
 
@@ -1080,7 +1078,9 @@
         const sessionLabel = document.createElement("span");
         sessionLabel.className = "session-label";
         sessionLabel.textContent = "个";
-        sessionsCell.append(count, sessionLabel);
+        const sessionsValue = document.createElement("span");
+        sessionsValue.append(count, sessionLabel);
+        sessionsCell.append(sessionsValue);
 
         const actionsCell = document.createElement("td");
         actionsCell.className = "actions-column";
@@ -1092,7 +1092,10 @@
         reset.type = "button";
         reset.title = `修改 ${account.username} 的密码`;
         reset.append(icon("key"), text("修改密码"));
-        reset.addEventListener("click", () => openResetModal(account.username));
+        reset.addEventListener("click", (event) => {
+          reset.focus({ preventScroll: true });
+          openResetModal(account.username, event.detail > 0);
+        });
         actions.append(reset);
         if (isCurrent) {
           const note = document.createElement("span");
@@ -1105,7 +1108,10 @@
           remove.type = "button";
           remove.title = `删除 ${account.username}`;
           remove.append(icon("trash"), text("删除"));
-          remove.addEventListener("click", () => openDeleteModal(account.username));
+          remove.addEventListener("click", (event) => {
+            remove.focus({ preventScroll: true });
+            openDeleteModal(account.username, event.detail > 0);
+          });
           actions.append(remove);
         }
         actionsCell.append(actions);
@@ -1166,15 +1172,13 @@
       setPasswordVisible(inputId, buttonId, $(inputId).type === "password");
     }
 
-    function openModal(id) {
-      $(id).hidden = false;
-      document.body.classList.add("modal-open");
-      window.setTimeout(() => $(id).querySelector("input, button")?.focus(), 0);
+    function openModal(id, pointer) {
+      const dialog = $(id);
+      dialog.toggleAttribute("data-pointer", pointer);
+      dialog.showModal();
     }
 
-    function closeModal(id) {
-      $(id).hidden = true;
-      if ($("resetModal").hidden && $("deleteModal").hidden) document.body.classList.remove("modal-open");
+    function resetModalState(id) {
       if (id === "resetModal") {
         $("resetForm").reset();
         setPasswordVisible("resetPassword", "toggleResetPassword", false);
@@ -1188,18 +1192,18 @@
       }
     }
 
-    function openResetModal(username) {
+    function openResetModal(username, pointer) {
       pendingUsername = username;
       $("resetUsername").textContent = username;
       setStatus("resetStatus");
-      openModal("resetModal");
+      openModal("resetModal", pointer);
     }
 
-    function openDeleteModal(username) {
+    function openDeleteModal(username, pointer) {
       pendingUsername = username;
       $("deleteUsername").textContent = username;
       setStatus("deleteStatus");
-      openModal("deleteModal");
+      openModal("deleteModal", pointer);
     }
 
     async function checkAuth() {
@@ -1288,7 +1292,7 @@
       setStatus("resetStatus", "正在修改密码…");
       try {
         await api(`/accounts/${encodeURIComponent(username)}/reset-password`, { method: "POST", body: JSON.stringify({ password }) });
-        closeModal("resetModal");
+        $("resetModal").close();
         if (username === currentUser.username) {
           showToast("当前账户密码已修改，请使用新密码重新登录", "success");
           window.setTimeout(() => { window.location.href = "/"; }, 700);
@@ -1311,7 +1315,7 @@
       setStatus("deleteStatus", "正在删除账户…");
       try {
         await api(`/accounts/${encodeURIComponent(username)}`, { method: "DELETE" });
-        closeModal("deleteModal");
+        $("deleteModal").close();
         showToast(`账户“${username}”已删除`, "success");
         await loadAccounts();
       } catch (error) {
@@ -1321,16 +1325,21 @@
       }
     });
 
+    const createToggle = $("toggleCreatePanel");
+    function setCreatePanel(open) {
+      $("accountsWorkspace").toggleAttribute("data-creating", open);
+      createToggle.setAttribute("aria-expanded", String(open));
+      (open ? $("newUsername") : createToggle).focus();
+    }
+    createToggle.onclick = () => setCreatePanel(createToggle.getAttribute("aria-expanded") !== "true");
+    $("cancelCreatePanel").onclick = () => setCreatePanel(false);
+
     document.querySelectorAll("[data-close-modal]").forEach((button) => {
-      button.addEventListener("click", () => closeModal(button.dataset.closeModal));
+      button.addEventListener("click", () => $(button.dataset.closeModal).close());
     });
     document.querySelectorAll(".modal").forEach((modal) => {
-      modal.addEventListener("click", (event) => { if (event.target === modal) closeModal(modal.id); });
-    });
-    document.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape") return;
-      if (!$("resetModal").hidden) closeModal("resetModal");
-      else if (!$("deleteModal").hidden) closeModal("deleteModal");
+      modal.addEventListener("click", (event) => { if (event.target === modal) modal.close(); });
+      modal.addEventListener("close", () => { if (!modal.open) resetModalState(modal.id); });
     });
 
     $("logoutButton").addEventListener("click", async () => {

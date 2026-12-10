@@ -158,9 +158,10 @@ function historyHarness() {
   const state = { sessionId: null as string | null, sessions: [] as any[], taskId: null, hasConversation: false };
   const rendered: Array<{ who: string; options: any; innerHTML?: string; textContent?: string }> = [];
   const frames: Array<() => void> = [];
-  let height = 0, scrollTop = 0;
+  let height = 0, scrollTop = 0, extraBeforeAnswer = 0;
   const messages = {
     get scrollHeight() { return height; }, clientHeight: 400,
+    getBoundingClientRect: () => ({ top: 0 }),
     get scrollTop() { return scrollTop; },
     set scrollTop(value: number) { scrollTop = Math.max(0, Math.min(value, height - 400)); },
   };
@@ -168,11 +169,14 @@ function historyHarness() {
   const context = createContext({
     state, sessionViewVersion: 0, pendingSessionId: null,
     $: (id: string) => elements[id],
-    clearTranscript() { height = 0; scrollTop = 0; rendered.length = 0; state.taskId = null; },
+    clearTranscript() { height = 0; scrollTop = 0; extraBeforeAnswer = 0; rendered.length = 0; state.taskId = null; },
+    getComputedStyle: () => ({ paddingTop: '12px' }),
     document: { createElement: () => ({ className: "", innerHTML: "" }) },
     addMessage(who: string, options: any = {}) {
-      const body = { who, options, dataset: {}, innerHTML: "", replaceChildren() { this.innerHTML = ""; }, append(node: any) { this.innerHTML += node.innerHTML || ""; }, insertBefore(node: any) { this.innerHTML = (node.innerHTML || "") + this.innerHTML; } };
-      rendered.push(body); height += 100; return body;
+      const offset = height;
+      const parentElement = { getBoundingClientRect: () => ({ top: offset + extraBeforeAnswer + 12 - scrollTop }) };
+      const body = { who, options, parentElement, dataset: {}, innerHTML: "", replaceChildren() { this.innerHTML = ""; }, append(node: any) { this.innerHTML += node.innerHTML || ""; }, insertBefore(node: any) { this.innerHTML = (node.innerHTML || "") + this.innerHTML; } };
+      rendered.push(body); height += who === "assistant" ? 500 : 100; return body;
     },
     renderMarkdown: (text: string) => text,
     renderAnswer(node: any, source: string) { node.innerHTML = source; }, attachResultEvidence() {}, openResult() {},
@@ -189,17 +193,17 @@ function historyHarness() {
     context.results = [{ id: "res_old", label: "旧查询快捷入口" }];
     runInContext("showSession(session, tasks, results)", context);
   };
-  return { state, rendered, frames, messages, show, grow: (amount: number) => { height += amount; } };
+  return { state, rendered, frames, messages, show, growBeforeAnswer: (amount: number) => { height += amount; extraBeforeAnswer += amount; } };
 }
 
-test("opening history shows only conversation turns and lands on the latest message after layout", () => {
+test("opening history shows only conversation turns and anchors the latest answer after layout", () => {
   const h = historyHarness();
   h.show("sess_history");
   assert.equal(h.rendered.length, 20, "no extra assistant turn containing result shortcuts");
   assert.equal(h.rendered.at(-1)?.innerHTML, "回答 9");
-  assert.equal(h.messages.scrollTop, h.messages.scrollHeight - h.messages.clientHeight);
-  h.grow(200); h.frames.shift()!();
-  assert.equal(h.messages.scrollTop, h.messages.scrollHeight - h.messages.clientHeight);
+  assert.equal(h.messages.scrollTop, 5_500);
+  h.growBeforeAnswer(200); h.frames.shift()!();
+  assert.equal(h.messages.scrollTop, 5_700);
 });
 
 test("initial history scrolling does not override reading up or a newer session", () => {
@@ -231,6 +235,7 @@ test("the asset menu creates an empty session with the saved profile without ope
     api: (path: string, options: unknown) => new Promise((resolve, reject) => requests.push({ path, options, resolve, reject })),
     $: (id: string) => { assert.equal(id, "goal", "the connection form is never opened or read"); return { focus() { focused++; } }; },
     setAnalysisStatus: (...args: unknown[]) => notices.push(args),
+    setMobilePanel() {},
     showSession: (...args: unknown[]) => { shown.push(args); return ++context.sessionViewVersion; },
     loadHistory: () => { historyLoads++; },
   });
@@ -269,7 +274,7 @@ test("opening a session no longer fetches result shortcuts for the transcript", 
   const context = createContext({
     sessionViewVersion: 0, pendingSessionId: null,
     state: { unreadSessions: new Set(), sessionId: null, sessionReady: false, taskId: null },
-    $: () => ({}), setAnalysisStatus() {}, composer: { update() {} },
+    $: () => ({}), setAnalysisStatus() {}, setMobilePanel() {}, composer: { update() {} },
     api: async (path: string) => { paths.push(path); return path.endsWith("/tasks") ? { tasks: [] } : { session: { session_id: "sess_open" } }; },
     showSession: (...args: unknown[]) => shown.push(args),
   });
@@ -279,11 +284,16 @@ test("opening a session no longer fetches result shortcuts for the transcript", 
   assert.equal(shown[0]?.length, 2);
 });
 
-test("late history charts follow the bottom without disturbing an older-message scroll position", async () => {
+test("late charts follow live output and preserve completed-answer anchors", async () => {
   const charts = await readFile(new URL("../web/charts.js", import.meta.url), "utf8");
   const source = charts.slice(charts.indexOf("  async function renderArtifactInto("), charts.indexOf("  function artifactTable("));
-  for (const follow of [true, false]) {
-    let height = 1000, scrollTop = follow ? 600 : 100;
+  for (const { nearBottom, followBottom } of [
+    { nearBottom: true, followBottom: true },
+    { nearBottom: false, followBottom: true },
+    { nearBottom: true, followBottom: false },
+  ]) {
+    const initialScrollTop = nearBottom ? 600 : 100;
+    let height = 1000, scrollTop = initialScrollTop;
     let resolve!: (value: unknown) => void;
     const messages = {
       get scrollHeight() { return height; }, clientHeight: 400,
@@ -291,13 +301,13 @@ test("late history charts follow the bottom without disturbing an older-message 
     };
     const host = { isConnected: true, querySelector: () => null, appendChild() {}, closest: () => messages };
     const context = createContext({
-      host, document: { createElement: () => ({ dataset: {}, replaceWith() { height += 300; } }) },
+      host, followBottom, document: { createElement: () => ({ dataset: {}, replaceWith() { height += 300; } }) },
       api: () => new Promise((done) => { resolve = done; }), buildChartCard: () => ({}),
     });
     runInContext(source, context);
-    const pending = runInContext('renderArtifactInto(host, "art_history")', context);
+    const pending = runInContext('renderArtifactInto(host, "art_history", { followBottom })', context);
     resolve({ artifact: { id: "art_history" } }); await pending;
-    assert.equal(scrollTop, follow ? 1300 : 100);
+    assert.equal(scrollTop, nearBottom && followBottom ? 1300 : initialScrollTop);
   }
 });
 

@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content" />
 <meta name="theme-color" content="#2563eb" />
 <title>D4t4gent Console</title>
 <link rel="icon" type="image/png" sizes="32x32" href="/brand/icon-32.png" />
@@ -30,6 +30,7 @@
     --font: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
     --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
     --header-h: 52px;
+    --ease-out: cubic-bezier(.23, 1, .32, 1);
     font-variant-numeric: tabular-nums;
   }
   html.dark {
@@ -179,6 +180,8 @@
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; box-shadow: 0 1px 2px rgba(37, 99, 235, .20); }
   button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); box-shadow: 0 2px 6px rgba(37, 99, 235, .24); }
   button.primary:active:not(:disabled) { background: var(--accent-hover); }
+  button.press-feedback { transition: scale 120ms var(--ease-out), background 120ms ease, border-color 120ms ease; }
+  button.press-feedback:active:not(:disabled, :focus-visible) { scale: .97; }
   button.ghost { background: transparent; border-color: transparent; box-shadow: none; color: var(--text-secondary); }
   button.ghost:hover:not(:disabled) { background: var(--surface-hover); border-color: transparent; }
   button:disabled { opacity: 1; color: var(--muted); background: var(--panel-2); border-color: var(--border); box-shadow: none; cursor: not-allowed; }
@@ -361,7 +364,8 @@
   .prompt-card::after { content: "↗"; position: absolute; top: 12px; right: 12px; color: var(--muted); font-size: 13px; opacity: .7; }
   .prompt-card:hover:not(:disabled) { border-color: var(--accent-border); background: var(--accent-soft); box-shadow: var(--shadow-sm); }
   .prompt-card:hover:not(:disabled) > .icon, .prompt-card:hover:not(:disabled) strong { color: var(--accent); }
-  .empty-footnote { margin: 18px 0 0; font-size: 12px; color: var(--muted); }
+  .welcome-actions { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+  .mobile-panels { display: none; }
 
   /* ---------- Composer ---------- */
   #composer { flex: none; margin: 0; padding: 8px max(20px, calc((100% - 840px) / 2)) 12px; background: var(--panel); border-top: 1px solid var(--border); position: relative; }
@@ -454,12 +458,15 @@
   .select-trigger .select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .select-trigger .chev { width: 13px; height: 13px; color: var(--muted); transition: transform .18s ease; }
   .select-trigger[aria-expanded="true"] .chev { transform: rotate(180deg); }
-  .select-menu { position: fixed; z-index: 10000; min-width: 150px; max-width: min(440px, calc(100vw - 24px)); padding: 5px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; opacity: 0; transform: translateY(-5px) scale(.97); transform-origin: top center; transition: opacity .15s ease, transform .17s cubic-bezier(.2, .8, .3, 1.08); will-change: opacity, transform; }
-  .select-menu.up { transform-origin: bottom center; transform: translateY(5px) scale(.97); }
-  .select-menu.open { opacity: 1; transform: translateY(0) scale(1); }
+  .select-menu { position: fixed; z-index: 10000; min-width: 150px; max-width: min(440px, calc(100vw - 24px)); padding: 5px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; opacity: 0; transform: scale(.98); transform-origin: var(--menu-origin, top center); pointer-events: none; }
+  .select-menu[data-pointer] { transition: opacity 100ms ease, transform 100ms var(--ease-out); }
+  .select-menu.open { opacity: 1; transform: none; pointer-events: auto; }
+  .select-menu[data-pointer].open { transition-duration: 150ms; }
+  .select-trigger[data-keyboard] .chev { transition: none; }
+  @starting-style {
+    .select-menu[data-pointer].open { opacity: 0; transform: scale(.98); }
+  }
   .select-option { display: flex; align-items: center; gap: 7px; padding: 7px 9px; border-radius: var(--radius-sm); font-size: 12.5px; line-height: 1.45; color: var(--text); cursor: pointer; }
-  .select-menu.open .select-option { animation: selectItemIn .2s ease both; animation-delay: calc(var(--i) * 14ms); }
-  @keyframes selectItemIn { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
   .select-option.active { background: var(--surface-hover); }
   .select-option.selected { background: var(--accent-soft); color: var(--accent); font-weight: 550; }
   .select-option .check { width: 13px; height: 13px; opacity: 0; }
@@ -624,12 +631,17 @@
 </header>
 
 <main>
-  <div class="sidebar">
+  <nav class="mobile-panels" aria-label="工作台面板">
+    <button type="button" class="ghost" id="mobileConversation" aria-controls="chat" aria-current="true">对话</button>
+    <button type="button" class="ghost" data-mobile-panel="assets" aria-controls="assetsRail" aria-expanded="false">数据库资产</button>
+    <button type="button" class="ghost" data-mobile-panel="context" aria-controls="analysisContext" aria-expanded="false">分析上下文</button>
+  </nav>
+  <div class="sidebar" id="assetsRail">
     <section class="panel asset-panel" aria-labelledby="assetTitle">
       <div class="panel-heading asset-heading">
         <h2 id="assetTitle">数据库资产</h2>
         <button type="button" class="ghost" id="btnNewGroup" title="添加分组" aria-label="添加分组"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h4l2 2.5h7A2.5 2.5 0 0 1 21 10v7.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5Z" /><path d="M12 10.5v6M9 13.5h6" /></svg></button>
-        <button type="button" class="ghost" id="btnNewConnection" title="添加数据库连接" aria-label="添加数据库连接"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button>
+        <button type="button" class="ghost press-feedback" id="btnNewConnection" title="添加数据库连接" aria-label="添加数据库连接"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button>
         <button type="button" class="ghost" id="btnToggleAssets" aria-controls="assetSearch assetList" aria-expanded="true" aria-label="收起资产侧栏" title="收起资产侧栏"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg></button>
       </div>
       <input type="search" id="assetSearch" aria-label="搜索连接和会话" placeholder="搜索连接和会话" />
@@ -798,7 +810,7 @@
 
   <section class="panel" id="chat">
     <div class="chat-heading">
-      <div class="chat-heading-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5Z" /></svg><h2 class="chat-title-text" id="chatTitle" data-empty="true">分析对话</h2></div>
+      <div class="chat-heading-main"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5Z" /></svg><h2 class="chat-title-text" id="chatTitle" tabindex="-1" data-empty="true">分析对话</h2></div>
       <div class="chat-heading-actions">
         <div class="session-toolbar" id="sessionToolbar" hidden>
           <button type="button" class="ghost" id="btnReconnect" hidden>恢复分析</button>
@@ -813,8 +825,12 @@
       <div class="empty-state" id="welcome">
         <div class="empty-mark" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M4 19V9m8 10V4m8 15v-7M2 22h20" /><path d="m16 5 2-3 2 3m-2-3v6" /></svg></div>
         <h3>从一个好问题开始</h3>
-        <p class="empty-description">用自然语言描述你想了解的业务。<br />Agent 会探索数据、编写 SQL，将结果整理成清晰的分析与图表。</p>
-        <div class="prompt-grid">
+        <p class="empty-description" id="welcomeDescription">添加数据库连接后，即可用自然语言提问。</p>
+        <div class="welcome-actions" id="welcomeActions">
+          <button class="primary press-feedback" type="button" id="welcomeOpenHistory" hidden>打开最近会话</button>
+          <button class="primary press-feedback" type="button" id="welcomeConnect">添加数据库</button>
+        </div>
+        <div class="prompt-grid" id="welcomePrompts" hidden>
           <button class="prompt-card" data-prompt="帮我了解当前数据库：梳理核心业务表、表之间的关系和可用于分析的关键指标。">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><path d="M14 17.5h7m-3.5-3.5v7" /></svg>
             <strong>了解数据全貌</strong><span>梳理业务表与关键指标</span>
@@ -828,7 +844,6 @@
             <strong>发现异常信号</strong><span>定位波动，寻找背后原因</span>
           </button>
         </div>
-        <p class="empty-footnote">从左侧选择数据库或打开已有会话。</p>
       </div>
     </div>
     <div id="composer">
@@ -844,7 +859,7 @@
         <div class="composer-input-row">
           <label for="goal" class="sr-only">分析目标</label>
           <textarea id="goal" rows="1" maxlength="20000" aria-controls="tablePicker" aria-autocomplete="list" placeholder="描述你的分析问题，输入 @ 引用数据表…"></textarea>
-          <button type="button" class="primary" id="btnSend" disabled title="Enter 发送，Shift + Enter 换行">发送<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 14 0m-6-6 6 6-6 6" /></svg></button>
+          <button type="button" class="primary press-feedback" id="btnSend" disabled title="Enter 发送，Shift + Enter 换行">发送<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 14 0m-6-6 6 6-6 6" /></svg></button>
           <button type="button" class="ghost" id="btnCancel" disabled hidden>■ 停止</button>
         </div>
       </div>
@@ -1038,7 +1053,28 @@ const diagrams = createDiagramViewer({ api, state, authHeaders, openResult, open
       focus();
     };
   } });
-const workbench = initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport, openSource: openSqlSource, diagrams });
+const layout = document.querySelector("main");
+const mobilePanels = [...layout.querySelectorAll(".mobile-panels [data-mobile-panel]")];
+const mobileConversation = $("mobileConversation");
+const mobileWorkspace = matchMedia("(max-width: 760px)");
+function setMobilePanel(panel = "") {
+  const previous = layout.dataset.mobilePanel;
+  layout.dataset.mobilePanel = panel;
+  mobileConversation.setAttribute("aria-current", String(!panel));
+  for (const button of mobilePanels) button.setAttribute("aria-expanded", String(button.dataset.mobilePanel === panel));
+  return previous && mobileWorkspace.matches;
+}
+for (const button of mobilePanels) button.onclick = () => {
+  const panel = button.dataset.mobilePanel;
+  setMobilePanel(layout.dataset.mobilePanel === panel ? "" : panel);
+};
+mobileConversation.onclick = () => setMobilePanel();
+mobileWorkspace.addEventListener("change", () => setMobilePanel());
+document.body.append($("connectionDialog"));
+const workbench = initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport, openSource: openSqlSource, diagrams,
+  onCompose: () => setMobilePanel(),
+  onCatalogReveal: () => { if (mobileWorkspace.matches) setMobilePanel("context"); },
+});
 // Both rails resize from their seam; the collapse toggles stay the shortcut to 0-width.
 initRailResize({ main: document.querySelector("main") });
 const renderProcessEvent = createProcessRenderer({ escapeHtml, renderMarkdown, openResult, statusNote });
@@ -1059,6 +1095,12 @@ const assets = initAssets({
   onMoveToGroup: (profile, group) => void moveConnectionToGroup(profile, group).catch((error) => setAnalysisStatus(error.message, true)),
 });
 const welcome = $("welcome");
+const welcomeDescription = $("welcomeDescription");
+const welcomeActions = $("welcomeActions");
+const welcomePrompts = $("welcomePrompts");
+const welcomeOpenHistory = $("welcomeOpenHistory");
+const welcomeConnect = $("welcomeConnect");
+welcomeOpenHistory.onclick = () => { if (state.sessions[0]) void openSession(state.sessions[0].session_id); };
 let pendingSessionId = null;
 const composerContext = initComposerContext({ api, state });
 let recoveringSessionId = null;
@@ -1363,7 +1405,29 @@ function profileEntry(entry) {
   return { ...entry.config, ref: entry.ref || `profile:${entry.id}`, id: entry.id, name: entry.name, group: entry.group, hasSecret: entry.hasSecret };
 }
 
+function renderWelcome() {
+  const hasHistory = state.sessions.length > 0;
+  const hasConnections = state.sharedAssets.length > 0 || readProfiles().length > 0;
+  welcomePrompts.hidden = !state.sessionReady;
+  welcomeActions.hidden = state.sessionReady;
+  welcomeOpenHistory.hidden = !hasHistory;
+  welcomeConnect.textContent = hasConnections ? "选择数据库" : "添加数据库";
+  welcomeConnect.classList.toggle("primary", !hasHistory);
+  welcomeConnect.onclick = hasConnections ? chooseDatabase : () => openConnectionEditor();
+  welcomeDescription.textContent = state.sessionReady
+    ? "选择一个示例，或输入你想了解的业务问题。"
+    : hasHistory ? "继续最近一次分析，或选择数据库开始新分析。"
+    : "连接数据库后，即可用自然语言提问。";
+}
+
+function chooseDatabase() {
+  if (mobileWorkspace.matches) setMobilePanel("assets");
+  else if (layout.classList.contains("assets-collapsed")) $("btnToggleAssets").click();
+  $("assetSearch").focus();
+}
+
 function renderAssets() {
+  renderWelcome();
   assets.update([...readProfiles(), ...state.sharedAssets], state.sessions, {
     selected: state.sessionId,
     unreadSessions: state.unreadSessions,
@@ -1459,6 +1523,7 @@ async function createSessionFromProfile(profile, chooseContexts = false) {
     if (!session) { setAnalysisStatus(""); return; }
     // A slow connection should not pull the user away from another session they have opened.
     if (version === sessionViewVersion && !pendingSessionId) {
+      setMobilePanel();
       const entry = profile.id && !profile.localOnly ? { ...session, connection_profile_id: profile.id } : session;
       if (!state.sessions.some((item) => item.session_id === entry.session_id)) state.sessions.unshift(entry);
       showSession(entry, []);
@@ -1820,7 +1885,7 @@ function askHostKeyTrust(hop, options = {}) {
   $("sshTrustStored").textContent = options.previous || "—";
   $("sshTrust").hidden = false;
   // The panel sits deep in the connection form: bring it where the click came from.
-  $("sshTrust").scrollIntoView?.({ block: "center", behavior: "smooth" });
+  $("sshTrust").scrollIntoView?.({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   $("btnSshTrust").focus?.();
   return new Promise((resolve) => { sshTrustResolver = resolve; });
 }
@@ -1986,7 +2051,11 @@ $("btnSession").onclick = async () => {
     const { session } = await api(path, { method: "POST", body: connectionRequest() });
     dialog.close();
     if (resumeId) await openSession(resumeId);
-    else showSession(session, []);
+    else {
+      setMobilePanel();
+      showSession(session, []);
+      $("goal").focus();
+    }
     void loadHistory();
   } catch (error) {
     if (resumeId && state.sessionId === resumeId && !pendingSessionId && error.code === "RECONNECT_MODEL_REQUIRED") {
@@ -2014,6 +2083,7 @@ function applySession(session) {
   state.title = session.title || null;
   state.sessionReady = session.status === "ready";
   setConnectionBadge(session);
+  renderWelcome();
   $("sessionToolbar").hidden = false;
   $("btnReconnect").hidden = state.sessionReady;
   $("btnResumeModel").hidden = true;
@@ -3212,8 +3282,7 @@ document.querySelectorAll(".tab").forEach((tab) => {
 
 // The dropdown covers the page, so Escape has to be able to dismiss it.
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
-  if (document.querySelector('.select-menu.open')) return;
+  if (event.key !== "Escape" || event.defaultPrevented || document.querySelector("dialog:modal")) return;
   if ($("drawer").classList.contains("open")) {
     $("drawer").classList.remove("open");
     return;
@@ -3223,7 +3292,14 @@ document.addEventListener("keydown", (event) => {
     const panel = $(id);
     if (panel && !panel.hidden) { panel.hidden = true; closed = true; }
   }
-  if (!closed) return;
+  if (!closed) {
+    if (mobileWorkspace.matches && layout.dataset.mobilePanel) {
+      const trigger = mobilePanels.find((button) => button.dataset.mobilePanel === layout.dataset.mobilePanel);
+      setMobilePanel();
+      trigger?.focus();
+    }
+    return;
+  }
   document.querySelectorAll(".tab").forEach((tab) => tab.setAttribute("aria-expanded", "false"));
   syncSystemPanel();
 });
@@ -3401,6 +3477,7 @@ async function deleteHistorySession(session) {
       $("btnReconnect").hidden = $("btnResumeModel").hidden = $("btnClose").hidden = true;
       $("sessionInfo").innerHTML = '<span class="k">当前状态</span><span>等待建立连接</span>';
       setConnectionBadge(null);
+      renderWelcome();
       clearTitleState();
     }
     await loadHistory();
@@ -3415,6 +3492,8 @@ function showSession(session, tasks) {
   state.sessionId = session.session_id;
   state.hasConversation = tasks.length > 0 || Boolean(session.current_task_id);
   const answers = new Map(tasks.map(task => [task.id, task.answer]));
+  let latestAnswer;
+  const pendingFigures = [];
   function showUserTurn(task) {
     addMessage("user", { text: task.goal, taskId: task.id, replyExcerpt: answers.get(task.context?.reply_to) });
   }
@@ -3422,6 +3501,7 @@ function showSession(session, tasks) {
     if (task.id === session.current_task_id) continue;
     showUserTurn(task);
     const body = addMessage("assistant", { taskId: task.id, text: task.answer || "" });
+    latestAnswer = body.parentElement;
     body.replaceChildren();
     body.dataset.evidenceTask = task.id;
     const evidence = sqlEvidenceAction(session.session_id, task.id, task.goal);
@@ -3443,8 +3523,10 @@ function showSession(session, tasks) {
     });
     diagrams.attachTask(body, task);
     if (task.error) body.append(taskErrorNote(task.error));
-    for (const artifactId of task.artifacts || []) void renderArtifactInto(body, artifactId);
-    for (const resultId of task.business_results ?? []) void renderBusinessReport(body, resultId);
+    for (const artifactId of task.artifacts || []) {
+      pendingFigures.push(renderArtifactInto(body, artifactId, { followBottom: Boolean(session.current_task_id) }));
+    }
+    for (const resultId of task.business_results ?? []) pendingFigures.push(renderBusinessReport(body, resultId));
   }
   state.taskId = session.current_task_id || null;
   applySession(session);
@@ -3470,20 +3552,31 @@ function showSession(session, tasks) {
   const previous = state.sessions.find((item) => item.session_id === session.session_id);
   if (previous) Object.assign(previous, session);
   renderAssets();
-  // Enter at the latest message, regardless of where the previous session was scrolled.
+  // Live turns follow output. Completed turns start at the most recent answer.
   const messages = $("messages");
-  messages.scrollTop = messages.scrollHeight;
-  const initialScrollTop = messages.scrollTop;
-  requestAnimationFrame(() => {
-    // Finish after layout, but never override a newer session or an intentional scroll up.
-    if (version !== sessionViewVersion || state.sessionId !== session.session_id || messages.scrollTop !== initialScrollTop) return;
-    messages.scrollTop = messages.scrollHeight;
-  });
+  const position = () => {
+    if (state.taskId || !latestAnswer) messages.scrollTop = messages.scrollHeight;
+    else messages.scrollTop += latestAnswer.getBoundingClientRect().top - messages.getBoundingClientRect().top
+      - (parseFloat(getComputedStyle(messages).paddingTop) || 0);
+  };
+  position();
+  let expectedScrollTop = messages.scrollTop;
+  const settlePosition = () => {
+    // Finish after layout and slow figures only while the original scroll position is still in use.
+    if (version !== sessionViewVersion || state.sessionId !== session.session_id || messages.scrollTop !== expectedScrollTop) return;
+    position();
+    expectedScrollTop = messages.scrollTop;
+  };
+  requestAnimationFrame(settlePosition);
+  if (!state.taskId && pendingFigures.length) {
+    void Promise.allSettled(pendingFigures).then(() => requestAnimationFrame(settlePosition));
+  }
 }
 
 async function openSession(id) {
   const version = ++sessionViewVersion;
   pendingSessionId = id;
+  if (setMobilePanel()) $("chatTitle").focus({ preventScroll: true });
   composer.update();
   setAnalysisStatus("正在载入会话…");
   // 清除未读标记
@@ -3547,6 +3640,7 @@ const selectSync = new WeakMap();
 }
 const selectMenu = document.createElement("div");
 selectMenu.className = "select-menu";
+selectMenu.id = "console-select-options";
 selectMenu.setAttribute("role", "listbox");
 selectMenu.hidden = true;
 document.body.appendChild(selectMenu);
@@ -3564,7 +3658,9 @@ function enhanceSelect(select) {
   const trigger = document.createElement("button");
   trigger.type = "button";
   trigger.className = "select-trigger";
+  trigger.setAttribute("role", "combobox");
   trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-controls", selectMenu.id);
   trigger.setAttribute("aria-expanded", "false");
   trigger.innerHTML = '<span class="select-value"></span>' +
     '<svg class="icon chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>';
@@ -3590,9 +3686,9 @@ function enhanceSelect(select) {
   // value setter above. Both paths refresh the trigger.
   new MutationObserver(sync).observe(select, { childList: true, subtree: true, characterData: true, attributes: true });
   select.addEventListener("change", sync);
-  trigger.addEventListener("click", () => {
-    if (openSelect === select) closeSelectMenu();
-    else openSelectMenu(select, trigger);
+  trigger.addEventListener("click", (event) => {
+    if (openSelect === select) closeSelectMenu(event.detail === 0);
+    else openSelectMenu(select, trigger, event.detail > 0);
   });
   trigger.addEventListener("keydown", (event) => {
     const open = openSelect === select;
@@ -3602,23 +3698,26 @@ function enhanceSelect(select) {
       setActive(activeIndex + (event.key === "ArrowDown" ? 1 : -1));
     } else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      if (open) commitActive();
+      if (open) commitActive(true);
       else openSelectMenu(select, trigger);
     } else if (event.key === "Home" || event.key === "End") {
       if (open) { event.preventDefault(); setActive(event.key === "Home" ? 0 : select.options.length - 1); }
-    } else if ((event.key === "Escape" || event.key === "Tab") && open) {
-      closeSelectMenu();
+    } else if (event.key === "Tab" && open) {
+      closeSelectMenu(true);
     }
   });
   sync();
 }
 
-function openSelectMenu(select, trigger) {
+function openSelectMenu(select, trigger, pointer = false) {
   closeSelectMenu(true);
   clearTimeout(menuHideTimer);
   openSelect = select;
   openTrigger = trigger;
 
+  selectMenu.toggleAttribute("data-pointer", pointer);
+  trigger.toggleAttribute("data-keyboard", !pointer);
+  selectMenu.removeAttribute("aria-hidden");
   // Check if trigger is inside a dialog and append menu to it for proper stacking
   const parentDialog = trigger.closest('dialog');
   const currentParent = selectMenu.parentElement;
@@ -3633,11 +3732,11 @@ function openSelectMenu(select, trigger) {
   selectMenu.innerHTML = [...select.options].map((option, index) =>
     '<div class="select-option' + (index === select.selectedIndex ? " selected" : "") + (option.disabled ? " disabled" : "") + '" role="option"' + (option.disabled ? ' aria-disabled="true"' : "") +
       ' id="select-opt-' + index + '" data-index="' + index + '" aria-selected="' + (index === select.selectedIndex) + '"' +
-      ' style="--i:' + Math.min(index, 10) + '"' + (option.title ? ' title="' + escapeHtml(option.title) + '"' : "") + '>' +
+      (option.title ? ' title="' + escapeHtml(option.title) + '"' : "") + '>' +
       '<svg class="icon check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 13 4 4 10-10" /></svg>' +
       '<span class="opt-label">' + escapeHtml(option.textContent) + "</span></div>").join("");
   selectMenu.hidden = false;
-  selectMenu.classList.remove("open", "up");
+  selectMenu.classList.remove("open");
   selectMenu.style.maxHeight = "none";
   selectMenu.style.minWidth = Math.round(trigger.getBoundingClientRect().width) + "px";
   const rect = trigger.getBoundingClientRect();
@@ -3649,13 +3748,13 @@ function openSelectMenu(select, trigger) {
   const maxHeight = Math.max(120, Math.min(320, up ? above : below));
   selectMenu.style.maxHeight = maxHeight + "px";
   const height = Math.min(natural, maxHeight);
-  selectMenu.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)) + "px";
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+  const origin = Math.max(0, Math.min(width, rect.left + rect.width / 2 - left));
+  selectMenu.style.left = left + "px";
+  selectMenu.style.setProperty("--menu-origin", origin + "px " + (up ? "bottom" : "top"));
   selectMenu.style.top = (up ? rect.top - height - 4 : rect.bottom + 4) + "px";
-  selectMenu.classList.toggle("up", up);
   trigger.setAttribute("aria-expanded", "true");
   setActive(select.selectedIndex >= 0 ? select.selectedIndex : 0);
-  // Flush the collapsed state so the opening transition runs even when rAF is throttled.
-  void selectMenu.offsetHeight;
   selectMenu.classList.add("open");
 }
 
@@ -3663,14 +3762,19 @@ function closeSelectMenu(immediate) {
   if (openTrigger) {
     openTrigger.setAttribute("aria-expanded", "false");
     openTrigger.removeAttribute("aria-activedescendant");
+    if (immediate) openTrigger.dataset.keyboard = "";
   }
   openSelect = null;
   openTrigger = null;
   activeIndex = -1;
   selectMenu.classList.remove("open");
+  selectMenu.setAttribute("aria-hidden", "true");
   clearTimeout(menuHideTimer);
-  if (immediate) { selectMenu.hidden = true; return; }
-  menuHideTimer = setTimeout(() => { if (!openSelect) selectMenu.hidden = true; }, 180);
+  if (immediate || !selectMenu.hasAttribute("data-pointer") || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    selectMenu.hidden = true;
+    return;
+  }
+  menuHideTimer = setTimeout(() => { if (!openSelect) selectMenu.hidden = true; }, 100);
 }
 
 function setActive(index) {
@@ -3691,13 +3795,13 @@ function setActive(index) {
   openTrigger?.setAttribute("aria-activedescendant", "select-opt-" + activeIndex);
 }
 
-function commitActive() {
+function commitActive(immediate = false) {
   if (!openSelect || activeIndex < 0) return;
   const select = openSelect;
   const option = select.options[activeIndex];
   if (option?.disabled) return;
   const trigger = openTrigger;
-  closeSelectMenu();
+  closeSelectMenu(immediate);
   trigger?.focus();
   if (option && select.value !== option.value) {
     select.value = option.value;
@@ -3719,8 +3823,13 @@ document.addEventListener("pointerdown", (event) => {
   closeSelectMenu();
 });
 document.addEventListener("keydown", (event) => {
-  if (openSelect && event.key === "Escape") { const trigger = openTrigger; closeSelectMenu(); trigger?.focus(); }
-});
+  if (!openSelect || event.key !== "Escape") return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  const trigger = openTrigger;
+  closeSelectMenu(true);
+  trigger?.focus();
+}, true);
 window.addEventListener("resize", () => closeSelectMenu(true));
 window.addEventListener("scroll", (event) => {
   if (!openSelect || selectMenu.contains(event.target)) return;
