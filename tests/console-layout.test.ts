@@ -182,6 +182,8 @@ function historyHarness() {
       rendered.push(body); height += who === "assistant" ? 500 : 100; return body;
     },
     renderMarkdown: (text: string) => text,
+    renderAnswerView() {},
+    splitAnswerEvidence: (text: string) => ({ copy: text }),
     renderAnswer(node: any, source: string) { node.innerHTML = source; }, attachResultEvidence() {}, openResult() {},
     diagrams: { attachTask() {} },
     applySession() {}, renderAssets() {}, streamTask() {}, sqlEvidenceAction() {},

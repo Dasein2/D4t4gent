@@ -168,8 +168,11 @@ export function answerRepairPrompt(check: AnswerCheck): string {
 }
 
 const valueRefs = /\bres_[a-z0-9]{8,40}#row=\d{1,8}&col=\d{1,4}\b|\bart_[a-z0-9]{8,32}#(?:cell\[[^\]\s]+\]|row=\d+\b)/g;
-export const answerValueRefs = (text: string) => text.match(valueRefs) ?? [];
-export const replaceAnswerValueRefs = (text: string, value: (ref: string) => string) => text.replace(valueRefs, value);
+const fencedBlocks = /^ {0,3}(\x60{3,}|~{3,})([^\r\n\x60~]*)\r?\n[\s\S]*?(?:^ {0,3}\1[\x60~]*[ \t]*(?=\r?$)|(?![\s\S]))/gm;
+const withoutAnswerView = (text: string) => text.replace(fencedBlocks, (block, _fence, info: string) =>
+  info.trim().split(/\s+/)[0]?.toLowerCase() === "d4t4-view" ? "" : block);
+export const answerValueRefs = (text: string) => withoutAnswerView(text).match(valueRefs) ?? [];
+export const replaceAnswerValueRefs = (text: string, value: (ref: string) => string) => withoutAnswerView(text).replace(valueRefs, value);
 
 export function sameAnswerApartFromRefs(original: string, repaired: string): boolean {
   const wording = (text: string) => text.replace(valueRefs, "").replace(bareValueId, "")

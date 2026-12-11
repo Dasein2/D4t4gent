@@ -2,10 +2,10 @@
 const sqlLanguages = new Set(["sql", "mysql", "postgres", "postgresql", "sqlite", "doris", "starrocks", "hive", "spark"]);
 export function splitAnswerEvidence(source) {
   const lines = String(source || "").replace(/\r\n?/g, "\n").split("\n");
-  const prose = [], sql = [];
+  const prose = [], sql = [], views = [], copy = [];
   for (let i = 0; i < lines.length; i++) {
     const open = /^ {0,3}(`{3,}|~{3,})([^`~]*)$/.exec(lines[i]);
-    if (!open) { prose.push(lines[i]); continue; }
+    if (!open) { prose.push(lines[i]); copy.push(lines[i]); continue; }
     const block = [lines[i]], code = [], lang = open[2].trim().toLowerCase().split(/\s+/)[0];
     const close = new RegExp("^ {0,3}" + open[1][0] + "{" + open[1].length + ",}\\s*$");
     for (i++; i < lines.length; i++) {
@@ -14,13 +14,19 @@ export function splitAnswerEvidence(source) {
       code.push(lines[i]);
     }
     const isSql = sqlLanguages.has(lang) || (!lang && /^\s*(select|with|show|describe|desc|explain)\b/i.test(code.join("\n")));
-    (isSql ? sql : prose).push(block.join("\n"));
+    if (lang === "d4t4-view") {
+      if (i < lines.length) views.push(code.join("\n"));
+    } else {
+      const content = block.join("\n");
+      (isSql ? sql : prose).push(content);
+      copy.push(content);
+    }
   }
-  return { answer: prose.join("\n").trim(), sql };
+  return { answer: prose.join("\n").trim(), sql, copy: copy.join("\n").trim(), view: views.length === 1 ? views[0] : undefined };
 }
 
 /** No model HTML is trusted; renderMarkdown must escape its inputs. Original text remains copyable. */
-export function renderAnswer(node, source, { renderMarkdown, status = "succeeded", saveSql, error }) {
+export function renderAnswer(node, source, { renderMarkdown, renderView, status = "succeeded", saveSql, error }) {
   const parts = splitAnswerEvidence(source);
   node.replaceChildren();
   node.className = "text final";
@@ -35,6 +41,10 @@ export function renderAnswer(node, source, { renderMarkdown, status = "succeeded
     const lead = prose.querySelector("p");
     if (lead) lead.classList.add("answer-lead");
     node.append(prose);
+  }
+  if (status === "succeeded" && parts.view && renderView) {
+    const view = renderView(parts.view, parts.answer);
+    if (view) node.append(view);
   }
   if (parts.sql.length) {
     const details = document.createElement("details"); details.className = "answer-sql";
