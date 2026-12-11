@@ -79,6 +79,7 @@ export async function summarize(store: ResultStore, meta: ResultMeta, limits: An
       truncated: meta.truncated,
       executed_at: meta.createdAt,
       timezone: meta.timezone ?? "unspecified",
+      ...(meta.synthetic ? { synthetic: true } : {}),
       scope: "stored result only; not source-table statistics or data watermark",
       columns: stats.map((s) => {
         s.sample.sort((a, b) => a - b);
@@ -114,7 +115,7 @@ export async function localSqlInProcess(
   meta: ResultMeta,
   sql: string,
   limits: AnalysisOptions,
-  options: { taskId?: string; allowPartial?: boolean; outputId?: string } = {},
+  options: { taskId?: string; allowPartial?: boolean; outputId?: string; reuseKey?: string; deferPublish?: boolean } = {},
 ) {
   checkLocalSize(meta.rowCount, meta.bytes, limits);
   if (meta.truncated !== "none" && !options.allowPartial)
@@ -203,7 +204,7 @@ export async function localSqlInProcess(
         checkLocalSize(precise.rows.length, bytes, outputLimits);
         await writer.append(row);
       }
-      const output = await writer.finish(meta.truncated, Date.now() - started);
+      const output = await writer.finish(meta.truncated, Date.now() - started, !options.deferPublish);
       output.lineage = {
         parent_result_id: meta.id,
         operation: "local_sql",
@@ -214,10 +215,13 @@ export async function localSqlInProcess(
       };
       output.timezone = meta.timezone;
       output.privacy = meta.privacy;
+      output.synthetic = meta.synthetic;
+      output.reuseKey = options.reuseKey;
       output.warnings = [
         "Computed from stored rows only; numeric columns preserve decimal text. This is not a fresh source query.",
+        ...(meta.synthetic ? ["Contains simulated data; disclose the simulation in evidence review."] : []),
       ];
-      await store.saveMeta(output);
+      if (!options.deferPublish) await store.saveMeta(output);
       return output;
     } catch (error) {
       await writer.abort((error as Error).message);
@@ -236,7 +240,7 @@ export function localSql(
   meta: ResultMeta,
   sql: string,
   limits: AnalysisOptions,
-  options: { taskId?: string; allowPartial?: boolean } = {},
+  options: { taskId?: string; allowPartial?: boolean; reuseKey?: string; authorize?: () => Promise<void> } = {},
 ): Promise<ResultMeta> {
   validateLocalSql(sql);
   checkLocalSize(meta.rowCount, meta.bytes, limits);
@@ -294,13 +298,34 @@ export function localSql(
         if (raw.error) done(new AppError(raw.error.code ?? "RESULT_FAILED", raw.error.message, raw.error.details));
         else done(undefined, raw.result);
       });
-      child.send({ root: store.directory, meta, sql, limits, options: { ...options, outputId } });
+      const { taskId, allowPartial, reuseKey } = options;
+      child.send({ root: store.directory, meta, sql, limits, options: {
+        taskId, allowPartial, reuseKey, outputId, deferPublish: Boolean(options.authorize),
+      } });
     });
   const serialized = () =>
     store.serializeWrite(meta.sessionId, async () => {
       if (!(await store.get(meta.id)))
         throw new AppError("RESULT_NOT_FOUND", "Input result was removed while local analysis was queued");
-      return run();
+      await options.authorize?.();
+      if (options.reuseKey) {
+        const cached = await store.findReusable(meta.sessionId, options.reuseKey, limits.resultCacheTtlMs);
+        if (cached) {
+          await options.authorize?.();
+          return cached;
+        }
+      }
+      const result = await run();
+      try {
+        if (options.authorize) {
+          await options.authorize();
+          store.publishMeta(result);
+        }
+      } catch (error) {
+        await Promise.all([rm(store.metaPath(result.id), { force: true }), rm(store.dataPath(result.id), { force: true })]);
+        throw error;
+      }
+      return result;
     });
   const next = localTail.then(serialized, serialized).finally(() => {
     queued--;

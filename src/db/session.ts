@@ -5,7 +5,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { sharedSourceError, sourceError } from "./source-errors.js";
 import { classifySourceRequests, observeSourceRequests, withSourceAccess, type SourceRequest } from "./source-operations.js";
 import type { SharedConnectionAccess } from "./shared-assets.js";
-import { compileResultOperation, type ResultOperation } from "../analysis/operations.js";
+import type { ResultOperation } from "../analysis/operations.js";
+import { computeSavedResult, workspaceCacheKey } from "../analysis/analytics-sdk.js";
+import { assertWorkspaceResult } from "../analysis/workspace.js";
 import { analysisOptions } from "../analysis/options.js";
 import { TtlCache } from "../analysis/cache.js";
 import { MetadataPool } from "../analysis/pool.js";
@@ -425,13 +427,33 @@ export class DbSession {
         const settings = analysisOptions(this.app);
         const key = JSON.stringify([sql, options.maxRows ?? this.app.budgets.maxResultRows]);
         const reusable = guard.kind === "select" && reusableSql(sql, this.engineProfile.dialect);
-        if (options.reuse && reusable) {
-          const hit = this.queryCache.get(key);
-          if (hit && Date.now() - hit.at < settings.resultCacheTtlMs) {
-            const meta = await this.results.get(hit.id);
-            if (meta && !meta.error) {
-              await this.audit({ action: "query_cache_hit", outcome: "ok", result_id: meta.id });
-              return { ...meta, cached: true, cacheAgeMs: Date.now() - hit.at };
+        const workspace = this.app.analysisWorkspace;
+        const ordinary = !options.business && !options.planKey && !options.skipPreflight && !options.assertPlanActive;
+        const durableKey = workspace && ordinary && reusable && !this.capabilities.workspaceName
+          ? workspaceCacheKey("source", [1, key, this.config.engine, this.config.database, this.config.user,
+            this.config.timezone, this.shared?.ref, this.shared?.version, this.allowedScopes, settings.masking])
+          : undefined;
+        if (options.reuse && reusable && (!workspace || ordinary)) {
+          if (options.signal?.aborted) throw new AppError("QUERY_CANCELLED", "Query cancelled before reuse");
+          this.assertAssetAccess();
+          if (durableKey) {
+            const cached = await this.results.findReusable(this.id, durableKey, settings.resultCacheTtlMs);
+            if (options.signal?.aborted) throw new AppError("QUERY_CANCELLED", "Query cancelled before reuse");
+            this.assertAssetAccess();
+            if (cached) {
+              await this.audit({ action: "query_cache_hit", outcome: "ok", result_id: cached.id });
+              this.assertAssetAccess();
+              return cached;
+            }
+          } else {
+            const hit = this.queryCache.get(key);
+            if (hit && Date.now() - hit.at < settings.resultCacheTtlMs) {
+              const meta = await this.results.get(hit.id);
+              if (meta && !meta.error && (!workspace || (!meta.business && meta.truncated === "none"))) {
+                this.assertAssetAccess();
+                await this.audit({ action: "query_cache_hit", outcome: "ok", result_id: meta.id });
+                return { ...meta, cached: true, cacheAgeMs: Date.now() - hit.at };
+              }
             }
           }
         }
@@ -533,14 +555,18 @@ export class DbSession {
           meta.warnings = [...warnings, ...stats.warnings];
           meta.timezone = options.business?.timezone ?? this.config.timezone;
           meta.business = options.business;
+          if (this.shared?.version !== undefined) {
+            meta.sourceAsset = { ref: this.shared.ref, version: this.shared.version };
+          }
           meta.privacy = {
             masked_columns: meta.columns
               .filter((c) => settings.masking.some((r) => r.column.toLowerCase() === c.name.toLowerCase()))
               .map((c) => c.name),
             boundary: "output-name-defense-in-depth",
           };
+          if (durableKey && meta.truncated === "none") meta.reuseKey = durableKey;
           await this.results.saveMeta(meta);
-          if (reusable) {
+          if (reusable && (!workspace || ordinary)) {
             this.queryCache.set(key, { id: meta.id, at: Date.now() });
             if (this.queryCache.size > 128) this.queryCache.delete(this.queryCache.keys().next().value!);
           }
@@ -819,13 +845,27 @@ export class DbSession {
 
   async resultSql(id: string, sql: string, allowPartial = false, taskId?: string) {
     const meta = await ownedResult(this.results, id, this.id);
-    return this.measure("local", () => localSql(this.results, meta, sql, analysisOptions(this.app), { allowPartial, taskId }));
+    return this.measure("local", () => localSql(this.results, meta, sql, analysisOptions(this.app), {
+      allowPartial, taskId, authorize: this.localAuthorization(id),
+    }));
   }
 
   async resultCompute(id: string, operation: ResultOperation, taskId?: string) {
     const meta = await ownedResult(this.results, id, this.id);
-    const sql = compileResultOperation(meta, operation);
-    return this.measure("local", () => localSql(this.results, meta, sql, analysisOptions(this.app), { taskId }));
+    return this.measure("local", () => computeSavedResult(this.results, meta, operation, analysisOptions(this.app), {
+      taskId, reuse: this.app.analysisWorkspace, authorize: this.localAuthorization(id),
+    }));
+  }
+
+  private localAuthorization(id: string): (() => Promise<void>) | undefined {
+    const shared = this.shared;
+    if (!this.app.analysisWorkspace || !shared) return undefined;
+    return async () => {
+      shared.assert();
+      if (shared.version === undefined) throw new AppError("ASSET_CHANGED", "The shared asset version is unavailable");
+      await assertWorkspaceResult(this.results, this.id, id, { ref: shared.ref, version: shared.version });
+      shared.assert();
+    };
   }
 
   private get snapshots() {

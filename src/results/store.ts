@@ -1,9 +1,17 @@
-import { createReadStream, createWriteStream, existsSync } from "node:fs";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createReadStream, createWriteStream, existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import type { ColumnMeta } from "../db/engines/base.js";
+import { ResultBatches } from "./batches.js";
+
+export interface ExecutionLineage {
+  version: 2;
+  parents: { result_id: string; version: string; alias: string }[];
+  execution_id: string;
+  operation: "python";
+}
 
 export interface ResultMeta {
   id: string;
@@ -24,10 +32,19 @@ export interface ResultMeta {
   warnings?: string[];
   cached?: boolean;
   cacheAgeMs?: number;
+  reuseKey?: string;
   timezone?: string;
   business?: import("../business/types.js").BusinessEvidence;
   lineage?: { parent_result_id: string; operation: string; parameters?: unknown };
+  lineage_v2?: ExecutionLineage;
+  synthetic?: true;
+  sourceAsset?: { ref: string; version: number };
   privacy?: { masked_columns: string[]; boundary: "output-name-defense-in-depth" };
+}
+
+export function parentResultIds(meta: Pick<ResultMeta, "lineage" | "lineage_v2">): string[] {
+  return meta.lineage_v2?.parents.map(parent => parent.result_id)
+    ?? (meta.lineage ? [meta.lineage.parent_result_id] : []);
 }
 
 export interface ResultPage {
@@ -40,6 +57,8 @@ export interface ResultPage {
   truncated: ResultMeta["truncated"];
   createdAt: string;
   sql: string;
+  // Used by evidence review to distinguish synthetic observations from source facts.
+  synthetic?: true;
 }
 
 const META_SUFFIX = ".meta.json";
@@ -92,7 +111,7 @@ export class ResultWriter {
     }
   }
 
-  async finish(truncated: ResultMeta["truncated"], durationMs: number): Promise<ResultMeta> {
+  async finish(truncated: ResultMeta["truncated"], durationMs: number, publish = true): Promise<ResultMeta> {
     await this.close();
     const meta: ResultMeta = {
       id: this.id,
@@ -109,7 +128,7 @@ export class ResultWriter {
       preview: this.preview,
       previewRows: this.preview.length,
     };
-    await this.store.saveMeta(meta);
+    if (publish) await this.store.saveMeta(meta);
     return meta;
   }
 
@@ -143,6 +162,7 @@ export class ResultWriter {
 }
 
 export class ResultStore {
+  readonly batches: ResultBatches;
   private static readonly writes = new Map<string, Promise<unknown>>();
   /** Coordinates source and local writers in this single-process service so quotas cannot race. */
   serializeWrite<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
@@ -153,7 +173,9 @@ export class ResultStore {
     void settled.then(() => { if (ResultStore.writes.get(key) === settled) ResultStore.writes.delete(key); });
     return next;
   }
-  constructor(private readonly root: string) {}
+  constructor(private readonly root: string) {
+    this.batches = new ResultBatches(root);
+  }
   get directory() { return this.root; }
 
   dataPath(id: string): string {
@@ -183,19 +205,52 @@ export class ResultStore {
     await writeFile(this.metaPath(meta.id), JSON.stringify(meta, null, 2), "utf8");
   }
 
+  publishMeta(meta: ResultMeta): void {
+    const path = this.metaPath(meta.id);
+    const pending = path + ".pending";
+    try {
+      writeFileSync(pending, JSON.stringify(meta), { mode: 0o600, flag: "wx" });
+      renameSync(pending, path);
+    } finally {
+      rmSync(pending, { force: true });
+    }
+  }
+
+  async recoverLegacyWrites(olderThan = Date.now() - 15 * 60_000) {
+    const entries = await readdir(this.root, { withFileTypes: true }).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const result = /^(res_[a-f0-9]{20})\.(?:ndjson|meta\.json\.pending)$/.exec(entry.name);
+      if (!result || (entry.name.endsWith(DATA_SUFFIX) && existsSync(this.metaPath(result[1]!)))) continue;
+      const path = join(this.root, entry.name);
+      if ((await stat(path)).mtimeMs < olderThan) await rm(path, { force: true });
+    }
+  }
+
   async get(id: string): Promise<ResultMeta | undefined> {
     if (!/^res_[a-z0-9]{8,32}$/i.test(id)) return undefined;
     try {
       return JSON.parse(await readFile(this.metaPath(id), "utf8")) as ResultMeta;
     } catch {
-      return undefined;
+      return this.batches.getResult(id);
     }
+  }
+
+  private storedDataPath(meta: ResultMeta): string {
+    return meta.lineage_v2
+      ? this.batches.dataPath(meta.lineage_v2.execution_id, meta.id)
+      : this.dataPath(meta.id);
   }
 
   async read(id: string, offset: number, limit: number, cellLimit = 2_000): Promise<ResultPage | undefined> {
     const meta = await this.get(id);
     if (!meta) return undefined;
-    if (!existsSync(this.dataPath(id))) {
+    const path = this.storedDataPath(meta);
+    if (!existsSync(path)) {
+      if (meta.lineage_v2) throw new Error("Execution result data file is missing");
       return { ...meta, rows: meta.preview, offset: 0, nextOffset: null };
     }
     const rows: unknown[][] = [];
@@ -203,7 +258,7 @@ export class ResultStore {
     const max = Math.max(1, Math.min(1_000, limit));
     let index = 0;
     let nextOffset: number | null = null;
-    const input = createReadStream(this.dataPath(id));
+    const input = createReadStream(path);
     const reader = createInterface({ input, crlfDelay: Infinity });
     try {
       for await (const line of reader) {
@@ -234,6 +289,7 @@ export class ResultStore {
       truncated: meta.truncated,
       createdAt: meta.createdAt,
       sql: meta.sql,
+      ...(meta.synthetic ? { synthetic: true as const } : {}),
     };
   }
 
@@ -244,12 +300,14 @@ export class ResultStore {
   async *iterateRows(id: string): AsyncGenerator<unknown[]> {
     const meta = await this.get(id);
     if (!meta) return;
-    if (!existsSync(this.dataPath(id))) {
+    const path = this.storedDataPath(meta);
+    if (!existsSync(path)) {
+      if (meta.lineage_v2) throw new Error("Execution result data file is missing");
       if (meta.preview.length !== meta.rowCount) throw new Error(`Result ${id} data file is missing`);
       yield* meta.preview;
       return;
     }
-    const input = createReadStream(this.dataPath(id));
+    const input = createReadStream(path);
     const reader = createInterface({ input, crlfDelay: Infinity });
     let count = 0;
     try {
@@ -278,13 +336,28 @@ export class ResultStore {
         /* ignore corrupt metadata */
       }
     }
+    for (const batch of await this.batches.listBySession(sessionId)) {
+      results.push(...batch.results.map(({ meta }) => meta));
+    }
     return results.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async findReusable(sessionId: string, key: string, ttl: number): Promise<ResultMeta | undefined> {
+    if (ttl <= 0) return undefined;
+    const now = Date.now();
+    const latest = (await this.listBySession(sessionId)).findLast(meta => {
+      const age = now - Date.parse(meta.createdAt);
+      return meta.reuseKey === key && !meta.error && !meta.business && meta.truncated === "none"
+        && age >= 0 && age < ttl && existsSync(this.storedDataPath(meta));
+    });
+    return latest && { ...latest, cached: true, cacheAgeMs: now - Date.parse(latest.createdAt) };
   }
 
   async deleteSession(sessionId: string): Promise<void> {
     const metas = await this.listBySession(sessionId);
+    await this.batches.deleteSession(sessionId);
     await Promise.all(
-      metas.flatMap((meta) => [
+      metas.filter(meta => !meta.lineage_v2).flatMap((meta) => [
         rm(this.metaPath(meta.id), { force: true }),
         rm(this.dataPath(meta.id), { force: true }),
       ]),

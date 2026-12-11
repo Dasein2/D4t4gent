@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rename, rm, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { AppError } from "../errors.js";
@@ -44,8 +44,24 @@ export class SnapshotStore {
     await mkdir(this.root, { recursive: true });
     const p = this.path(session),
       temp = p + "." + randomUUID() + ".tmp";
-    await writeFile(temp, JSON.stringify(list), { mode: 0o600 });
-    await rename(temp, p);
+    try {
+      await writeFile(temp, JSON.stringify(list), { mode: 0o600 });
+      await rename(temp, p);
+    } finally {
+      await rm(temp, { force: true });
+    }
+  }
+
+  async recover() {
+    const entries = await readdir(this.root, { withFileTypes: true }).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      if (entry.isFile() && /^sess_[a-z0-9]+\.json\.[a-f0-9-]{36}\.tmp$/.test(entry.name)) {
+        await rm(join(this.root, entry.name), { force: true });
+      }
+    }
   }
   async create(session: string, result: string, name: string) {
     return this.serial(session, async () => {

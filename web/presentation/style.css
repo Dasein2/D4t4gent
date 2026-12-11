@@ -1,0 +1,34 @@
+d4-analysis {
+  display:block; min-width:0; max-width:100%; margin:18px 0; font-size:14px; line-height:1.6;
+  --edge:color-mix(in srgb,currentColor 16%,transparent); --soft:color-mix(in srgb,currentColor 4%,transparent);
+  --accent:light-dark(#086b62,#67d5c0); overflow-wrap:anywhere;
+  & a2ui-surface, & :is(d4-card,d4-grid,d4-row,d4-column,d4-text,d4-tabs,d4-metric,d4-datatable,d4-evidencelink,d4-echarts,d4-vegalite,d4-mermaid,d4-select,d4-daterange,d4-slider,d4-artifact) { display:block;min-width:0;max-width:100% }
+  & .scope, & .foot, & small { font-size:12px;opacity:.8 }
+  & .scope { margin-bottom:12px }
+  & .Column, & .Grid, & .Card { display:grid;gap:12px;grid-template-columns:minmax(0,1fr) }
+  & .Card { padding:14px;border:1px solid var(--edge);border-radius:14px }
+  & .Grid { grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr)) }
+  & .Row, & .dates, & .foot, & .choices { display:flex;flex-wrap:wrap;align-items:center;gap:8px }
+  & .Row > * { flex:1 1 155px }
+  & h4 { margin:0 0 6px;font:inherit;font-weight:600 }
+  & :is(select,input,button) { color:inherit;font:inherit;max-width:100%;box-sizing:border-box;border-radius:7px;padding:5px 9px;border:1px solid var(--edge);background:transparent;min-height:34px;accent-color:var(--accent) }
+  & input, & select { display:block;width:100%;margin-top:3px }
+  & button { cursor:pointer;text-align:left;border-color:transparent;color:var(--accent) }
+  & button:disabled { opacity:.5;cursor:default }
+  & button:active, & button[aria-pressed=true] { background:var(--soft);border-color:var(--edge) }
+  & :focus-visible { outline:2px solid var(--accent);outline-offset:-2px }
+  & .choices { margin-bottom:10px;border-bottom:1px solid var(--edge);padding-bottom:6px }
+  & .Metric { display:grid;gap:4px;width:100%;background:var(--soft);padding:12px;color:inherit }
+  & .Metric b { font-size:clamp(20px,3vw,28px);font-variant-numeric:tabular-nums;line-height:1.25 }
+  & .EvidenceLink b { margin-inline:8px }
+  & .scroll, & .plot { overflow:auto;max-width:100% }
+  & table { border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums }
+  & th, & td { border-bottom:1px solid var(--edge);text-align:left;padding:3px 6px;white-space:nowrap }
+  & th { background:var(--soft) }
+  & .foot { justify-content:flex-end;margin-top:5px }
+  & .foot button:first-child { margin-right:auto }
+  & .plot img { display:block;max-width:100%;max-height:520px;margin:auto }
+  & .plot { min-height:140px }
+  & .choices, & .dates, & .foot { overflow-wrap:anywhere }
+  @media (hover:hover) { & button:not(:disabled):hover { background:var(--soft);text-decoration:underline } }
+}

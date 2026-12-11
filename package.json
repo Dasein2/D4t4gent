@@ -7,11 +7,12 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "tsx watch --include .env src/server.ts",
+    "dev": "npm run build:presentation && tsx watch --include .env src/server.ts",
     "start": "node dist/server.js",
     "account": "node dist/account-cli.js",
     "accounts": "tsx scripts/manage-accounts.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && npm run build:presentation",
+    "build:presentation": "node web/presentation/build.mjs",
     "check": "tsc --noEmit -p tsconfig.json",
     "test": "node --import tsx --test \"tests/*.test.ts\"",
     "test:integration": "node --import tsx --test \"tests/integration/*.test.ts\"",
@@ -21,6 +22,7 @@
     "sync:vendor": "node -e \"require('node:fs').copyFileSync('node_modules/echarts/dist/echarts.min.js','web/vendor/echarts.min.js')\""
   },
   "dependencies": {
+    "@a2ui/web_core": "0.17.0",
     "@earendil-works/pi-coding-agent": "1.5.0",
     "@electric-sql/pglite": "^0.5.16",
     "echarts": "6.1.0",
@@ -34,12 +36,20 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@a2ui/lit": "0.17.0",
     "@electric-sql/pglite-socket": "^0.2.19",
     "@types/express": "5.0.6",
     "@types/node": "24.10.1",
     "@types/pg": "8.15.6",
     "@types/ssh2": "1.15.5",
+    "esbuild": "0.28.2",
+    "lit": "3.3.3",
+    "mermaid": "12.4.1",
     "tsx": "4.22.4",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "vega": "6.4.2",
+    "vega-interpreter": "2.3.2",
+    "vega-lite": "6.5.0",
+    "zod3": "npm:zod@3.25.76"
   }
 }

@@ -18,6 +18,7 @@ import { toolCatalog } from "../agent/tools.js";
 import { ClarificationAnswer } from "../agent/clarification.js";
 import { z } from "zod";
 import { ResultOperation } from "../analysis/operations.js";
+import { WorkspaceQuery } from "../analysis/workspace.js";
 import { BusinessContextDraft, BusinessContextIds, BusinessContextImport } from "../business-context/types.js";
 import { contextSummary } from "../business-context/store.js";
 import { GlossaryDraft, GlossaryMatchRequest } from "../glossary/types.js";
@@ -469,6 +470,13 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
   app.get("/v1/sessions/:id/results", async (req, res) => {
     res.json({ results: await service.listResults(req.params.id, ownerOf(req)) });
   });
+  app.get("/v1/sessions/:id/workspace", async (req, res) => {
+    const request = WorkspaceQuery.parse({
+      section: req.query.section, result_id: req.query.result_id, cursor: req.query.cursor,
+      limit: req.query.limit === undefined ? undefined : intParam(req.query.limit, 6, 1, 20, "limit"),
+    });
+    res.json(await service.listWorkspace(req.params.id, ownerOf(req), request));
+  });
 
   app.post("/v1/sessions/:id/tasks", async (req, res) => {
     const session = service.getSession(req.params.id, ownerOf(req));
@@ -493,6 +501,10 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
     }
     const task = session.submit(goal, { maxTurns, context });
     res.status(202).json({ task, events_url: `/v1/tasks/${task.id}/events` });
+  });
+
+  app.get("/v1/tasks/:id/presentation", async (req, res) => {
+    res.set("Cache-Control", "private, no-store").json(await service.readPresentation(req.params.id, ownerOf(req)));
   });
 
   app.get("/v1/tasks/:id", (req, res) => {
@@ -641,7 +653,7 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
       page.columns = indexes.map(i => page.columns[i]!); page.rows = page.rows.map(r => indexes.map(i => r[i]));
     }
     const meta = await service.results.get(req.params.id);
-    res.json({ ...page, sessionId: meta?.sessionId, label: meta?.label, durationMs: meta?.durationMs, bytes: meta?.bytes, timezone: meta?.timezone, warnings: meta?.warnings, lineage: meta?.lineage, privacy: meta?.privacy });
+    res.json({ ...page, sessionId: meta?.sessionId, label: meta?.label, durationMs: meta?.durationMs, bytes: meta?.bytes, timezone: meta?.timezone, warnings: meta?.warnings, lineage: meta?.lineage, lineage_v2: meta?.lineage_v2, privacy: meta?.privacy });
   });
 
   // Streaming keeps a large export to one pass over the file instead of paging from the start.
@@ -888,6 +900,11 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
   for (const file of ["composer-context.js", "chat-composer.js", "explore.js", "charts.js", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "glossary.js", "sql-library.js", "library-ui.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "answer-views.js", "business-report.js", "diagrams.js", "diagrams.css", "admin-console.js", "admin-console.css"]) {
     app.get("/" + file, (_req, res) => { void readFile(new URL(file, webRoot), "utf8").then(code => res.type(file.endsWith("css") ? "text/css" : "application/javascript").send(code), () => res.status(404).end()); });
   }
+  app.get("/presentation/:file", (req, res) => {
+    if (!/^[a-zA-Z0-9_-]+\.js$/.test(req.params.file)) return void res.status(404).end();
+    void readFile(new URL("presentation/dist/" + req.params.file, webRoot)).then(
+      data => res.type("application/javascript").send(data), () => res.status(404).end());
+  });
   // Brand assets are an explicit allowlist: a fixed filename can never escape `web/brand`.
   const brandTypes: Record<string, string> = { png: "image/png", svg: "image/svg+xml", ico: "image/x-icon" };
   for (const file of ["icon-32.png", "icon-180.png", "icon-512.png", "lockup.png", "lockup.svg", "lockup-dark.svg", "lockup-bar.svg", "lockup-bar-dark.svg", "mark.svg", "favicon.ico"]) {

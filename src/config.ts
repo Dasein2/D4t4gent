@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { isKnownModelApi, unknownApiMessage } from "./agent/model-apis.js";
 import { readPiConfig } from "./agent/pi-config.js";
 import type { AnalysisOptions } from "./analysis/options.js";
+import type { SandboxSettings } from "./analysis/execution/sandbox-manager.js";
 
 /**
  * Thinking levels pi accepts. Kept in step with pi-ai's `ModelThinkingLevel`: `xhigh` and `max` are
@@ -76,6 +77,10 @@ export interface AppConfig {
   /** Business context budgets; omitted keeps the store defaults (10k per document, 30k per selection). */
   businessContext?: BusinessContextConfig;
   analysis?: Partial<AnalysisOptions>;
+  pythonSandbox?: SandboxSettings;
+  analysisWorkspace?: boolean;
+  analysisSkills?: boolean;
+  presentation?: boolean;
   env: "development" | "production";
   profileSecretKey?: string;
   sharedAssetLimit?: number;
@@ -224,6 +229,15 @@ export function loadConfig(): AppConfig {
     profileSecretKey: process.env.DATA_AGENT_PROFILE_SECRET_KEY,
     sharedAssetLimit: num("DATA_AGENT_SHARED_ASSET_LIMIT", 100),
     requireAuth,
+    analysisWorkspace: bool("DATA_AGENT_V2_WORKSPACE", false),
+    analysisSkills: bool("DATA_AGENT_V2_SKILLS", false),
+    presentation: bool("DATA_AGENT_V2_PRESENTATION", false),
+    pythonSandbox: bool("DATA_AGENT_V2_EXECUTE_CODE", false) ? {
+      owners: (process.env.DATA_AGENT_PYTHON_SANDBOX_OWNERS ?? "").split(",").map(owner => owner.trim()).filter(Boolean),
+      url: process.env.DATA_AGENT_PYTHON_SANDBOX_URL ?? "",
+      token: process.env.DATA_AGENT_PYTHON_SANDBOX_TOKEN ?? "",
+      image: process.env.DATA_AGENT_PYTHON_SANDBOX_IMAGE ?? "",
+    } : undefined,
     adminPassword: requireAuth ? process.env.DATA_AGENT_ADMIN_PASSWORD : undefined,
     secureAuthCookie: bool("DATA_AGENT_SECURE_AUTH_COOKIE", env === "production"),
     piModelsPath,

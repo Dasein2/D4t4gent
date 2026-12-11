@@ -38,12 +38,11 @@
 //
 // ── 安全要点 ──────────────────────────────────────────────────────────────
 //   - 禁止用 `docker compose down -v` 重启：它会删除数据卷。
-//   - 改 deploy/nginx-d4t4gent.conf 时必须把 docker-compose.image.yml 里的 NGINX_CONF_REVISION +1：
-//     nginx 镜像是固定标签、配置走 bind mount，不重建容器就不会重读；下面 deploy-remote.sh 里的
-//     nginx -t / reload 只在本文件真正生效时才有用（内联运行的旧脚本没有这两行）。
+//   - 改 deploy/nginx-d4t4gent.conf 时递增 docker-compose.image.yml 里的 NGINX_CONF_REVISION，
+//     让 Compose 重建代理。只更新应用镜像时，nginx 通过 Docker DNS 跟踪上游，无需重载。
 //   - DATA_AGENT_PROFILE_SECRET_KEY 必须跨部署保持不变，否则已保存的凭证无法解密。
 //   - 明文 HTTP 访问时 Secure Cookie 无法保存：要么前置 HTTPS 反向代理，要么用 SSH 隧道访问
-//     localhost（浏览器把 localhost 视为可信来源）。详见 docs/jenkins-deployment.md。
+//     localhost（浏览器把 localhost 视为可信来源）。详见 docs/deployment.md。
 
 pipeline {
   agent any
@@ -92,6 +91,8 @@ pipeline {
   }
 
   options {
+    // SCM 模式只让 Jenkins 从任务配置读取 Jenkinsfile；构建分支由下方显式检出。
+    skipDefaultCheckout()
     timestamps()
     buildDiscarder(logRotator(numToKeepStr: '30', artifactNumToKeepStr: '10'))
     disableConcurrentBuilds()
@@ -349,9 +350,8 @@ pipeline {
                 printf '%s\\n' "$PWD/.ssh/known_hosts"
               '''
             ).trim()
-            // 把仓库里的部署文件推到目标机，避免服务器上的旧文件（可能仍带 build:）被误用。
-            // 这也是部署的唯一来源：改 compose / nginx 配置只需改仓库。
-            // 文件必须在仓库里，否则这里会立刻失败并说明原因。
+            // 原子替换部署文件，避免上传失败留下半份配置，也不改动运行中容器已挂载的文件。
+            // nginx 配置变更由 Compose 的 NGINX_CONF_REVISION 触发重建。
             sh '''
               set -eu
               for f in "$COMPOSE_FILE" deploy/nginx-d4t4gent.conf; do
@@ -371,7 +371,7 @@ pipeline {
                   -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS_PATH" \
                   -o ConnectTimeout=15 \
                   "${SSH_USER_FROM_CRED:-$DEPLOY_USER}@$DEPLOY_HOST" \
-                  "cat > '$DEPLOY_PATH/$f'" < "$f"
+                  "tmp=\\$(mktemp '$DEPLOY_PATH/$f.XXXXXX') && trap 'rm -f \\\"\\$tmp\\\"' EXIT && cat > \\\"\\$tmp\\\" && chmod 644 \\\"\\$tmp\\\" && mv -f \\\"\\$tmp\\\" '$DEPLOY_PATH/$f'" < "$f"
               done
             '''
             // 远端脚本单独成文件，避免在 Groovy → sh → ssh → bash 多层引号里嵌套 heredoc。
@@ -445,21 +445,25 @@ if ! docker network inspect "\$DOCKER_NETWORK" >/dev/null 2>&1; then
   exit 1
 fi
 
-# 记录上一版镜像，部署失败或需回滚时可直接改回该标签。
-OLD_ID=\$(docker compose -p "\$COMPOSE_PROJECT" -f "\$COMPOSE_FILE" ps -q data-agent 2>/dev/null || true)
+export D4T4GENT_IMAGE="\$IMAGE_REF"
+export D4T4GENT_HTTPS_PORT="\$HTTPS_PORT"
+export D4T4GENT_PORT="\$DEBUG_PORT"
+export D4T4GENT_NETWORK="\$DOCKER_NETWORK"
+docker compose -p "\$COMPOSE_PROJECT" -f "\$COMPOSE_FILE" config --quiet
+
+# Compose 即使只执行 ps 也会解析镜像变量，须在导出后读取上一版镜像。
+OLD_ID=\$(docker compose -p "\$COMPOSE_PROJECT" -f "\$COMPOSE_FILE" ps -q data-agent)
 PREV=''
 if [ -n "\$OLD_ID" ]; then
   PREV=\$(docker inspect --format '{{.Config.Image}}' "\$OLD_ID" 2>/dev/null || true)
 fi
 
-export D4T4GENT_IMAGE="\$IMAGE_REF"
-export D4T4GENT_HTTPS_PORT="\$HTTPS_PORT"
-export D4T4GENT_DEBUG_PORT="\$DEBUG_PORT"
-export D4T4GENT_NETWORK="\$DOCKER_NETWORK"
-docker compose -p "\$COMPOSE_PROJECT" -f "\$COMPOSE_FILE" config --quiet
 # 两个镜像一起拉：应用 + nginx。nginx 用的是公共镜像，目标机若无法访问 Docker Hub，
 # 需预先 docker load 或改用内网镜像（D4T4GENT_NGINX_IMAGE 覆盖）。
 docker compose -p "\$COMPOSE_PROJECT" -f "\$COMPOSE_FILE" pull
+# 用即将部署的镜像和挂载校验代理配置，不占用服务端口，也不替换现有容器。
+# 远端脚本从 SSH 标准输入读取，隔离预检容器的 stdin，避免它吞掉后续部署命令。
+docker compose -p "\$COMPOSE_PROJECT" -f "\$COMPOSE_FILE" run --rm --no-deps -T --entrypoint nginx https -t </dev/null
 docker compose -p "\$COMPOSE_PROJECT" -f "\$COMPOSE_FILE" up -d --no-deps data-agent
 
 # 应用健康后启动反向代理（compose 里 https 依赖 data-agent: service_healthy）。
@@ -483,16 +487,9 @@ fi
 
 docker compose -p "\$COMPOSE_PROJECT" -f "\$COMPOSE_FILE" up -d --no-deps https
 
-# nginx 用的是固定标签的公共镜像，改的只是 bind mount 进来的配置文件，所以 `up -d` 不会
-# 重建容器，也不会重读配置——以前改了 deploy/nginx-d4t4gent.conf 而线上行为不变就是这个原因。
-# 配置文件是用 `cat >` 原地覆写的（inode 不变），所以容器内能直接看到新内容：先校验再热重载，
-# 配置有错就在这里失败，旧配置继续服务，不会把站点打挂。
+# nginx 配置有变化时，NGINX_CONF_REVISION 会触发重建；应用换 IP 时无需重载 nginx。
 NGX=\$(docker compose -p "\$COMPOSE_PROJECT" -f "\$COMPOSE_FILE" ps -q https)
 [ -n "\$NGX" ] || { echo '未找到 https 容器' >&2; exit 1; }
-docker exec "\$NGX" nginx -t
-docker exec "\$NGX" nginx -s reload
-
-echo 'nginx 配置已校验并重载'
 
 # nginx 起来后确认证书被正确加载（配置错误会在这里暴露，而不是等用户打不开页面）。
 NGX_STATUS=unknown
@@ -505,7 +502,8 @@ while [ "\$j" -lt 30 ]; do
   sleep 2
 done
 if [ "\$NGX_STATUS" != healthy ]; then
-  echo "https 容器健康状态为 \$NGX_STATUS，最近日志：" >&2
+  echo "https 容器健康状态为 \$NGX_STATUS，最近探测和日志：" >&2
+  docker inspect --format '{{range .State.Health.Log}}{{.End}} exit={{.ExitCode}} {{.Output}}{{println}}{{end}}' "\$NGX" >&2 || true
   docker compose -p "\$COMPOSE_PROJECT" -f "\$COMPOSE_FILE" logs --tail=80 https >&2 || true
   exit 1
 fi
@@ -569,9 +567,20 @@ set -eu
 cd '${env.DEPLOY_PATH}'
 COMPOSE='docker compose -p ${env.COMPOSE_PROJECT} -f ${env.COMPOSE_FILE}'
 HTTPS_PORT='${env.HTTPS_PORT}'
+# 这是新的 SSH 会话，不继承部署阶段的 export；Compose ps 同样需要镜像变量。
+export D4T4GENT_IMAGE='${env.IMAGE_REF}'
+export D4T4GENT_HTTPS_PORT="\$HTTPS_PORT"
+export D4T4GENT_PORT='${env.DEBUG_PORT}'
+export D4T4GENT_NETWORK='${env.DOCKER_NETWORK}'
 
 CID=\$(\$COMPOSE ps -q data-agent)
 [ -n "\$CID" ] || { echo '应用容器未运行' >&2; exit 1; }
+ACTUAL_IMAGE=\$(docker inspect --format '{{.Config.Image}}' "\$CID")
+if [ "\$ACTUAL_IMAGE" != "\$D4T4GENT_IMAGE" ]; then
+  echo "应用镜像未更新：实际 \$ACTUAL_IMAGE，期望 \$D4T4GENT_IMAGE" >&2
+  exit 1
+fi
+echo "deployed image=\$ACTUAL_IMAGE"
 # 在容器内用 node 探测，不依赖宿主是否安装 curl。
 docker exec "\$CID" node -e "fetch('http://127.0.0.1:8787/healthz').then(r=>{console.log('app healthz='+r.status);process.exit(r.ok?0:1)}).catch(()=>{console.log('app healthz=unreachable');process.exit(1)})"
 # /readyz 在尚未配置模型渠道时返回 503 属正常现象，只记录不判失败。
@@ -580,17 +589,38 @@ docker exec "\$CID" node -e "fetch('http://127.0.0.1:8787/readyz').then(r=>conso
 # HTTPS 端到端验证：走 nginx，跳过自签证书链校验（证书有效性已在部署阶段用 openssl 检查）。
 NGX=\$(\$COMPOSE ps -q https)
 [ -n "\$NGX" ] || { echo 'https 容器未运行' >&2; exit 1; }
+# 从运行中的容器确认主配置已挂载并启用了动态解析，而不只是旧代理还能响应。
+if ! docker exec "\$NGX" grep -Fq 'server data-agent:8787 resolve;' /etc/nginx/nginx.conf; then
+  echo '运行中的 nginx 未加载新版动态上游配置' >&2
+  exit 1
+fi
+echo 'nginx dynamic upstream=ok'
 
-if docker exec "\$NGX" wget -q --no-check-certificate -O /dev/null https://127.0.0.1/healthz; then
+# Docker 健康状态可能仍是上一轮探测的结果；应用换 IP 后给 DNS 刷新留出时间。
+probe_https() {
+  attempt=0
+  while [ "\$attempt" -lt 6 ]; do
+    if docker exec "\$NGX" wget -q -T 5 --no-check-certificate -O /dev/null https://127.0.0.1/healthz; then
+      return 0
+    fi
+    attempt=\$((attempt + 1))
+    sleep 2
+  done
+  return 1
+}
+if probe_https; then
   echo 'https healthz=ok'
 else
   echo 'https /healthz 失败' >&2
   exit 1
 fi
 
-# 确认对外端口确实在讲 TLS，而不是误配成明文。
-if command -v openssl >/dev/null 2>&1; then
-  if echo | openssl s_client -connect "127.0.0.1:\${HTTPS_PORT}" -servername localhost 2>/dev/null | grep -q 'BEGIN CERTIFICATE'; then
+# 宿主机也要能通过映射端口请求后端；没有 curl 时退回 TLS 握手检查。
+if command -v curl >/dev/null 2>&1; then
+  curl -fkSs --connect-timeout 5 --max-time 10 -o /dev/null "https://127.0.0.1:\${HTTPS_PORT}/healthz"
+  echo "published https healthz on :\${HTTPS_PORT} = ok"
+elif command -v openssl >/dev/null 2>&1; then
+  if timeout 10 openssl s_client -connect "127.0.0.1:\${HTTPS_PORT}" -servername localhost </dev/null 2>/dev/null | grep -q 'BEGIN CERTIFICATE'; then
     echo "tls handshake on :\${HTTPS_PORT} = ok"
   else
     echo "端口 \${HTTPS_PORT} 未提供 TLS" >&2
@@ -622,7 +652,7 @@ fi
       deleteDir()
     }
     failure {
-      echo '流水线失败：查看目标机 `docker compose -p data-agent logs`，并确认 .env.prod 的 DATA_AGENT_PROFILE_SECRET_KEY 未变更。'
+      echo '流水线失败：优先查看第一个失败阶段的错误和容器健康检查输出；不要重置 .env.prod 或数据卷。'
     }
   }
 }

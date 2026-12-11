@@ -1,0 +1,40 @@
+# D4t4gent 2.0 — 目标架构
+
+保留 Express、Pi SDK、服务端原生 Web 模块与数据网关。使用项目自有、可恢复的分析工作空间承接 ResultStore、Sandbox 与展示。实现顺序和关停行为见 [migration-plan.md](migration-plan.md)。现有入口见 [current-state.md](current-state.md)。
+
+```mermaid
+flowchart LR
+  UI["工作台 / Generative UI Renderer"] <-->|"认证 HTTP + SSE"| S["AnalysisService / EventBroker"]
+  S --> A["Pi Agent Harness"]
+  A --> G["Trusted Data Gateway"]
+  G --> D["授权源库"]
+  G --> W["Workspace / ResultStore"]
+  A --> R["Analysis Runtime"]
+  W <-->|"授权输入 / 宿主校验后导入"| R
+  R <-->|"限定输入与输出"| X["独立执行单元"]
+  A --> K["可信 Skill Registry"]
+  A --> E["Evidence Runtime"]
+  E --> W
+  A --> P["Presentation Runtime / A2UI Adapter"]
+  P --> E
+  P --> W
+  P --> S
+```
+
+| 模块 | 责任与交易边界 | 代码安排 |
+| --- | --- | --- |
+| Agent Harness | 所有者、会话和任务从服务注入；Pi 负责自主调用、上下文及工具预算。简单查询走原入口，失败可恢复为明确的有界分析。 | 保留 `src/agent/runtime.ts`、`service.ts`、`tools.ts`；受控接线，业务方法由 Skills 展开。 |
+| Trusted Data Gateway | 维持源查询、权限、只读、口径和审计约束。显式新鲜度、细度或覆盖不足才按当前工具规则回源；沙箱无连接方式。 | 延用 `src/db/`、`auth/`、业务/术语/SQL 库。 |
+| Workspace | 绑定会话版本、ResultStore、派生数据、运行记录和产物；对执行和展示提供相同的权限视图。 | 在 `src/analysis/` 增加窄接口，先复用结果、历史和快照；设计见 [workspace-design.md](workspace-design.md)。 |
+| Analysis Runtime | 创建受限运行，读取授权数据，验证类型、完整性和输出配额，原子登记结果。Python 与本地安全 SQL 都通过注册结果复用，下阶段保留已有计算工具。 | 新增 runtime、sandbox manager、dataset adapter，经注入接到 agent；见 [tool-contracts.md](tool-contracts.md) 和 [sandbox-security.md](sandbox-security.md)。 |
+| Skill Registry | 在明确允许的 repo 内集合中执行版本选择、按需装载、审计和预算扣除。 | 新增 `src/skills/` 和仓库根 `skills/`；[skills-design.md](skills-design.md)。 |
+| Evidence Runtime | 复用现有复核判定；把有效引用、上游完整性、指标口径、可比较性及确定性校验的结果投影成带版本的证据。展示路径和 final gate 读同一记录。 | 先扩展现有 `analysis-workflow.ts` 入口。直接引用验证由运行时完成；复杂方法的解释接受人工评测，无证据时显式降级。 |
+| Presentation Runtime 和 Renderer | Agent 提交窄规范，服务端通过只读数据绑定生成不可变视图版本。先支持表格、指标、证据跳转和 ECharts；后续扩展协议、图形和交互。 | 新增 `src/presentation/`、`web/presentation/`；旧 ArtifactService/ChartSpec 继续使用；[presentation-protocol.md](presentation-protocol.md)。 |
+
+## 同一任务的数据流
+
+1. AnalysisService 接受已认证的任务并解析能力；Agent 可先发现和复用已有口径及数据。需要回源时仅调用原 `query_execute`，用 Result ID 衔接本地计算。
+2. 单步源码/查询、后续多个结果合并、代码执行均按用途选择工具。分析运行只拿临时输入包和预算，宿主负责导入和审计。
+3. 结果先保存再引用。支持结论须具有精确引用及必要复核；部分数据仅支持其保存范围内的结论，保留上游警告。
+4. 表达变化在 UI 版本层重编译；纯展示改动、可在已绑定集合中完成的筛选均无需增加源请求。计算变化在 Workspace 内生成结果版本；确有缺失的行列或新鲜度时再走 Data Gateway。
+5. SSE 发布已经提交、重新鉴权后可取的对象。中断任务只恢复已提交的数据和展示状态；不自动重放半完成的计算。

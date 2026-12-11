@@ -2,7 +2,7 @@ import { AppError } from "../errors.js";
 import type { TaskRecord } from "../agent/runtime.js";
 import type { TaskEvent } from "../agent/events.js";
 import type { ObjectDescription } from "../db/types.js";
-import type { ResultMeta } from "../results/store.js";
+import { parentResultIds, type ResultMeta } from "../results/store.js";
 import type { Artifact } from "./types.js";
 import type { DiagramDraft, DiagramLink } from "./diagram-types.js";
 
@@ -160,18 +160,21 @@ export function buildLineage(
   const resultNode = (result: ResultMeta): string => {
     const known = byResult.get(result.id);
     if (known) return known;
-    const id = node("database", result.lineage ? "派生结果" : "保存结果", result.lineage ? 2 : 1,
+    const parents = parentResultIds(result);
+    const operation = result.lineage_v2?.operation ?? result.lineage?.operation;
+    const id = node("database", operation ? "派生结果" : "保存结果", operation ? 2 : 1,
       scoped(result.label || `${result.rowCount} 行`, 24),
       evidenceText(
         `结果：${result.id}`, `已保存：${result.rowCount} 行、${result.columns.length} 列${result.truncated === "none" ? "" : ` · 已截断（${result.truncated === "rows" ? "行数" : "大小"}上限）`}`,
         result.columns.length ? `输出字段：${scoped(result.columns.map(column => `${column.name} (${column.type})`).join("、"), 220)}` : undefined,
         businessEvidence(result.business),
-        result.lineage ? `变换：${result.lineage.operation === "local_sql" ? "本地 SQL" : scoped(result.lineage.operation, 60)}\n上游结果：${result.lineage.parent_result_id}` : undefined,
+        operation ? `变换：${operation === "local_sql" ? "本地 SQL" : scoped(operation, 60)}` : undefined,
+        parents.length ? `上游结果：${[...new Set(parents)].join("、")}` : undefined,
         result.lineage ? sqlEvidence(result.sql, "变换 SQL") : undefined,
         result.warnings?.length ? `结果说明：${scoped(result.warnings.join("；"), 160)}` : undefined,
       ));
     byResult.set(result.id, id);
-    if (!result.lineage) {
+    if (!operation) {
       const source = node("backend", result.cached ? "复用已保存查询" : "源库查询", 0,
         scoped(`${result.rowCount} 行${Number.isFinite(result.durationMs) ? ` · ${result.durationMs} ms` : ""}`, 25),
         evidenceText(
@@ -182,10 +185,11 @@ export function buildLineage(
         ));
       edges.push({ from: source, to: id, label: "保存" });
     } else {
-      const parent = results.get(result.lineage.parent_result_id);
-      // Older or expired evidence may leave an incomplete parent chain.
-      const from = parent ? resultNode(parent) : node("external", "上游记录缺失", 0);
-      if (from !== id) edges.push({ from, to: id, label: "本地变换" });
+      for (const parentId of new Set(parents)) {
+        const parent = results.get(parentId);
+        const from = parent ? resultNode(parent) : node("external", "上游记录缺失", 0);
+        if (from !== id) edges.push({ from, to: id, label: "本地变换" });
+      }
     }
     return id;
   };

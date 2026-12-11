@@ -214,7 +214,9 @@ export function createExplorer({ api, downloadFile, refreshContext = () => {} })
         warning.hidden = p.truncated === "none";
         warning.textContent = `不完整结果：因 ${p.truncated} 上限被截断。分页、CSV、本地统计都无法恢复未保存的数据；请缩小范围或先聚合再查询。`;
         csv.textContent = p.truncated === "none" ? "下载完整 CSV" : "下载 CSV（不完整）";
-        if (p.lineage) meta.textContent += ` · 派生自 ${p.lineage.parent_result_id}`;
+        const parents = p.lineage_v2?.parents.map(parent => parent.result_id).join("、") ?? p.lineage?.parent_result_id;
+        if (parents) meta.textContent += ` · 派生自 ${parents}`;
+        if (p.synthetic) meta.textContent += " · 含模拟数据";
         prev.disabled = p.offset === 0;
         next.disabled = p.nextOffset == null;
         pin.disabled = p.truncated !== "none";

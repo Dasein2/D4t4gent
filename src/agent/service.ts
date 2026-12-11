@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { analysisOptions } from "../analysis/options.js";
+import { AnalysisRuntime } from "../analysis/execution/runtime.js";
+import { HttpsSandboxManager, type SandboxManager } from "../analysis/execution/sandbox-manager.js";
 import { localSql, summarize, ownedResult } from "../analysis/results.js";
+import { computeSavedResult } from "../analysis/analytics-sdk.js";
+import { PresentationRuntime } from "../presentation/runtime.js";
+import { DataBindingResolver } from "../presentation/bindings.js";
+import { AnalysisWorkspace, type WorkspaceQuery } from "../analysis/workspace.js";
 import { SnapshotStore } from "../analysis/snapshots.js";
 import { checkLocalSize } from "../analysis/privacy.js";
 import { tmpdir } from "node:os";
@@ -38,7 +44,8 @@ import { HistoryStore, connectionKey } from "./history.js";
 import { taskActivity } from "./task-activity.js";
 import { readBusinessView } from "../business/view.js";
 import { parseResultValueRef } from "../business/types.js";
-import { compileResultOperation, type ResultOperation } from "../analysis/operations.js";
+import type { ResultOperation } from "../analysis/operations.js";
+import { SkillRegistry } from "../skills/registry.js";
 import { BusinessContextStore, businessContextScope, DEFAULT_BUSINESS_CONTEXT_LIMITS } from "../business-context/store.js";
 import { personalScope } from "../business-context/shared.js";
 import { SharedAssets, SharedRef, type SharedConnectionAccess } from "../db/shared-assets.js";
@@ -159,6 +166,8 @@ export class AnalysisService {
   private readonly sessionTransitions = new Set<string>();
   private readonly broker: EventBroker;
   readonly history: HistoryStore;
+  private readonly workspace?: AnalysisWorkspace;
+  private readonly presentation?: PresentationRuntime;
   readonly diagrams: DiagramService;
   readonly profiles: ProfileStore;
   readonly businessContext: BusinessContextStore;
@@ -173,6 +182,7 @@ export class AnalysisService {
   /** Keys typed in the console, one per provider, persisted next to the other service data. */
   private readonly modelKeys: ModelKeyStore;
   private sweeper?: ReturnType<typeof setInterval>;
+  private sandboxHealthTimer?: ReturnType<typeof setInterval>;
   private closed = false;
   private readonly providers: ProviderStore;
   private readonly providerKeys: ModelKeyStore;
@@ -192,6 +202,8 @@ export class AnalysisService {
     modelKeys: ModelKeyStore,
     envModel: ModelConfig,
     readonly accounts?: AccountStore,
+    private readonly python?: AnalysisRuntime,
+    private readonly skills?: SkillRegistry,
   ) {
     this.model = model;
     this.modelSettings = modelSettings;
@@ -205,11 +217,16 @@ export class AnalysisService {
     this.profiles = new ProfileStore(join(app.dataDir, "connections.json"), app.profileSecretKey, 50, app.sharedAssetLimit);
     this.businessContext = new BusinessContextStore(join(app.dataDir, "business-context"), app.businessContext ?? DEFAULT_BUSINESS_CONTEXT_LIMITS);
     if (accounts) this.sharedAssets = new SharedAssets(app, this.profiles, accounts, this.businessContext);
+    if (app.analysisWorkspace) {
+      this.workspace = new AnalysisWorkspace(this.history, results, new SnapshotStore(join(app.dataDir, "snapshots")),
+        artifacts, this.diagrams.renderer, this.sharedAssets);
+      if (app.presentation) this.presentation = new PresentationRuntime(new DataBindingResolver(this.workspace, results, artifacts));
+    }
     this.glossary = new GlossaryStore(join(app.dataDir, "glossary"));
     this.sqlLibrary = new SqlLibraryStore(join(app.dataDir, "sql-library"));
   }
 
-  static async create(app: AppConfig): Promise<AnalysisService> {
+  static async create(app: AppConfig, options: { sandboxManager?: SandboxManager } = {}): Promise<AnalysisService> {
     // Console overrides are persisted, so they must be applied before the runtime is built once.
     const modelSettings = new ModelSettingsStore(join(app.dataDir, "model-settings.json"));
     const modelKeys = new ModelKeyStore(join(app.dataDir, "model-key.json"), app.profileSecretKey);
@@ -226,6 +243,32 @@ export class AnalysisService {
     const model = await createModelHandle(app, savedKey, { providers: owned, ...secret });
     const results = new ResultStore(`${app.dataDir}/results`);
     const artifacts = new ArtifactService(new ArtifactStore(join(app.dataDir, "artifacts")), results, app.budgets, analysisOptions(app).maxSeries);
+    let python: AnalysisRuntime | undefined;
+    const skills = app.analysisSkills ? await SkillRegistry.load().catch(() => {
+      console.warn("Analysis skills disabled because the packaged registry failed to load");
+      return undefined;
+    }) : undefined;
+    if (app.analysisWorkspace) {
+      await Promise.allSettled([results.recoverLegacyWrites(), new SnapshotStore(join(app.dataDir, "snapshots")).recover()])
+        .then(recovered => {
+          if (recovered.some(item => item.status === "rejected")) console.warn("Some unfinished workspace files could not be recovered");
+        });
+    }
+    try {
+      await results.batches.recover();
+      if (app.pythonSandbox?.owners.length) {
+        const manager = options.sandboxManager ?? new HttpsSandboxManager(app.pythonSandbox);
+        const limits = analysisOptions(app);
+        python = new AnalysisRuntime(results, {
+          ...limits,
+          maxLocalRows: Math.min(limits.maxLocalRows, app.budgets.maxResultRows),
+          maxLocalBytes: Math.min(limits.maxLocalBytes, app.budgets.maxResultBytes),
+        }, manager, app.pythonSandbox.image, join(app.dataDir, "audit"));
+        await python.refreshHealth();
+      }
+    } catch {
+      console.warn("Python analysis is disabled because its storage or runner configuration is unavailable");
+    }
     let accounts: AccountStore | undefined;
     let service: AnalysisService;
     try {
@@ -237,13 +280,18 @@ export class AnalysisService {
           await accounts.setPassword("admin", app.adminPassword, "bootstrap");
         }
       }
-      service = new AnalysisService(app, model, results, artifacts, modelSettings, modelKeys, envModel, accounts);
+      service = new AnalysisService(app, model, results, artifacts, modelSettings, modelKeys, envModel, accounts, python, skills);
     } catch (error) {
       accounts?.close();
       throw error;
     }
     service.sweeper = setInterval(() => void service.sweepExpired().catch(error => console.warn("Session maintenance failed", (error as Error).message)), 30_000);
     service.sweeper.unref?.();
+    if (python) {
+      const runtime = python;
+      service.sandboxHealthTimer = setInterval(() => void runtime.refreshHealth(), 10_000);
+      service.sandboxHealthTimer.unref();
+    }
     return service;
   }
 
@@ -950,10 +998,12 @@ export class AnalysisService {
     const scope = sharedId ? personalScope(sharedId, ownerKey) : businessContextScope(ownerKey, config);
     let files: BusinessContextFile[] | undefined;
     let savedTitle: string | undefined;
+    let skillsRevision: string | undefined;
     let selection: ChannelSelectionRequest | undefined;
     if (sessionId) {
       const previous = this.history.getSession(sessionId, ownerKey);
       savedTitle = typeof previous.snapshot.title === "string" ? previous.snapshot.title : undefined;
+      skillsRevision = typeof previous.snapshot.skills_revision === "string" ? previous.snapshot.skills_revision : undefined;
       const previousShared = String(previous.snapshot.assetRef ?? "").startsWith("shared:");
       const matches = previousShared || shared
         ? previous.snapshot.assetRef === shared?.ref
@@ -1013,6 +1063,11 @@ export class AnalysisService {
       modelSelection: selection,
       businessContext: { scope, files },
       glossary: this.glossary,
+      presentation: this.presentation,
+      workspaceList: this.workspace ? (id, input) => this.listWorkspace(id, ownerKey, input) : undefined,
+      skills: !skillsRevision || skillsRevision === this.skills?.revision ? this.skills : undefined,
+      skillsRevision,
+      python: ownerKey.startsWith("account/") && this.app.pythonSandbox?.owners.includes(ownerKey) ? this.python : undefined,
     });
     try { shared?.assert(); } catch (error) {
       await session.close({ persist: false });
@@ -1094,6 +1149,22 @@ export class AnalysisService {
   async listResults(sessionId: string, ownerKey: string) {
     this.sessionSnapshot(sessionId, ownerKey);
     return this.results.listBySession(sessionId);
+  }
+
+  async readPresentation(taskId: string, ownerKey: string) {
+    if (!this.presentation) throw new AppError("FEATURE_UNSUPPORTED", "Presentation is disabled");
+    const task = this.history.getTask(taskId, ownerKey);
+    const result = await this.presentation.read(ownerKey, task, this.history.presentation(taskId, ownerKey));
+    if (this.sessionTransitions.has(task.session_id)) throw new AppError("SESSION_BUSY", "The workspace is changing");
+    this.history.getSession(task.session_id, ownerKey);
+    return result;
+  }
+
+  async listWorkspace(sessionId: string, ownerKey: string, input: WorkspaceQuery) {
+    if (!this.workspace) throw new AppError("FEATURE_UNSUPPORTED", "The analysis workspace is disabled");
+    this.history.getSession(sessionId, ownerKey);
+    if (this.sessionTransitions.has(sessionId)) throw new AppError("SESSION_BUSY", "The workspace is changing");
+    return this.workspace.list(sessionId, ownerKey, input);
   }
 
   // --------------------------------------------------------------- artifacts
@@ -1237,7 +1308,7 @@ export class AnalysisService {
       throw new AppError("INVALID_INPUT", "SQL 来源不属于当前连接。");
     if (source.resultId) {
       const meta = await this.results.get(source.resultId);
-      if (!meta || meta.sessionId !== source.sessionId || meta.taskId !== source.taskId || meta.error || meta.lineage)
+      if (!meta || meta.sessionId !== source.sessionId || meta.taskId !== source.taskId || meta.error || meta.lineage || meta.lineage_v2)
         throw new AppError("INVALID_INPUT", "SQL 来源结果不可用。");
     }
   }
@@ -1334,7 +1405,9 @@ export class AnalysisService {
   async computeResult(resultId: string, ownerKey: string, operation: ResultOperation) {
     const page = await this.readResult(resultId, ownerKey, 0, 1);
     const meta = (await this.results.get(page.id))!;
-    return localSql(this.results, meta, compileResultOperation(meta, operation), analysisOptions(this.app));
+    return computeSavedResult(this.results, meta, operation, analysisOptions(this.app), {
+      reuse: this.app.analysisWorkspace, authorize: this.workspaceAuthorization(meta, ownerKey),
+    });
   }
 
   async resultSummary(resultId: string, ownerKey: string) {
@@ -1345,7 +1418,17 @@ export class AnalysisService {
   async transformResult(resultId: string, ownerKey: string, sql: string, allowPartial = false) {
     const page = await this.readResult(resultId, ownerKey, 0, 1);
     const meta = (await this.results.get(page.id))!;
-    return localSql(this.results, meta, sql, analysisOptions(this.app), { allowPartial });
+    return localSql(this.results, meta, sql, analysisOptions(this.app), {
+      allowPartial, authorize: this.workspaceAuthorization(meta, ownerKey),
+    });
+  }
+
+  private workspaceAuthorization(meta: ResultMeta, ownerKey: string) {
+    const workspace = this.workspace;
+    return workspace ? async () => {
+      await workspace.authorize(meta.sessionId, ownerKey, meta.id);
+      if (this.sessionTransitions.has(meta.sessionId)) throw new AppError("SESSION_BUSY", "The workspace is changing");
+    } : undefined;
   }
 
   async snapshots(sessionId: string, ownerKey: string) {
@@ -1408,6 +1491,7 @@ export class AnalysisService {
     this.closed = true;
     this.accounts?.close();
     if (this.sweeper) clearInterval(this.sweeper);
+    clearInterval(this.sandboxHealthTimer);
     const sessions = [...this.sessions.values()];
     this.sessions.clear();
     await Promise.allSettled(sessions.map((session) => session.close()));

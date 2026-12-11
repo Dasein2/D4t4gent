@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { ConnectionConfig } from "../db/types.js";
 import type { BusinessContextFile } from "../business-context/types.js";
+import type { SavedPresentation } from "../presentation/runtime.js";
 import type { TaskRecord } from "./runtime.js";
 import type { TaskEvent } from "./events.js";
 import { AppError } from "../errors.js";
@@ -27,7 +28,7 @@ export function connectionKey(config: ConnectionConfig): string {
 /** Single-process durable history. Writes are atomic; event streams remain append-only. */
 export class HistoryStore {
   private readonly sessions = new Map<string, HistoricalSession>();
-  private readonly tasks = new Map<string, { owner: string; task: TaskRecord }>();
+  private readonly tasks = new Map<string, { owner: string; task: TaskRecord; presentation?: SavedPresentation }>();
 
   constructor(private readonly root: string) {
     mkdirSync(join(root, "sessions"), { recursive: true });
@@ -74,7 +75,7 @@ export class HistoryStore {
       if (!events.some((event) => event.type === "task_finished")) {
         const seq = (events.at(-1)?.seq ?? 0) + 1;
         this.appendEvent({ seq, id: `${task.id}:${seq}`, task_id: task.id, type: "task_finished", at: task.finished_at ?? new Date().toISOString(),
-          data: { status: task.status, answer: task.answer ?? "", error: task.error ?? null, duration_ms: task.execution_ms,
+          data: { status: task.status, surface_id: task.surface_id, answer: task.answer ?? "", error: task.error ?? null, duration_ms: task.execution_ms,
             waiting_ms: task.waiting_ms, clarifications: task.clarifications, glossary_hits: task.glossary_hits, results: task.results, business_results: task.business_results, operations: task.operations, source_requests: task.source_requests, source_recovery: task.source_recovery } });
       }
     });
@@ -152,8 +153,14 @@ export class HistoryStore {
     }
   }
 
-  saveTask(owner: string, task: TaskRecord): void {
-    const record = { owner, task: structuredClone(task) };
+  presentation(id: string, owner: string) {
+    const record = this.tasks.get(id);
+    return record?.owner === owner ? structuredClone(record.presentation) : undefined;
+  }
+
+  saveTask(owner: string, task: TaskRecord, presentation?: SavedPresentation): void {
+    const record = { owner, task: structuredClone(task),
+      presentation: task.surface_id ? presentation ?? this.presentation(task.id, owner) : undefined };
     this.write("tasks", task.id, record);
     this.tasks.set(task.id, record);
   }

@@ -1,5 +1,6 @@
 import { ResultStore } from "../results/store.js";
 import { localSqlInProcess } from "./results.js";
+process.once("disconnect", () => process.exit(1));
 process.once("message", async (input: any) => {
   try {
     const result = await localSqlInProcess(

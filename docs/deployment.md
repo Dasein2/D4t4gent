@@ -204,16 +204,13 @@ location / {
 
 保留原始 Host（含端口），正确传递客户端地址，并关闭响应缓冲以支持任务 SSE。上面不是完整的 Nginx TLS 配置，证书和 HTTPS 监听需由站点另行设置。
 
-仓库里的 `deploy/nginx-d4t4gent.conf` 就是按上面的写法配的；改完这份文件要**重载** nginx 才生效，`docker compose up -d` 不会重建这个容器（镜像标签没变）：
+#### Jenkins 镜像部署
 
-```bash
-NGX=$(docker compose -p data-agent -f docker-compose.image.yml ps -q https)
-docker exec "$NGX" nginx -t && docker exec "$NGX" nginx -s reload
-```
+`docker-compose.image.yml` 把 [`deploy/nginx-d4t4gent.conf`](../deploy/nginx-d4t4gent.conf) 挂载为 nginx 主配置。配置固定 **1 个 worker**，避免大核数宿主机上 `worker_processes auto` 与代理容器的 256 MiB 内存上限冲突。上游经 Docker 内置 DNS `127.0.0.11` 动态解析 `data-agent`；应用容器重建换 IP 后，nginx 会自动更新地址，不需要每次发布都热重载。覆盖 nginx 镜像时须使用支持上游 `resolve` 的版本（开源版 1.27.3+）。
 
-新版 `Jenkinsfile` 的部署阶段会在 `up -d` 之后做 `nginx -t` + `nginx -s reload`。但这个 reload **只在任务按「Pipeline script from SCM」运行时、或内联脚本里已同步了那三行时才存在**：跑旧内联脚本的任务没有它，配置就必须靠下面这条 `NGINX_CONF_REVISION` 约定才会生效。
+修改 nginx 配置时递增 `NGINX_CONF_REVISION`，由 Compose 仅重建代理以加载新配置。重建会短暂断开 HTTPS 连接。新版流水线会先用目标镜像执行 `nginx -t`，再更新服务；最后检查容器内和宿主机映射端口的 `/healthz`。不需要重置 `.env.prod`、数据卷或 Docker 网络。
 
-即使流水线脚本还是旧版（只跑 `docker compose up -d --no-deps https`），配置也不会静默失效：`docker-compose.image.yml` 的 `https` 服务带一个 `NGINX_CONF_REVISION` 环境变量，它参与容器 spec。**每次改 `deploy/nginx-d4t4gent.conf` 就把这个数字 +1**，compose 就会重建 nginx 容器把新配置读进去。
+Jenkins 任务建议选 **Pipeline script from SCM**，SCM 使用有权限的 Git 凭据，分支指定包含新版流水线的分支（现有 Gitea 部署任务为 `*/codex/deploy/gitea-39`），Script Path 填 `Jenkinsfile`。首次保存后如需初始化参数，可先执行 `DEPLOY_ENV=none` 的构建，再用 `BRANCH=codex/deploy/gitea-39`、`DEPLOY_ENV=test` 发布。任务若仍使用 **Pipeline script**，仓库更新不会覆盖 Jenkins 内联脚本，必须手动同步完整脚本。
 
 ### 5.3 初始化管理员与模型
 

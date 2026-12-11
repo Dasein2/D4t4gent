@@ -1,0 +1,321 @@
+Started by user 李昊阳
+[Pipeline] Start of Pipeline
+[Pipeline] node
+Running on 39-machine in /home/jenkins/workspace/AI项目-d4t4gent-lihy
+[Pipeline] {
+[Pipeline] withEnv
+[Pipeline] {
+[Pipeline] timestamps
+[Pipeline] {
+[Pipeline] timeout
+[2026-12-03T02:34:50.836Z] Timeout set to expire in 45 min
+[Pipeline] {
+[Pipeline] stage
+[Pipeline] { (参数校验)
+[Pipeline] script
+[Pipeline] {
+[Pipeline] echo
+[2026-12-03T02:34:51.051Z] 环境：test → user@10.205.33.161:/home/user/projects/D4t4gen
+[2026-12-03T02:34:51.051Z] 镜像：39.170.26.156:8443/library/d4t4gent
+[Pipeline] }
+[Pipeline] // script
+[Pipeline] }
+[Pipeline] // stage
+[Pipeline] stage
+[Pipeline] { (检出代码)
+[Pipeline] script
+[Pipeline] {
+[Pipeline] withCredentials
+[2026-12-03T02:34:51.245Z] Masking supported pattern matches of $GIT_PASS
+[Pipeline] {
+[Pipeline] sh
+[2026-12-03T02:34:51.583Z] + set -eu
+[2026-12-03T02:34:51.583Z] + export GIT_TERMINAL_PROMPT=0
+[2026-12-03T02:34:51.583Z] + git -c credential.helper=!f() { echo "username=$GIT_USER"; echo "password=$GIT_PASS"; }; f ls-remote --heads https://wdxz-gitea.best-envision.com/lihaoyang/D4t4gent.git
+[2026-12-03T02:34:51.583Z] + sed+  -n s|.*refs/heads/||p
+[2026-12-03T02:34:51.583Z] sort
+[Pipeline] echo
+[2026-12-03T02:34:51.610Z] main
+[2026-12-03T02:34:51.610Z] v1.0
+[2026-12-03T02:34:51.610Z] 
+[Pipeline] }
+[Pipeline] // withCredentials
+[Pipeline] withCredentials
+[2026-12-03T02:34:51.667Z] Masking supported pattern matches of $GIT_PASS
+[Pipeline] {
+[Pipeline] sh
+[2026-12-03T02:34:52.001Z] + set -eu
+[2026-12-03T02:34:52.002Z] + export GIT_TERMINAL_PROMPT=0
+[2026-12-03T02:34:52.002Z] + git -c credential.helper=!f() { echo "username=$GIT_USER"; echo "password=$GIT_PASS"; }; f ls-remote --heads https://wdxz-gitea.best-envision.com/lihaoyang/D4t4gent.git refs/heads/main
+[2026-12-03T02:34:52.002Z] + grep -q .
+[2026-12-03T02:34:52.002Z] + echo yes
+[Pipeline] }
+[Pipeline] // withCredentials
+[Pipeline] echo
+[2026-12-03T02:34:52.109Z] 构建分支：main
+[Pipeline] checkout
+[2026-12-03T02:34:52.126Z] The recommended git tool is: NONE
+[2026-12-03T02:34:52.144Z] using credential ffbeab4c-860e-482b-8bec-281206c7e203
+[2026-12-03T02:34:52.152Z] Cloning the remote Git repository
+[2026-12-03T02:34:52.937Z] Avoid second fetch
+[2026-12-03T02:34:52.950Z] Checking out Revision 675309d126dd261ce89cb4d9a23d3fa2771fd9b2 (refs/remotes/origin/main)
+[2026-12-03T02:34:53.043Z] Commit message: "fix(deploy): let a config change rebuild nginx without touching the pipeline"
+[2026-12-03T02:34:52.162Z] Cloning repository https://wdxz-gitea.best-envision.com/lihaoyang/D4t4gent.git
+[2026-12-03T02:34:52.163Z]  > git init /home/jenkins/workspace/AI项目-d4t4gent-lihy # timeout=10
+[2026-12-03T02:34:52.173Z] Fetching upstream changes from https://wdxz-gitea.best-envision.com/lihaoyang/D4t4gent.git
+[2026-12-03T02:34:52.173Z]  > git --version # timeout=10
+[2026-12-03T02:34:52.179Z]  > git --version # 'git version 2.34.1'
+[2026-12-03T02:34:52.179Z] using GIT_ASKPASS to set credentials zyx git代码拉取
+[2026-12-03T02:34:52.185Z]  > git fetch --tags --force --progress -- https://wdxz-gitea.best-envision.com/lihaoyang/D4t4gent.git +refs/heads/*:refs/remotes/origin/* # timeout=10
+[2026-12-03T02:34:52.914Z]  > git config remote.origin.url https://wdxz-gitea.best-envision.com/lihaoyang/D4t4gent.git # timeout=10
+[2026-12-03T02:34:52.922Z]  > git config --add remote.origin.fetch +refs/heads/*:refs/remotes/origin/* # timeout=10
+[2026-12-03T02:34:52.940Z]  > git rev-parse refs/remotes/origin/main^{commit} # timeout=10
+[2026-12-03T02:34:52.954Z]  > git config core.sparsecheckout # timeout=10
+[2026-12-03T02:34:52.960Z]  > git checkout -f 675309d126dd261ce89cb4d9a23d3fa2771fd9b2 # timeout=10
+[2026-12-03T02:34:53.047Z]  > git rev-list --no-walk 746fa4efcc9064c2a91a03efc82346f2ce5b024c # timeout=10
+[Pipeline] }
+[Pipeline] // script
+[Pipeline] script
+[Pipeline] {
+[Pipeline] sh
+[2026-12-03T02:34:53.508Z] + git rev-parse --short=7 HEAD
+[Pipeline] echo
+[2026-12-03T02:34:53.586Z] 分支：main　提交：675309d
+[Pipeline] echo
+[2026-12-03T02:34:53.591Z] 镜像：39.170.26.156:8443/library/d4t4gent:main-675309d
+[Pipeline] }
+[Pipeline] // script
+[Pipeline] }
+[Pipeline] // stage
+[Pipeline] stage
+[Pipeline] { (类型检查)
+[Pipeline] sh
+[2026-12-03T02:34:54.040Z] + set -eu
+[2026-12-03T02:34:54.040Z] + id -u
+[2026-12-03T02:34:54.040Z] + id -g
+[2026-12-03T02:34:54.040Z] + docker run --rm -v /home/jenkins/workspace/AI项目-d4t4gent-lihy:/app -w /app -u 1007:1007 -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache node:24.14-alpine sh -c npm ci --no-audit --no-fund && npm run check
+[2026-12-03T02:35:00.699Z] npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+[2026-12-03T02:35:07.356Z] 
+[2026-12-03T02:35:07.356Z] added 251 packages in 10s
+[2026-12-03T02:35:07.356Z] npm notice
+[2026-12-03T02:35:07.356Z] npm notice New minor version of npm available! 11.11.0 -> 11.21.3
+[2026-12-03T02:35:07.356Z] npm notice Changelog: https://github.com/npm/cli/releases/tag/v11.21.3
+[2026-12-03T02:35:07.356Z] npm notice To update run: npm install -g npm@11.21.3
+[2026-12-03T02:35:07.356Z] npm notice
+[2026-12-03T02:35:07.356Z] 
+[2026-12-03T02:35:07.356Z] > d4t4gent@0.1.0 check
+[2026-12-03T02:35:07.356Z] > tsc --noEmit -p tsconfig.json
+[2026-12-03T02:35:07.356Z] 
+[Pipeline] }
+[Pipeline] // stage
+[Pipeline] stage
+[Pipeline] { (构建镜像)
+[Pipeline] sh
+[2026-12-03T02:35:22.764Z] + set -eu
+[2026-12-03T02:35:22.764Z] + docker build --label org.opencontainers.image.revision=675309d --label org.opencontainers.image.version=main-675309d --label org.opencontainers.image.source=https://wdxz-gitea.best-envision.com/lihaoyang/D4t4gent -t 39.170.26.156:8443/library/d4t4gent:main-675309d -f Dockerfile .
+[2026-12-03T02:35:23.349Z] #0 building with "default" instance using docker driver
+[2026-12-03T02:35:23.349Z] 
+[2026-12-03T02:35:23.349Z] #1 [internal] load build definition from Dockerfile
+[2026-12-03T02:35:23.349Z] #1 transferring dockerfile: 1.57kB done
+[2026-12-03T02:35:24.761Z] #1 DONE 1.4s
+[2026-12-03T02:35:24.761Z] 
+[2026-12-03T02:35:24.761Z] #2 [internal] load metadata for docker.io/library/node:24.14-alpine
+[2026-12-03T02:35:24.761Z] #2 DONE 0.0s
+[2026-12-03T02:35:24.761Z] 
+[2026-12-03T02:35:24.761Z] #3 [internal] load .dockerignore
+[2026-12-03T02:35:24.761Z] #3 transferring context:
+[2026-12-03T02:35:25.030Z] #3 transferring context: 378B done
+[2026-12-03T02:35:25.030Z] #3 DONE 0.3s
+[2026-12-03T02:35:25.030Z] 
+[2026-12-03T02:35:25.030Z] #4 [build 1/7] FROM docker.io/library/node:24.14-alpine
+[2026-12-03T02:35:25.030Z] #4 DONE 0.0s
+[2026-12-03T02:35:25.030Z] 
+[2026-12-03T02:35:25.030Z] #5 [internal] load build context
+[2026-12-03T02:35:25.616Z] #5 transferring context: 2.79MB 0.3s done
+[2026-12-03T02:35:25.616Z] #5 DONE 0.4s
+[2026-12-03T02:35:25.616Z] 
+[2026-12-03T02:35:25.616Z] #6 [stage-1 3/7] RUN mkdir -p /data && chown -R node:node /data /app
+[2026-12-03T02:35:25.617Z] #6 CACHED
+[2026-12-03T02:35:25.617Z] 
+[2026-12-03T02:35:25.617Z] #7 [build 3/7] COPY package.json package-lock.json ./
+[2026-12-03T02:35:25.617Z] #7 CACHED
+[2026-12-03T02:35:25.617Z] 
+[2026-12-03T02:35:25.617Z] #8 [build 4/7] RUN npm ci
+[2026-12-03T02:35:25.617Z] #8 CACHED
+[2026-12-03T02:35:25.617Z] 
+[2026-12-03T02:35:25.617Z] #9 [build 6/7] COPY src ./src
+[2026-12-03T02:35:25.617Z] #9 CACHED
+[2026-12-03T02:35:25.617Z] 
+[2026-12-03T02:35:25.617Z] #10 [build 5/7] COPY tsconfig.json ./
+[2026-12-03T02:35:25.617Z] #10 CACHED
+[2026-12-03T02:35:25.617Z] 
+[2026-12-03T02:35:25.617Z] #11 [build 7/7] RUN npm run build && npm prune --omit=dev
+[2026-12-03T02:35:25.617Z] #11 CACHED
+[2026-12-03T02:35:25.617Z] 
+[2026-12-03T02:35:25.617Z] #12 [stage-1 4/7] COPY --from=build --chown=node:node /app/node_modules ./node_modules
+[2026-12-03T02:35:25.617Z] #12 CACHED
+[2026-12-03T02:35:25.617Z] 
+[2026-12-03T02:35:25.617Z] #13 [stage-1 5/7] COPY --from=build --chown=node:node /app/dist ./dist
+[2026-12-03T02:35:25.617Z] #13 CACHED
+[2026-12-03T02:35:25.617Z] 
+[2026-12-03T02:35:25.617Z] #14 [stage-1 6/7] COPY --chown=node:node package.json ./
+[2026-12-03T02:35:25.617Z] #14 CACHED
+[2026-12-03T02:35:25.617Z] 
+[2026-12-03T02:35:25.617Z] #15 [build 2/7] WORKDIR /app
+[2026-12-03T02:35:25.617Z] #15 CACHED
+[2026-12-03T02:35:25.617Z] 
+[2026-12-03T02:35:25.617Z] #16 [stage-1 7/7] COPY --chown=node:node web ./web
+[2026-12-03T02:35:25.617Z] #16 CACHED
+[2026-12-03T02:35:25.617Z] 
+[2026-12-03T02:35:25.617Z] #17 exporting to image
+[2026-12-03T02:35:25.617Z] #17 exporting layers done
+[2026-12-03T02:35:25.617Z] #17 writing image sha256:5521fa174b2c1c7b0b003e49595c1208881b6eacbfc17e8ea6e359e870e3dab2 done
+[2026-12-03T02:35:25.617Z] #17 naming to 39.170.26.156:8443/library/d4t4gent:main-675309d done
+[2026-12-03T02:35:25.617Z] #17 DONE 0.0s
+[Pipeline] }
+[Pipeline] // stage
+[Pipeline] stage
+[Pipeline] { (推送镜像)
+[Pipeline] withCredentials
+[2026-12-03T02:35:25.724Z] Masking supported pattern matches of $REGISTRY_PASSWORD
+[Pipeline] {
+[Pipeline] sh
+[2026-12-03T02:35:26.065Z] + set -eu
+[2026-12-03T02:35:26.065Z] + echo ****
+[2026-12-03T02:35:26.065Z] + docker login 39.170.26.156:8443 -u admin --password-stdin
+[2026-12-03T02:35:26.065Z] 
+[2026-12-03T02:35:26.065Z] WARNING! Your credentials are stored unencrypted in '/home/jenkins/.docker/config.json'.
+[2026-12-03T02:35:26.065Z] Configure a credential helper to remove this warning. See
+[2026-12-03T02:35:26.065Z] https://docs.docker.com/go/credential-store/
+[2026-12-03T02:35:26.065Z] 
+[2026-12-03T02:35:26.065Z] Login Succeeded
+[2026-12-03T02:35:26.065Z] + docker push 39.170.26.156:8443/library/d4t4gent:main-675309d
+[2026-12-03T02:35:26.329Z] The push refers to repository [39.170.26.156:8443/library/d4t4gent]
+[2026-12-03T02:35:26.329Z] 2c4a5e497edc: Preparing
+[2026-12-03T02:35:26.329Z] 4fe9eefb1b74: Preparing
+[2026-12-03T02:35:26.329Z] 32df9f3582a0: Preparing
+[2026-12-03T02:35:26.329Z] 90c6c2a3bdb9: Preparing
+[2026-12-03T02:35:26.329Z] 08bf0ed49f95: Preparing
+[2026-12-03T02:35:26.329Z] 6247acc70d6a: Preparing
+[2026-12-03T02:35:26.329Z] cb12a657b53d: Preparing
+[2026-12-03T02:35:26.329Z] 5a8bd794fa43: Preparing
+[2026-12-03T02:35:26.329Z] 24e2a4feeb55: Preparing
+[2026-12-03T02:35:26.329Z] 29df493baa13: Preparing
+[2026-12-03T02:35:26.329Z] cb12a657b53d: Waiting
+[2026-12-03T02:35:26.329Z] 6247acc70d6a: Waiting
+[2026-12-03T02:35:26.329Z] 5a8bd794fa43: Waiting
+[2026-12-03T02:35:26.329Z] 29df493baa13: Waiting
+[2026-12-03T02:35:26.329Z] 24e2a4feeb55: Waiting
+[2026-12-03T02:35:26.596Z] 90c6c2a3bdb9: Layer already exists
+[2026-12-03T02:35:26.597Z] 32df9f3582a0: Layer already exists
+[2026-12-03T02:35:26.597Z] 4fe9eefb1b74: Layer already exists
+[2026-12-03T02:35:26.597Z] 2c4a5e497edc: Layer already exists
+[2026-12-03T02:35:26.597Z] 08bf0ed49f95: Layer already exists
+[2026-12-03T02:35:26.864Z] 29df493baa13: Layer already exists
+[2026-12-03T02:35:26.864Z] 24e2a4feeb55: Layer already exists
+[2026-12-03T02:35:26.864Z] 6247acc70d6a: Layer already exists
+[2026-12-03T02:35:26.864Z] 5a8bd794fa43: Layer already exists
+[2026-12-03T02:35:26.864Z] cb12a657b53d: Layer already exists
+[2026-12-03T02:35:27.450Z] main-675309d: digest: sha256:2990bb06b6e8a14784928ba06fcd9556c3c113e4f59bdf3c935fbb035b05a05f size: 2410
+[Pipeline] }
+[Pipeline] // withCredentials
+[Pipeline] }
+[Pipeline] // stage
+[Pipeline] stage
+[Pipeline] { (部署)
+[Pipeline] withCredentials
+[2026-12-03T02:35:27.693Z] Masking supported pattern matches of $SSH_KEY or $PULL_PASSWORD
+[Pipeline] {
+[Pipeline] script
+[Pipeline] {
+[Pipeline] sh
+[2026-12-03T02:35:28.063Z] + set -eu
+[2026-12-03T02:35:28.064Z] + mkdir -p .ssh
+[2026-12-03T02:35:28.064Z] + ssh-keyscan -p 22 -T 10 10.205.33.161
+[2026-12-03T02:35:28.064Z] + [ ! -s .ssh/known_hosts ]
+[2026-12-03T02:35:28.064Z] + printf %s\n /home/jenkins/workspace/AI项目-d4t4gent-lihy/.ssh/known_hosts
+[Pipeline] sh
+[2026-12-03T02:35:28.409Z] + set -eu
+[2026-12-03T02:35:28.409Z] + [ ! -f docker-compose.image.yml ]
+[2026-12-03T02:35:28.409Z] + [ ! -f deploy/nginx-d4t4gent.conf ]
+[2026-12-03T02:35:28.409Z] + ssh -i **** -p 22 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/home/jenkins/workspace/AI项目-d4t4gent-lihy/.ssh/known_hosts -o ConnectTimeout=15 user@10.205.33.161 mkdir -p '/home/user/projects/D4t4gen/deploy'
+[2026-12-03T02:35:29.372Z] + ssh -i **** -p 22 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/home/jenkins/workspace/AI项目-d4t4gent-lihy/.ssh/known_hosts -o ConnectTimeout=15 user@10.205.33.161 cat > '/home/user/projects/D4t4gen/docker-compose.image.yml'
+[2026-12-03T02:35:29.959Z] + ssh -i **** -p 22 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/home/jenkins/workspace/AI项目-d4t4gent-lihy/.ssh/known_hosts -o ConnectTimeout=15 user@10.205.33.161 cat > '/home/user/projects/D4t4gen/deploy/nginx-d4t4gent.conf'
+[Pipeline] writeFile
+[Pipeline] sh
+[2026-12-03T02:35:30.593Z] + set -eu
+[2026-12-03T02:35:30.593Z] + printf %s\n ****
+[2026-12-03T02:35:30.593Z] + ssh -i **** -p 22 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/home/jenkins/workspace/AI项目-d4t4gent-lihy/.ssh/known_hosts -o ConnectTimeout=15 -o ServerAliveInterval=20 user@10.205.33.161 docker login '39.170.26.156:8443' -u 'onlyharbor' --password-stdin
+[2026-12-03T02:35:31.179Z] Login Succeeded
+[2026-12-03T02:35:31.179Z] 
+[2026-12-03T02:35:31.179Z] WARNING! Your credentials are stored unencrypted in '/home/user/.docker/config.json'.
+[2026-12-03T02:35:31.179Z] Configure a credential helper to remove this warning. See
+[2026-12-03T02:35:31.179Z] https://docs.docker.com/go/credential-store/
+[2026-12-03T02:35:31.179Z] 
+[Pipeline] sh
+[2026-12-03T02:35:31.518Z] + set -eu
+[2026-12-03T02:35:31.519Z] + ssh -i **** -p 22 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/home/jenkins/workspace/AI项目-d4t4gent-lihy/.ssh/known_hosts -o ConnectTimeout=15 -o ServerAliveInterval=20 user@10.205.33.161 bash -s
+[2026-12-03T02:35:34.877Z]  https Pulling 
+[2026-12-03T02:35:34.878Z]  data-agent Pulling 
+[2026-12-03T02:35:35.465Z]  data-agent Pulled 
+[2026-12-03T02:35:36.430Z]  https Pulled 
+[2026-12-03T02:35:36.430Z]  Container data-agent-data-agent-1  Recreate
+[2026-12-03T02:35:39.781Z]  Container data-agent-data-agent-1  Recreated
+[2026-12-03T02:35:39.781Z]  Container data-agent-data-agent-1  Starting
+[2026-12-03T02:35:41.194Z]  Container data-agent-data-agent-1  Started
+[2026-12-03T02:35:47.834Z]  Container data-agent-https-1  Recreate
+[2026-12-03T02:35:54.471Z]  Container data-agent-https-1  Recreated
+[2026-12-03T02:35:54.471Z]  Container data-agent-https-1  Starting
+[2026-12-03T02:35:54.736Z]  Container data-agent-https-1  Started
+[2026-12-03T02:36:01.365Z] 已加入网络：hk2-test_default 
+[2026-12-03T02:36:01.365Z] HTTPS 入口：https://<主机>:8786/
+[2026-12-03T02:36:01.631Z] NAME                      IMAGE                                              COMMAND                  SERVICE      CREATED          STATUS                    PORTS
+[2026-12-03T02:36:01.631Z] data-agent-data-agent-1   39.170.26.156:8443/library/d4t4gent:main-675309d   "docker-entrypoint.s…"   data-agent   25 seconds ago   Up 21 seconds (healthy)   127.0.0.1:12231->8787/tcp
+[2026-12-03T02:36:01.631Z] data-agent-https-1        nginx:1.30.8-alpine                                "/docker-entrypoint.…"   https        13 seconds ago   Up 8 seconds (healthy)    80/tcp, 0.0.0.0:8786->443/tcp, [::]:8786->443/tcp
+[Pipeline] }
+[Pipeline] // script
+[Pipeline] }
+[Pipeline] // withCredentials
+[Pipeline] }
+[Pipeline] // stage
+[Pipeline] stage
+[Pipeline] { (冒烟检查)
+[Pipeline] withCredentials
+[2026-12-03T02:36:01.887Z] Masking supported pattern matches of $SSH_KEY
+[Pipeline] {
+[Pipeline] script
+[Pipeline] {
+[Pipeline] writeFile
+[Pipeline] sh
+[2026-12-03T02:36:02.255Z] + set -eu
+[2026-12-03T02:36:02.255Z] + ssh -i **** -p 22 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/home/jenkins/workspace/AI项目-d4t4gent-lihy/.ssh/known_hosts -o ConnectTimeout=15 user@10.205.33.161 bash -s
+[2026-12-03T02:36:02.837Z] app healthz=200
+[2026-12-03T02:36:03.104Z] app readyz=200
+[2026-12-03T02:36:04.061Z] https healthz=ok（容器内 443）
+[2026-12-03T02:36:04.327Z] 对外端口 8786 TLS 握手正常
+[2026-12-03T02:36:04.593Z] data-agent-https-1                                    Up 10 seconds (healthy)   80/tcp, 0.0.0.0:8786->443/tcp, [::]:8786->443/tcp
+[2026-12-03T02:36:04.593Z] data-agent-data-agent-1                               Up 24 seconds (healthy)   127.0.0.1:12231->8787/tcp
+[Pipeline] }
+[Pipeline] // script
+[Pipeline] }
+[Pipeline] // withCredentials
+[Pipeline] }
+[Pipeline] // stage
+[Pipeline] stage
+[Pipeline] { (Declarative: Post Actions)
+[Pipeline] sh
+[2026-12-03T02:36:05.107Z] + [ -n 39.170.26.156:8443 ]
+[2026-12-03T02:36:05.107Z] + docker logout 39.170.26.156:8443
+[Pipeline] deleteDir
+[Pipeline] }
+[Pipeline] // stage
+[Pipeline] }
+[Pipeline] // timeout
+[Pipeline] }
+[Pipeline] // timestamps
+[Pipeline] }
+[Pipeline] // withEnv
+[Pipeline] }
+[Pipeline] // node
+[Pipeline] End of Pipeline
+Finished: SUCCESS

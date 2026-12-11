@@ -1,0 +1,125 @@
+{
+  "schema": 1,
+  "skills": [
+    {
+      "id": "data-analysis",
+      "version": "1.0.0",
+      "description": "Scope a query and choose between stored data, local computation, and SQL.",
+      "when": "open-ended analyses, comparisons, and reusing prior results.",
+      "resources": [
+        {
+          "id": "main",
+          "file": "SKILL.md",
+          "description": "Main analysis guidance",
+          "sha256": "8cd2a44918d206d41fef38c03354d174c99151d5a26204b4f74c45c49ae0aa6a"
+        },
+        {
+          "id": "reuse-case",
+          "file": "examples/reuse-case.md",
+          "description": "Choose a saved result or refresh for a follow-up question.",
+          "sha256": "16a406c33abcb90b463d3966a72688a74f421ba3a9acdca3c45a9d415c6c2937"
+        }
+      ]
+    },
+    {
+      "id": "business-analysis",
+      "version": "1.0.0",
+      "description": "Use business definitions, comparable baselines, and defensible driver analysis.",
+      "when": "KPIs, diagnosis, attribution, opportunity sizing, and business decisions.",
+      "resources": [
+        {
+          "id": "main",
+          "file": "SKILL.md",
+          "description": "Main analysis guidance",
+          "sha256": "54facd25eb8e20f3aa32917df48a33a46e2f710a86265f891b0b4ae2d9b6cd7e"
+        },
+        {
+          "id": "driver-analysis",
+          "file": "references/driver-analysis.md",
+          "description": "Decomposition and rate comparison checks.",
+          "sha256": "a0093dab80725779550baea8eee86c59d46b853d4419c656864ccb14a175e73d"
+        }
+      ]
+    },
+    {
+      "id": "statistical-analysis",
+      "version": "1.0.0",
+      "description": "Choose descriptive statistics, quantify uncertainty, and report model assumptions.",
+      "when": "distributions, outliers, hypothesis tests, confidence intervals, and regression.",
+      "resources": [
+        {
+          "id": "main",
+          "file": "SKILL.md",
+          "description": "Main analysis guidance",
+          "sha256": "7fef09dc489b0a65ab2f67d15b617de45db031b1d8f4e435578e80af64d2fa1b"
+        },
+        {
+          "id": "exact-percentile",
+          "file": "examples/exact-percentile.md",
+          "description": "Calculate exact saved-row percentiles and valid count with local SQL.",
+          "sha256": "6b9773636327c44a75d08c009d1dd8105d9cc85f6293b97644c37116b0c70394"
+        }
+      ]
+    },
+    {
+      "id": "data-validation",
+      "version": "1.0.0",
+      "description": "Validate coverage, joins, denominators, and whether evidence supports a claim.",
+      "when": "reconciling numbers, checking data quality or reviewing a result.",
+      "resources": [
+        {
+          "id": "main",
+          "file": "SKILL.md",
+          "description": "Main analysis guidance",
+          "sha256": "586344bb8cd3fa4494c552e43ad8b4e9039b4f68b39d8e97107aa507976362c3"
+        },
+        {
+          "id": "join-coverage",
+          "file": "references/join-coverage.md",
+          "description": "Check grain and fan-out before using joined totals.",
+          "sha256": "292882424aa84bebadc1d6d5046560a0b01c8d6bcb7b53c5932e28cf420eb3d7"
+        }
+      ]
+    },
+    {
+      "id": "data-visualization",
+      "version": "1.0.0",
+      "description": "Design charts around the comparison and bind them to prepared evidence.",
+      "when": "choosing a chart or presenting trends, distributions, and comparisons.",
+      "resources": [
+        {
+          "id": "main",
+          "file": "SKILL.md",
+          "description": "Main analysis guidance",
+          "sha256": "f0a176579b99ac7cb60bd9ae4bc3899c4eee6e72b274b0c2a604ba9b1015a5f6"
+        },
+        {
+          "id": "chart-preparation",
+          "file": "examples/chart-preparation.md",
+          "description": "Prepare data for a regional comparison with chart_create.",
+          "sha256": "22970daaa43d53049e2188063439adc3e016b6e6221f6fc1cce53b13f2bf8bb5"
+        }
+      ]
+    },
+    {
+      "id": "generative-ui",
+      "version": "1.0.0",
+      "description": "Plan the simplest supported interactive presentation from authorized evidence.",
+      "when": "choosing interactive answer views, layouts, or drill-down behavior.",
+      "resources": [
+        {
+          "id": "main",
+          "file": "SKILL.md",
+          "description": "Main analysis guidance",
+          "sha256": "a4e9e12ef7b1586994b3e9035978820bcaee5a5840dc649aba1592dfdf3946f7"
+        },
+        {
+          "id": "scenario-view",
+          "file": "examples/scenario-view.md",
+          "description": "Explain a supported bound scenario and the assumptions it preserves.",
+          "sha256": "8069c8a918bec72837ab9e24170a59bd7a6b6ebf82f5b5ba6ae61d7f97605c40"
+        }
+      ]
+    }
+  ]
+}

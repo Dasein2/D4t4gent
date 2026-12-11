@@ -92,6 +92,8 @@ export interface ArtifactSource {
   executed_at: string;
   timezone?: string;
   lineage?: { parent_result_id: string; operation: string; parameters?: unknown };
+  lineage_v2?: import("../results/store.js").ExecutionLineage;
+  synthetic?: true;
   row_count: number;
   truncated: "none" | "rows" | "bytes";
 }

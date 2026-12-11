@@ -39,6 +39,7 @@ type SharedAssetPatch = z.infer<typeof SharedAssetPatch>;
 export interface SharedConnectionAccess {
   ref: string;
   name: string;
+  version?: number;
   assert: () => void;
   diagnose: (code: string, message: string) => void;
 }
@@ -69,6 +70,11 @@ export class SharedAssets {
     }
   }
 
+  versionFor(owner: string, id: string): number {
+    this.assertUse(owner, id);
+    return this.metadata(id).version;
+  }
+
   connection(id: string): ConnectionConfig {
     this.metadata(id);
     return this.profiles.connectionById(SHARED_OWNER, id)!;
@@ -79,7 +85,7 @@ export class SharedAssets {
     const { version } = this.metadata(id);
     const name = this.profiles.sharedRecords().find(record => record.id === id)!.name;
     const access: SharedConnectionAccess = {
-      ref: `shared:${id}`, name, assert: () => this.assertUse(owner, id, version),
+      ref: `shared:${id}`, name, version, assert: () => this.assertUse(owner, id, version),
       diagnose: (code, message) => this.accounts.auditAsset(owner, "connection_error", id, { code, message: message.slice(0, 2000) }),
     };
     return { connection: this.connection(id), access };

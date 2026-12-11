@@ -1,0 +1,70 @@
+# 模型工具与内部接口
+
+本文件定义 v2 提议合同。已有工具由 [tools.ts](../../src/agent/tools.ts)、[analysis-tools.ts](../../src/agent/analysis-tools.ts) 和 [analysis-workflow.ts](../../src/agent/analysis-workflow.ts) 实现。服务端身份、角色、会话、任务、源资产和执行预算均由注入的可信上下文得出。
+
+## Agent 工具
+
+| 类别 | 现有入口 | 新增或收敛方向 |
+| --- | --- | --- |
+| 源发现、结构、查询 | `catalog_search`、`catalog_overview`、`object_describe`、`data_profile`、`query_execute`、`query_explain` | 原链路持续有效，精简通过同一模型对照后再做。 |
+| 数据读取和工作空间 | `result_read`、`snapshot_*`、`dataset_*` | Phase 2 提供分页面向当前会话的 `workspace_list`（只读元数据），沿用 Result ID。源侧 `dataset_*` 的含义保持独立。 |
+| 通用计算 | `result_compute`、`result_transform` | 增加窄参数 `execute_code`；热门固定计算可在内部 Analytics SDK 复用原编译器。 |
+| Skill | 当前存在提示词与 descriptive guide | `skill_load(id, resource?)` 按 v2 registry 的 id 及资源白名单。 |
+| 证据、澄清 | `analysis_plan`、`analysis_review`、`ask_user` | 延用，增加类型化计算结果与展示审核，保留查数快速路径。 |
+| 展示 | `chart_create`、`chart_revise`、`chart_list`、`chart_archive`、图解工具 | 新增 `presentation_publish(spec)`，使用已授权绑定。旧工具继续服务历史和简单图形。 |
+
+## Phase 2 和 Phase 3 入口
+
+`workspace_list(section?, limit?, cursor?, result_id?)` 依据可信会话返回分页元数据，`section` 支持 `datasets`、`snapshots`、`artifacts`、`runs`。默认从已有数据集开始，`result_id` 可查看指定数据集及上游。结果读取、计算、保存和归档保留既有工具合同，`query_execute` 和 `result_compute` 的复用回执带 `cached` 和 `cache_age_ms`。
+
+`skill_load(id, resource?)` 接受已登记的 Skill 和资源 ID，默认主文档。审计回执含版本、内容哈希、是否复用、剩余字节与资源数。当前任务收到有界正文供推理，原安全判断和工具能力仍由服务控制。
+
+## Phase 4 展示入口
+
+`presentation_publish({version: 1, components})` 在任务内暂存经过数据绑定校验的组件树，完成原有答案复核后随任务一起提交。输入结构和图形字段见 [展示协议](presentation-protocol.md)。回执仅包含 `surface_id` 和 `revision`。已认证客户端通过 `GET /v1/tasks/:id/presentation` 读取重新鉴权的 A2UI 快照。工具没有源库权限。纯展示可以直接复用已有 Result ID。
+
+## Phase 1 公共合同
+
+```ts
+interface ExecuteCodeInput {
+  language: "python";
+  code: string;
+  inputs: Record<string, string>; // alias → Result ID
+  timeout_ms?: number;
+}
+interface ExecutionResult {
+  execution_id: string;
+  status: "succeeded" | "failed" | "timed_out" | "cancelled";
+  duration_ms: number;
+  stdout?: string;
+  stderr?: string;
+  datasets: { alias: string; result_id: string; row_count: number; completeness: "complete" | "partial" }[];
+  artifacts: { id: string; media_type: string }[];
+  warnings: string[];
+  error?: { code: string; message: string; retryable: boolean };
+}
+```
+
+- 严格 JSON schema 拒绝额外字段。建议初值为 64 KiB UTF-8 代码、8 个输入、8 个输出；别名匹配 `^[A-Za-z][A-Za-z0-9_]{0,31}$`，结果 ID 复用现有校验。允许空输入（如纯模拟），产物标记无源模拟并不得支持源数据结论。时间建议默认 30 秒、上限 60 秒，并取剩余任务预算最小值。
+- `execute_code` 需要 `analysis_plan` 的就绪口径，进入同一澄清门和复核失效规则。服务端对启用状态、能力、剩余资源和权限二次检查。工具输出返回有界摘要和引用，Phase 1 的 `artifacts` 是空数组。业务证据专用多粒度结果拒绝作为计算输入。无输入或含明确模拟数据的任务产出带 synthetic 标记，复核以 `limited` 和明确限制提交。
+- 注册成功才对模型返回 ID。语句错误、隔离不可用、授权失败、预算超额、格式不可信、取消或超时返回稳定错误。任务取消或被关闭后不得发布迟到结果。单工具调用按 `(sessionId, taskId, toolCallId)` 幂等；重复报送同一调用不产生双倍文件或配额。
+- 现有 [sanitizeArgs](../../src/agent/runtime.ts#L1103) 只截断长字符串，`tool_started` 需要在发送前对 `execute_code` 做专项投影，仅保留语言、输入引用与代码 hash。执行正文单独保存在已授权的 Workspace 记录。错误详情、任务事件及历史投影也要施加相同的敏感字段和体积限制。
+
+## 可信 TypeScript 接口
+
+```ts
+interface AnalysisRuntime {
+  execute(context: AuthorizedTask, request: ExecuteCodeInput, signal: AbortSignal): Promise<ExecutionResult>;
+}
+interface DatasetAdapter {
+  prepare(context: AuthorizedTask, inputs: Readonly<Record<string, string>>, signal: AbortSignal): Promise<InputBundle>;
+  validateOutputs(bundle: OutputBundle, limits: ExecutionBudget, signal: AbortSignal): Promise<ValidatedOutputs>;
+}
+interface SandboxManager {
+  health(): Promise<IsolationHealth>;
+  // 收到 abort 后由 runner 终止执行单元，并可查询或回收。
+  run(job: JobEnvelope, signal: AbortSignal): Promise<OutputBundle>;
+}
+```
+
+`AuthorizedTask` 包含 owner/session/task、可信工具调用 ID、许可上下文和剩余预算，且不送入 Python。首版 adapter 从 ResultStore 分行转换输入，runner 通过 HTTPS 和 stdin/stdout 交换有上限的 JSON 请求/结果。任务包只含执行 ID、时限、代码与已授权的 typed rows。Python SDK 提供 `workspace.describe(alias)`、`workspace.load(alias)` 和 `workspace.save(alias, rows, schema=[(name, type), ...])`。内部接口、HTTP 配置和 SDK 示例见 [运行说明](../../sandbox/README.md)。

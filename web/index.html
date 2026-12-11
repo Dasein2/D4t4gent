@@ -1142,6 +1142,21 @@ const { downloadFile, artifactTable, buildChartCard, renderArtifactInto, ensureE
 });
 const exploreResult = createExplorer({ api, downloadFile, refreshContext: () => workbench.refreshContext() });
 const renderBusinessReport = createBusinessReports({ api, openRef, ensureEcharts });
+async function showPresentation(host, task) {
+  if (!task.surface_id || task.status !== "succeeded" || host.querySelector("d4-analysis")) return;
+  const holder = document.createElement("d4-analysis");
+  holder.textContent = "正在加载交互视图…";
+  host.append(holder);
+  try {
+    const payload = await api("/v1/tasks/" + encodeURIComponent(task.id) + "/presentation");
+    const { mount } = await import("/presentation/index.js");
+    if (holder.isConnected) await mount(holder, task.surface_id, payload, { openRef, openResult, ensureEcharts, buildChartCard });
+  } catch {
+    holder.processor?.dispose();
+    holder.textContent = "交互视图暂不可用，请查看正文与证据。";
+  }
+}
+
 const renderAnswerView = createAnswerViews({ api, openRef, openResult, cell: cellToString });
 const diagrams = createDiagramViewer({ api, state, authHeaders, openResult, openRef, renderChart: renderArtifactInto,
   onCreated: session => workbench.refreshDiagrams(session),
@@ -2977,6 +2992,7 @@ function handleEvent(event) {
         glossaryHits: data.glossary_hits ?? state.taskMeta?.glossary_hits, saveResult: evidence && (resultId => evidence({ resultId })),
         plan: data.analysis_plan, review: data.analysis_review,
       });
+      if (data.surface_id) void showPresentation(state.assistantEl, { ...data, id: event.task_id || state.taskId });
       diagrams.attachTask(state.assistantEl, { ...state.taskMeta, ...data, id: event.task_id || state.taskId });
       if (Array.isArray(data.artifacts)) {
         for (const artifactId of data.artifacts) void renderArtifactInto(state.assistantEl, artifactId);
@@ -3762,6 +3778,7 @@ function showSession(session, tasks) {
       glossaryHits: task.glossary_hits, saveResult: resultId => evidence({ resultId }),
       plan: task.analysis_plan, review: task.analysis_review,
     });
+    if (task.surface_id) pendingFigures.push(showPresentation(body, task));
     diagrams.attachTask(body, task);
     if (task.error) body.append(taskErrorNote(task.error));
     for (const artifactId of task.artifacts || []) {

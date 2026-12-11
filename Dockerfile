@@ -9,6 +9,7 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY tsconfig.json ./
 COPY src ./src
+COPY web/presentation ./web/presentation
 RUN npm run build && npm prune --omit=dev
 
 FROM node:24.14-alpine
@@ -20,7 +21,9 @@ COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --chown=node:node package.json ./
 COPY --chown=node:node web ./web
+COPY --from=build --chown=node:node /app/web/presentation/dist ./web/presentation/dist
 COPY --chown=node:node vendor ./vendor
+COPY skills ./skills
 USER node
 ENV DATA_AGENT_DATA_DIR=/data DATA_AGENT_HOST=0.0.0.0 DATA_AGENT_PORT=8787
 EXPOSE 8787

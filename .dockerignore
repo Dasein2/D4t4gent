@@ -4,8 +4,10 @@
 .gitignore
 node_modules
 dist
+web/presentation/dist
 data
 data-*
+!skills/**
 .tmp
 .archify
 .secrets

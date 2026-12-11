@@ -169,7 +169,7 @@ export function initSqlLibrary({ api, state, panel, openResult, onRun, openSourc
       if (resultId) {
         const result = await api(`/v1/results/${encodeURIComponent(resultId)}?limit=1`);
         if (!isCurrent()) return;
-        if (result.lineage) throw new Error("本地派生 SQL 不能保存为源库查询。");
+        if (result.lineage || result.lineage_v2) throw new Error("本地派生 SQL 不能保存为源库查询。");
         sql = result.sql; name = result.label || name;
       }
       if (!sql?.trim()) return;

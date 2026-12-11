@@ -347,7 +347,8 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
       ["指标", scope.metric], ["统计对象", scope.population],
       ["时段", scope.window], ["基线", scope.baseline], ["粒度", scope.grain], ["口径依据", scope.definition_basis],
       ["时区", source.timezone], ["结果", source.result_id], ["查询执行时间", source.executed_at],
-      ["上游结果", source.lineage?.parent_result_id],
+      ["上游结果", source.lineage_v2?.parents.map(parent => parent.result_id).join("、") ?? source.lineage?.parent_result_id],
+      ["数据性质", source.synthetic ? "含模拟数据" : ""],
     ]) {
       if (!value) continue;
       const term = document.createElement("dt");

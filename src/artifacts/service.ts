@@ -71,6 +71,8 @@ export class ArtifactService {
       row_count: meta.rowCount,
       truncated: meta.truncated,
       ...(meta.lineage ? { lineage: meta.lineage } : {}),
+      ...(meta.lineage_v2 ? { lineage_v2: meta.lineage_v2 } : {}),
+      ...(meta.synthetic ? { synthetic: true as const } : {}),
       ...(meta.timezone ? { timezone: meta.timezone } : {}),
     };
 

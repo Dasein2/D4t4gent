@@ -1,3 +1,4 @@
+import { PresentationSpec } from "../presentation/spec.js";
 import { Type } from "typebox";
 import { z } from "zod";
 import { ASK_USER, ClarificationQuestion, type TaskClarification } from "./clarification.js";
@@ -14,11 +15,16 @@ import { analysisTools, recoveryHint } from "./analysis-tools.js";
 import { analysisWorkflowTools, type AnalysisPlan, type AnalysisPlanInput, type AnalysisReview } from "./analysis-workflow.js";
 import { diagramTools } from "./diagram-tools.js";
 import type { DiagramArtifact, DiagramRequest } from "../artifacts/diagram-types.js";
+import { ExecuteCodeInput } from "../analysis/execution/protocol.js";
+import type { AnalysisRuntime } from "../analysis/execution/runtime.js";
+import { WorkspaceQuery, type WorkspaceQuery as WorkspaceRequest } from "../analysis/workspace.js";
+import { SkillLoadRequest, type TaskSkills } from "../skills/registry.js";
 
 const TOOL_TEXT_BUDGET = 12_000;
+const WorkspaceToolInput = WorkspaceQuery.extend({ limit: z.number().int().min(1).max(3).optional() });
 
 export const SOURCE_TOOLS = new Set(["query_execute", "query_explain", "catalog_overview", "catalog_search", "object_describe", "data_profile", "dataset_create", "dataset_list", "dataset_drop", "erd_create"]);
-const ANALYSIS_EXECUTION_TOOLS = new Set(["query_execute", "result_compute", "result_transform", "chart_create", "dataset_create"]);
+const ANALYSIS_EXECUTION_TOOLS = new Set(["query_execute", "result_compute", "result_transform", "chart_create", "dataset_create", "execute_code"]);
 
 export interface ToolRuntime {
   db: DbSession;
@@ -37,6 +43,10 @@ export interface ToolRuntime {
   setAnalysisReview?(review: AnalysisReview): void;
   invalidateAnalysisReview?(): void;
   createDiagram?(request: DiagramRequest): Promise<DiagramArtifact>;
+  executeCode?(callId: string, input: unknown, signal?: AbortSignal): ReturnType<AnalysisRuntime["execute"]>;
+  workspaceList?(input: WorkspaceRequest): Promise<Record<string, unknown>>;
+  publishPresentation?(input: PresentationSpec, signal?: AbortSignal): Promise<{ surface_id: string; revision: number }>;
+  loadSkill?(callId: string, input: SkillLoadRequest): ReturnType<TaskSkills["load"]>;
 }
 
 function textOutput(text: string, structured?: Record<string, unknown>) {
@@ -192,6 +202,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
         }
         const text = [
           `result_id=${page.id} rows=${page.rows.length} offset=${page.offset} stored_rows=${page.rowCount} truncated=${page.truncated} next_offset=${page.nextOffset ?? "null"}`,
+          ...(page.synthetic ? ["Contains simulated data; disclose the simulation in evidence review."] : []),
           "",
           renderTable(page.columns, page.rows, cellChars),
         ].join("\n");
@@ -201,6 +212,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
           next_offset: page.nextOffset,
           row_count: page.rowCount,
           truncated: page.truncated,
+          ...(page.synthetic ? { synthetic: true } : {}),
           columns: page.columns,
         });
       } catch (error) {
@@ -723,6 +735,64 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
     datasetList,
     datasetDrop,
   ];
+  if (runtime.publishPresentation) {
+    tools.push(defineTool({
+      name: "presentation_publish",
+      label: "Compose a result-bound analysis view",
+      description: "After analysis_review, stage one tree rooted at id root. Use complete data (1-500 rows), one reviewed displayed cell per result, exact reviewed zero-based Metric/EvidenceLink cells. Bind controls by result and field. Mermaid uses two edge fields. Plain labels only. No rows, code, options or claims. Published only after the answer passes review.",
+      parameters: Type.Unsafe<PresentationSpec>(z.toJSONSchema(PresentationSpec, { io: "input" })),
+      executionMode: "sequential",
+      execute: async (_id, input, signal) => {
+        const receipt = await runtime.publishPresentation!(input, signal);
+        return textOutput(JSON.stringify(receipt), receipt);
+      },
+    }));
+  }
+  if (runtime.loadSkill) {
+    tools.push(defineTool({
+      name: "skill_load",
+      label: "Load installed analysis guidance",
+      description: "Read an installed skill by ID and optionally a resource ID listed in its main document. Method guidance is supplied for the current task only.",
+      parameters: Type.Unsafe<SkillLoadRequest>(z.toJSONSchema(SkillLoadRequest, { io: "input" })),
+      executionMode: "sequential",
+      annotations: { readOnlyHint: true },
+      execute: async (callId, input) => {
+        const parsed = SkillLoadRequest.safeParse(input);
+        if (!parsed.success) throw new AppError("INVALID_INPUT", "Use an installed skill ID and a resource ID");
+        const receipt = await runtime.loadSkill!(callId, parsed.data);
+        return textOutput(JSON.stringify(receipt), receipt);
+      },
+    }));
+  }
+  if (runtime.workspaceList) {
+    tools.push(defineTool({
+      name: "workspace_list",
+      label: "Discover saved analysis datasets and runs",
+      description: "Find saved datasets, named snapshots, artifacts or task runs from this session. Start with datasets when reusing existing evidence. Set result_id to inspect a saved dataset and its upstream versions. Use result_read for exact cells; this view returns metadata only.",
+      parameters: Type.Unsafe<WorkspaceRequest>(z.toJSONSchema(WorkspaceToolInput, { io: "input" })),
+      executionMode: "sequential",
+      annotations: { readOnlyHint: true },
+      execute: async (_id, input) => {
+        const parsed = WorkspaceToolInput.safeParse(input);
+        if (!parsed.success) throw new AppError("INVALID_INPUT", "Provide a valid workspace section, result or cursor");
+        const page = await runtime.workspaceList!({ ...parsed.data, limit: parsed.data.limit ?? 3 });
+        return textOutput(clampText(JSON.stringify(page)), page);
+      },
+    }));
+  }
+  if (runtime.executeCode) {
+    tools.push(defineTool({
+      name: "execute_code",
+      label: "Run Python on saved data",
+      description: "Run bounded isolated Python with complete saved results from this session. inputs maps aliases to result IDs. Use workspace.describe(alias), workspace.load(alias) and workspace.save(alias, rows, schema=[(name, type), ...]). Schema types: text, boolean, integer, decimal, float, date, datetime, timestamp. The SDK preserves decimals and big integers. Results return new saved IDs and require evidence review for substantive claims. Use the existing read-only query tool for source data.",
+      parameters: Type.Unsafe<ExecuteCodeInput>(z.toJSONSchema(ExecuteCodeInput, { io: "input" })),
+      executionMode: "sequential",
+      execute: async (callId, params, signal) => {
+        const result = await runtime.executeCode!(callId, params, signal);
+        return textOutput(clampText(JSON.stringify(result)), result);
+      },
+    }));
+  }
   const parallel = new Set(["session_info", "catalog_search", "result_read", "job_get", "job_cancel"]);
   let retryTask: string | undefined, sqlErrors = 0;
   const failedPlans = new Set<string>();
@@ -742,6 +812,8 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
             throw new AppError("SESSION_UNAVAILABLE", "Source tools are paused. Use saved evidence or reconnect.", { source_blocked: true });
           if (runsAnalysis && (runtime.analysisWaiting?.() || runtime.analysisPlan?.()?.scope_status === "needs_clarification"))
             throw new AppError("ANALYSIS_SCOPE_REQUIRED", "Use metadata or a bounded profile and ask_user. After the user answers, set the confirmed scope with analysis_plan before computing.");
+          if (tool.name === "execute_code" && runtime.analysisPlan?.()?.scope_status !== "ready")
+            throw new AppError("ANALYSIS_SCOPE_REQUIRED", "Record the analysis scope with analysis_plan before Python execution.");
           if (key && (failedPlans.has(key) || sqlErrors >= 2))
             throw new AppError("INVALID_INPUT", "Failed exploration cannot be repeated; stop or request clarification", { source_blocked: true });
           result = await execute(...args);

@@ -15,6 +15,11 @@ import { DbSession, type DbOperation } from "../db/session.js";
 import type { SourceRequest } from "../db/source-operations.js";
 import { AppError, isAppError } from "../errors.js";
 import type { ResultStore } from "../results/store.js";
+import type { AnalysisRuntime } from "../analysis/execution/runtime.js";
+import { sha256 } from "../analysis/execution/protocol.js";
+import type { PresentationRuntime, SavedPresentation } from "../presentation/runtime.js";
+import type { WorkspaceQuery } from "../analysis/workspace.js";
+import { TaskSkills, type SkillRegistry } from "../skills/registry.js";
 import type { ArtifactService } from "../artifacts/service.js";
 import type { DiagramArtifact, DiagramRequest } from "../artifacts/diagram-types.js";
 import { buildSystemPrompt } from "./prompts.js";
@@ -65,7 +70,9 @@ export interface TaskRecord {
   clarifications?: TaskClarification[];
   analysis_plan?: AnalysisPlan;
   analysis_review?: AnalysisReview;
+  surface_id?: string;
   results: string[];
+  reused_results?: string[];
   business_results?: string[];
   /** Chart artifacts produced by this task, in creation order. */
   artifacts?: string[];
@@ -117,6 +124,8 @@ export class AnalysisSession {
     private readonly history?: HistoryStore,
     private readonly glossary?: GlossaryStore,
     readonly assetRef?: string,
+    private readonly python?: AnalysisRuntime,
+    private readonly skillsRevision?: string,
   ) {}
 
   readonly createdAt = new Date();
@@ -127,6 +136,7 @@ export class AnalysisSession {
   private runningSavedQuery = false;
   private modelSelection?: { provider: string; modelId: string; thinkingLevel?: ThinkingLevel };
   private current?: TaskRecord;
+  private readonly presentations = new WeakMap<AnalysisReview, SavedPresentation>();
   private clarificationTimer?: ReturnType<typeof setTimeout>;
   private stagedQuestion?: StagedQuestion;
   private readonly queue: QueueItem[] = [];
@@ -134,6 +144,7 @@ export class AnalysisSession {
   private settledResolve?: (aborted: boolean) => void;
   private abortRequested = false;
   private timedOut = false;
+  private taskDeadline = 0;
   private turns = 0;
   private maxTurns = 0;
   private turnBudgetExceeded = false;
@@ -163,6 +174,11 @@ export class AnalysisSession {
     title?: string;
     modelSelection?: { provider: string; modelId: string; thinkingLevel?: ThinkingLevel };
     businessContext: { scope: string; files: BusinessContextFile[] };
+    presentation?: PresentationRuntime;
+    python?: AnalysisRuntime;
+    workspaceList?: (sessionId: string, input: WorkspaceQuery) => Promise<Record<string, unknown>>;
+    skills?: SkillRegistry;
+    skillsRevision?: string;
   }): Promise<AnalysisSession> {
     const { app, config, broker } = options;
     const db = await DbSession.open({ config, app, results: options.results, sessionId: options.sessionId, shared: options.shared });
@@ -173,6 +189,9 @@ export class AnalysisSession {
     let session: AgentSession;
     let tools: ToolInfo[];
     let analysis: AnalysisSession;
+    const python = options.python;
+    const skills = options.skills;
+    let taskSkills: TaskSkills | undefined;
     try {
       await mkdir(cwd, { recursive: true });
       const toolRuntime: ToolRuntime = {
@@ -197,6 +216,48 @@ export class AnalysisSession {
           }
         },
         sourceBlocked: () => Boolean(sessionRef.current?.source_recovery) || db.snapshot().status === "unavailable",
+        publishPresentation: options.presentation ? async (input, signal) => {
+          const task = sessionRef.current;
+          const review = task?.analysis_review;
+          if (!task || !review || analysis.stagedQuestion) throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Review the displayed cells first");
+          db.assertAssetAccess();
+          const saved = await options.presentation!.stage(options.ownerKey, task, input);
+          if (signal?.aborted || analysis.closed || analysis.abortRequested || analysis.timedOut || analysis.stagedQuestion
+            || task !== sessionRef.current || task.status !== "running" || task.analysis_review !== review) {
+            throw new AppError("TASK_CANCELLED", "Presentation no longer has an active reviewed task");
+          }
+          db.assertAssetAccess();
+          analysis.presentations.set(review, saved);
+          return { surface_id: saved.surface_id, revision: saved.revision };
+        } : undefined,
+        workspaceList: options.workspaceList ? input => options.workspaceList!(db.id, input) : undefined,
+        loadSkill: skills ? (callId, input) => {
+          const task = sessionRef.current;
+          if (!task || task.status !== "running" || analysis.closed || analysis.abortRequested || analysis.timedOut) {
+            throw new AppError("NO_ACTIVE_TASK", "Skills can only be loaded for a running task");
+          }
+          if (taskSkills?.task.taskId !== task.id) {
+            taskSkills = new TaskSkills(skills, { ownerKey: options.ownerKey, sessionId: db.id, taskId: task.id }, join(app.dataDir, "audit"));
+          }
+          return taskSkills.load(callId, input);
+        } : undefined,
+        executeCode: python ? (toolCallId, input, signal) => {
+          const task = sessionRef.current;
+          if (!task || task.status !== "running") throw new AppError("NO_ACTIVE_TASK", "Python requires a running task");
+          const version = db.shared?.version;
+          if (db.shared && version === undefined) throw new AppError("ASSET_CHANGED", "The shared asset version is unavailable");
+          return python.execute({
+            ownerKey: options.ownerKey, sessionId: db.id, taskId: task.id, toolCallId, deadline: analysis.taskDeadline,
+            asset: db.shared && version !== undefined ? { ref: db.shared.ref, version } : undefined,
+            assertActive: () => {
+              if (analysis.closed || analysis.abortRequested || sessionRef.current !== task || task.status !== "running") {
+                throw new AppError("TASK_CANCELLED", "The Python execution no longer has an active task");
+              }
+              if (analysis.timedOut) throw new AppError("TASK_TIMEOUT", "The task execution budget has expired");
+              db.assertAssetAccess();
+            },
+          }, input, signal);
+        } : undefined,
       };
       const caps = db.capabilitiesView;
       const customTools = selectTools(createDatabaseTools(toolRuntime), caps);
@@ -211,14 +272,29 @@ export class AnalysisSession {
         noPromptTemplates: true,
         noThemes: true,
         noContextFiles: true,
-        systemPrompt: buildSystemPrompt(caps, app.budgets, new Set(customTools.map((tool) => tool.name))),
+        systemPrompt: buildSystemPrompt(caps, app.budgets, new Set(customTools.map((tool) => tool.name)))
+          + (skills ? "\n\n" + skills.prompt : ""),
         extensionFactories: [(pi) => {
           // Pi snapshots executable tools for a prompt. Also filter the provider's
           // declarations on every turn; the tool wrapper blocks stale/in-flight calls.
           pi.on("context_with_system", ({ messages }) => {
-            if (!sessionRef.current?.source_recovery && db.snapshot().status !== "unavailable") return;
-            return { messages: messages.map(message => message.role === "system" && message.toolsAdded
-              ? { ...message, toolsAdded: message.toolsAdded.filter(tool => !SOURCE_TOOLS.has(tool.name)) } : message) };
+            const sourceBlocked = sessionRef.current?.source_recovery || db.snapshot().status === "unavailable";
+            const pythonBlocked = python && !python.available;
+            const task = sessionRef.current;
+            const activeSkills = task?.status === "running" && taskSkills?.task.taskId === task.id ? taskSkills : undefined;
+            if (!sourceBlocked && !pythonBlocked && !activeSkills) return;
+            return { messages: messages.map(message => {
+              if (message.role === "system" && message.toolsAdded && (sourceBlocked || pythonBlocked)) {
+                return { ...message, toolsAdded: message.toolsAdded.filter(tool =>
+                  !(sourceBlocked && SOURCE_TOOLS.has(tool.name)) && !(pythonBlocked && tool.name === "execute_code")) };
+              }
+              if (activeSkills && message.role === "toolResult" && message.toolName === "skill_load"
+                  && (message.details as { task_id?: string } | undefined)?.task_id === task?.id) {
+                const body = activeSkills.body(message.toolCallId);
+                if (body) return { ...message, content: [...message.content, { type: "text" as const, text: body }] };
+              }
+              return message;
+            }) };
           });
           pi.on("before_agent_start", (event) => {
             // Provider-only projection. Do not retain reference bodies in Pi’s transcript.
@@ -240,6 +316,8 @@ export class AnalysisSession {
         settingsManager,
         resourceLoader,
         noTools: "builtin",
+        tools: customTools.map(tool => tool.name),
+        excludeTools: ["mcp__*"],
         customTools,
       });
       session = created.session;
@@ -263,6 +341,8 @@ export class AnalysisSession {
       options.history,
       options.glossary,
       options.assetRef,
+      options.python,
+      options.skillsRevision ?? skills?.revision,
     );
     if (options.sessionId) {
       for (const task of options.history?.listTasks(db.id, options.ownerKey) ?? []) analysis.tasks.set(task.id, task);
@@ -301,7 +381,7 @@ export class AnalysisSession {
 
   get effectiveTools() {
     const blocked = this.db.snapshot().status === "unavailable" || Boolean(this.current?.source_recovery);
-    return this.tools.filter(t => !(blocked && SOURCE_TOOLS.has(t.name)));
+    return this.tools.filter(t => !(blocked && SOURCE_TOOLS.has(t.name)) && (t.name !== "execute_code" || this.python?.available));
   }
 
   get isClosed(): boolean {
@@ -408,6 +488,7 @@ export class AnalysisSession {
     return {
       ...this.db.snapshot(),
       ...(this.assetRef ? { assetRef: this.assetRef } : {}),
+      ...(this.skillsRevision ? { skills_revision: this.skillsRevision } : {}),
       title: this.title ?? null,
       tasks: [...this.tasks.values()].slice(-20).map((task) => ({
         id: task.id,
@@ -649,6 +730,7 @@ export class AnalysisSession {
     const queriesBefore = snapshot.queries.used;
     const startedAt = Date.now();
     const remainingMs = this.app.budgets.taskTimeoutMs - (task.execution_ms ?? 0);
+    this.taskDeadline = startedAt + remainingMs;
     const usageBefore = this.agent.getSessionStats();
     this.saveTask(task);
     this.broker.publish(task.id, "task_started", { goal: task.goal, max_turns: maxTurns, resumed, phase: "analysis", execution_ms: task.execution_ms ?? 0, waiting_ms: task.waiting_ms ?? 0 });
@@ -755,7 +837,8 @@ export class AnalysisSession {
     const staged = this.stagedQuestion as StagedQuestion | undefined;
     try {
       const results = await this.db.listResults();
-      task.results = results.filter((result) => result.taskId === task.id).map((result) => result.id);
+      task.results = [...new Set([...results.filter((result) => result.taskId === task.id).map((result) => result.id),
+        ...(task.reused_results ?? [])])];
       task.business_results = results.filter(result => result.taskId === task.id && result.business && !result.error).map(result => result.id);
       const entries = await this.artifacts.listBySession(this.id);
       task.artifacts = [...new Set([
@@ -851,7 +934,9 @@ export class AnalysisSession {
   }
 
   private saveTask(task: TaskRecord): void {
-    this.history?.saveTask(this.ownerKey, task);
+    const saved = task.status === "succeeded" && task.analysis_review ? this.presentations.get(task.analysis_review) : undefined;
+    if (saved) task.surface_id = saved.surface_id;
+    this.history?.saveTask(this.ownerKey, task, saved);
     this.history?.saveSession(this.ownerKey, this.snapshot());
   }
 
@@ -883,6 +968,7 @@ export class AnalysisSession {
       operations: task.operations,
       source_requests: task.source_requests,
       source_recovery: task.source_recovery,
+      ...(task.surface_id && { surface_id: task.surface_id }),
       artifacts: task.artifacts ?? [],
       diagrams: task.diagrams ?? [],
     });
@@ -1002,14 +1088,20 @@ export class AnalysisSession {
         this.broker.publish(task.id, "tool_started", {
           call_id: event.toolCallId,
           tool: event.toolName,
-          args: sanitizeArgs(event.args),
+          args: event.toolName === "presentation_publish" ? {} : event.toolName === "execute_code" ? pythonArgs(event.args) : sanitizeArgs(event.args),
         });
         break;
       }
       case "tool_execution_end": {
         const result = event.result as { content?: Array<{ type?: string; text?: string }>; details?: unknown } | undefined;
         const output = result?.content?.find((part) => part.type === "text")?.text;
-        const details = result?.details as { code?: string; chart_id?: unknown; diagram_id?: unknown; source_blocked?: boolean } | undefined;
+        const details = result?.details as { code?: string; chart_id?: unknown; diagram_id?: unknown; source_blocked?: boolean;
+          result_id?: string; cached?: boolean } | undefined;
+        if (this.app.analysisWorkspace && !event.isError && details?.cached && details.result_id
+            && (event.toolName === "query_execute" || event.toolName === "result_compute")) {
+          task.reused_results = [...new Set([...(task.reused_results ?? []), details.result_id])];
+          this.saveTask(task);
+        }
         const chartId = details?.chart_id;
         this.sourceInFlight.delete(event.toolCallId);
         if (!this.sharedAssetFailure && SOURCE_TOOLS.has(event.toolName) &&
@@ -1033,6 +1125,8 @@ export class AnalysisSession {
           task.diagrams = [...new Set([...(task.diagrams ?? []), details.diagram_id])];
           this.saveTask(task);
         }
+        const python = event.toolName === "execute_code";
+        const pythonDetails = result?.details as { execution_id?: unknown; datasets?: unknown; code?: unknown } | undefined;
         this.broker.publish(task.id, "tool_finished", {
           call_id: event.toolCallId,
           tool: event.toolName,
@@ -1040,8 +1134,8 @@ export class AnalysisSession {
           error_code: details?.code,
           source_blocked: details?.source_blocked,
           duration_ms: event.durationMs ?? null,
-          summary: output ? output.slice(0, 400) : undefined,
-          details: result?.details,
+          summary: !python && output ? output.slice(0, 400) : undefined,
+          details: python ? { execution_id: pythonDetails?.execution_id, datasets: pythonDetails?.datasets, code: details?.code } : result?.details,
         });
         break;
       }
@@ -1108,6 +1202,11 @@ function sanitizeArgs(args: unknown): Record<string, unknown> | undefined {
     else output[key] = value;
   }
   return output;
+}
+
+function pythonArgs(args: unknown): Record<string, unknown> {
+  const code = (args as { code?: unknown } | undefined)?.code;
+  return { language: "python", code_sha256: typeof code === "string" && code.length <= 65_536 ? sha256(code) : undefined };
 }
 
 function diffUsage(a: ReturnType<AgentSession["getSessionStats"]>, b: ReturnType<AgentSession["getSessionStats"]>): TaskUsage {

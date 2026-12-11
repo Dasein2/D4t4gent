@@ -7,7 +7,7 @@ import type { ObjectDescription } from "../db/types.js";
 import { cellText } from "../db/engines/base.js";
 import { parseResultValueRef } from "../business/types.js";
 import { AppError } from "../errors.js";
-import type { ResultMeta, ResultStore } from "../results/store.js";
+import { parentResultIds, type ResultMeta, type ResultStore } from "../results/store.js";
 import type { ArtifactService } from "./service.js";
 import type { Artifact } from "./types.js";
 import { buildBrief, buildErd, buildLineage, buildMetric, buildTiming } from "./diagram-content.js";
@@ -204,12 +204,13 @@ export class DiagramService {
     const selected = await Promise.all(roots.slice(0, maxResults).map(id => load(id, true)));
     for (const item of selected) if (item) results.set(item.id, item);
     for (const item of results.values()) {
-      const parent = item.lineage?.parent_result_id;
-      if (!parent || results.has(parent) || results.size >= maxResults) continue;
-      const record = await load(parent, false);
-      if (record) results.set(parent, record);
+      for (const parent of parentResultIds(item)) {
+        if (results.has(parent) || results.size >= maxResults) continue;
+        const record = await load(parent, false);
+        if (record) results.set(parent, record);
+      }
     }
-    if (roots.length > maxResults || [...results.values()].some(result => result.lineage && !results.has(result.lineage.parent_result_id)))
+    if (roots.length > maxResults || [...results.values()].some(result => parentResultIds(result).some(parent => !results.has(parent))))
       notes.push("部分上游结果超出展示范围或已不可用。");
     if (selected.some(item => !item)) notes.push("部分历史结果已不可用。");
     const linkedCharts = charts.filter(chart => results.has(chart.source.result_id));
@@ -220,7 +221,7 @@ export class DiagramService {
         links.push({ type: "ref", id: ref, label: `数值引用 ${links.length + 1}` });
     }
     for (const record of results.values()) links.push({ type: "result", id: record.id,
-      label: record.label || (record.lineage ? "查看派生结果" : "查看保存结果") });
+      label: record.label || (record.lineage || record.lineage_v2 ? "查看派生结果" : "查看保存结果") });
     for (const chart of linkedCharts) links.push({ type: "chart", id: chart.id, label: chart.spec.title || "查看图表" });
     return { results, charts: linkedCharts, links, notes };
   }

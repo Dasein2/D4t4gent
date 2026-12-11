@@ -45,7 +45,9 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
     defineTool({
       name: "analysis_plan",
       label: "Set analysis and metric scope",
-      description: "Record the analysis method, delivery and metric scope. Provide definition_basis (for example, the user's stated calculation or a published metric definition). Use kind=descriptive for distribution, composition or descriptive overviews; a ready descriptive plan returns a statistics guide. Set needs_clarification and then call ask_user alone if evidence cannot resolve a material choice. Set ready with the confirmed scope after the user answers. No scope tool is needed for an unambiguous simple lookup.",
+      description: "Record the analysis method, delivery and metric scope. Provide definition_basis (for example, the user's stated calculation or a published metric definition). Use kind=descriptive for distribution, composition or descriptive overviews. "
+        + (runtime.loadSkill ? "Use skill_load with statistical-analysis for detailed method guidance when needed. " : "A ready descriptive plan returns a statistics guide. ")
+        + "Set needs_clarification and then call ask_user alone if evidence cannot resolve a material choice. Set ready with the confirmed scope after the user answers. No scope tool is needed for an unambiguous simple lookup.",
       parameters: Type.Unsafe<AnalysisPlanInput>(z.toJSONSchema(AnalysisPlanInput, { io: "input" })),
       executionMode: "sequential",
       execute: async (_id, params) => {
@@ -54,7 +56,7 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
         if (!runtime.setAnalysisPlan) throw new AppError("NO_ACTIVE_TASK", "No running analysis can set its scope");
         const plan = runtime.setAnalysisPlan(input.data);
         const result = reply(plan);
-        if (plan.kind === "descriptive" && plan.scope_status === "ready") {
+        if (plan.kind === "descriptive" && plan.scope_status === "ready" && !runtime.loadSkill) {
           result.content.push({ type: "text", text: descriptiveGuide });
         }
         return result;
@@ -86,11 +88,15 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
               throw new AppError("ANALYSIS_REVIEW_REQUIRED", `Result cell is unavailable: ${ref}`);
             if (status === "supported" && page.truncated !== "none")
               throw new AppError("ANALYSIS_REVIEW_REQUIRED", "A cropped result can only support a limited finding about its retained rows.");
+            if (status === "supported" && page.synthetic)
+              throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Synthetic results require a limited finding that discloses the simulation.");
             continue;
           }
           const target = parseArtifactRef(ref);
           if (!target) throw new AppError("ANALYSIS_REVIEW_REQUIRED", `Use an exact saved value ref: ${ref}`);
           const artifact = await runtime.artifacts.ownedBy(target.artifactId, runtime.db.id);
+          if (status === "supported" && artifact.source.synthetic)
+            throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Synthetic charts require a limited finding that discloses the simulation.");
           const cell = runtime.artifacts.resolve(ref, artifact);
           if (!cell || (cell.row_index === null && status !== "limited"))
             throw new AppError("ANALYSIS_REVIEW_REQUIRED", `Chart cell is missing: ${ref}`);

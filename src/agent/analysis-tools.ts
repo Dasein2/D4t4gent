@@ -43,7 +43,8 @@ export function analysisTools(runtime: ToolRuntime): ToolDefinition[] {
       annotations: { ...annotations, readOnlyHint: false },
       execute: async (_id, p) => {
         const m = await db.resultCompute(p.result_id, p.operation, runtime.currentTaskId());
-        return output({ result_id: m.id, rows: m.rowCount, preview: m.preview.slice(0, 5), columns: m.columns, lineage: m.lineage, executed_at: m.createdAt, warnings: m.warnings });
+        return output({ result_id: m.id, rows: m.rowCount, preview: m.preview.slice(0, 5), columns: m.columns, lineage: m.lineage, executed_at: m.createdAt, warnings: m.warnings,
+          ...(m.cached ? { cached: true, cache_age_ms: m.cacheAgeMs } : {}) });
       },
     }),
     defineTool({
@@ -199,6 +200,11 @@ export function recoveryHint(error: unknown): string {
       return "Use session_info to inspect supported engine features and choose another method.";
     case "SESSION_UNAVAILABLE":
       return "Read stored results; reconnect before further source queries.";
+    case "SANDBOX_UNAVAILABLE":
+      return "The isolated runner is unavailable. Continue with existing stored-result tools if they can answer the question.";
+    case "SANDBOX_RESOURCE_LIMIT":
+    case "SANDBOX_TIMEOUT":
+      return "Use fewer or smaller saved inputs or simplify the computation.";
     default:
       return "Check the error details, adjust parameters/SQL, and do not repeat the identical call.";
   }
