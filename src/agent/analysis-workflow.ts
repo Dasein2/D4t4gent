@@ -63,7 +63,7 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
     defineTool({
       name: "analysis_review",
       label: "Check evidence before answering",
-      description: "For planned analyses, review comparability, grain, joins, denominators and any material gaps before answering. Submit exact saved result or chart value refs for the main findings. Use supported when the evidence covers the stated scope. Use limited with limitations for incomplete evidence or causal hypotheses. The service checks the cited cells and session scope. In the final response write each reviewed ref in full, including #row=…&col=…, next to its value. A result id alone is not a citation.",
+      description: "For planned analyses, review comparability, grain, joins, denominators and any material gaps before answering. Submit the exact saved result or chart cell for each main finding you will report, matching the metric column and row (for example, cite the share column for a share). Include main findings presented in Markdown tables. Use supported when the evidence covers the stated scope. Use limited with limitations for incomplete evidence or causal hypotheses. The service checks the cited cells and session scope. In the final response write each reviewed ref in full, including #row=…&col=…, next to its value. A result id alone is not a citation.",
       parameters: Type.Unsafe<AnalysisReview>(z.toJSONSchema(ReviewInput, { io: "input" })),
       executionMode: "sequential",
       execute: async (_id, params) => {
@@ -160,10 +160,10 @@ export function answerRepairPrompt(check: AnswerCheck): string {
   const lines = ["Your last answer was not accepted because its evidence citations do not match the values checked by analysis_review. Fix only the citations and answer again."];
   if (check.kind === "no_review") lines.push("Call analysis_review with the exact saved value refs of the main findings, then cite each of them in the answer.");
   if (check.missing.length)
-    lines.push("Cite each of these checked refs in full next to its value. Write the whole ref including #row=…&col=…; a result id alone is not a citation:", ...check.missing.map(ref => `- ${ref}`));
+    lines.push("Cite each of these checked refs in full beside the matching metric and row, in the same Markdown table cell when applicable. Write the whole ref including #row=…&col=…; a result id alone is not a citation:", ...check.missing.map(ref => `- ${ref}`));
   if (check.extra.length)
-    lines.push("Remove these unchecked refs:", ...check.extra.map(ref => `- ${ref}`));
-  lines.push("Keep the original wording, numbers, and formatting. Change only the citation tokens. Do not run queries or calculate new results.");
+    lines.push("Remove these unchecked refs. If an unchecked ref is the only citation beside a finding, replace it with a checked ref for that same value. Never substitute evidence for another metric:", ...check.extra.map(ref => `- ${ref}`));
+  lines.push("Keep checked refs next to their original values. You may clean up brackets, separators and dangling '等' inside a citation-only group. Preserve all other wording, numbers, units, and Markdown structure. Do not run queries or calculate new results.");
   return lines.join("\n");
 }
 
@@ -174,8 +174,46 @@ const withoutAnswerView = (text: string) => text.replace(fencedBlocks, (block, _
 export const answerValueRefs = (text: string) => withoutAnswerView(text).match(valueRefs) ?? [];
 export const replaceAnswerValueRefs = (text: string, value: (ref: string) => string) => withoutAnswerView(text).replace(valueRefs, value);
 
-export function sameAnswerApartFromRefs(original: string, repaired: string): boolean {
-  const wording = (text: string) => text.replace(valueRefs, "").replace(bareValueId, "")
-    .replace(/\(\s*\)|（\s*）|\[\s*\]/g, "").replace(/\s+/g, " ").trim();
-  return wording(original) === wording(repaired);
+const repairRef = `(?:${valueRefs.source}|${bareValueId.source})`;
+const repairToken = `(?:\\x60${repairRef}\\x60|${repairRef})`;
+// Treat punctuation as citation syntax only if the entire bracketed group contains citations.
+const citationList = `[ \\t]*${repairToken}(?:[ \\t]*[,，、][ \\t]*${repairToken})*(?:[ \\t]*等)?[ \\t]*`;
+const repairCitations = new RegExp(`${fencedBlocks.source}|[ \\t]*(?:\\(${citationList}\\)|（${citationList}）|\\[${citationList}\\]|${repairToken})`, "gm");
+
+function citationLayout(text: string) {
+  let wording = "";
+  let cursor = 0;
+  const refsByPosition = new Map<number, string[]>();
+  text = text.replace(/\r\n/g, "\n");
+  for (const match of text.matchAll(repairCitations)) {
+    if (match[1]) continue; // Preserve fenced content, including interactive view operands.
+    const index = match.index!;
+    wording += text.slice(cursor, index);
+    cursor = index + match[0].length;
+    const refs = match[0].match(valueRefs);
+    if (refs) refsByPosition.set(wording.length, [...(refsByPosition.get(wording.length) ?? []), ...refs]);
+  }
+  return { wording: wording + text.slice(cursor), refsByPosition };
+}
+
+export function citationRepairIssue(original: string | undefined, candidate: AnswerCheck, review: AnalysisReview | undefined) {
+  if (!candidate.ok) return "refs_mismatch";
+  if (original === undefined) return undefined;
+  const before = citationLayout(original);
+  const after = citationLayout(candidate.text);
+  if (before.wording !== after.wording) return "answer_changed";
+
+  const checked = new Set(review?.refs);
+  const alreadyCited = new Set([...before.refsByPosition.values()].flat().filter(ref => checked.has(ref)));
+  for (const position of new Set([...before.refsByPosition.keys(), ...after.refsByPosition.keys()])) {
+    const originalRefs = before.refsByPosition.get(position) ?? [];
+    const repairedRefs = after.refsByPosition.get(position) ?? [];
+    // A finding with a citation must still have checked evidence at that location.
+    if (originalRefs.length && !repairedRefs.length) return "citation_placement_changed";
+    const originalChecked = originalRefs.filter(ref => alreadyCited.has(ref));
+    const repairedChecked = repairedRefs.filter(ref => alreadyCited.has(ref));
+    if (originalChecked.length !== repairedChecked.length || originalChecked.some((ref, i) => ref !== repairedChecked[i]))
+      return "citation_placement_changed";
+  }
+  return undefined;
 }

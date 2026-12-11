@@ -31,7 +31,7 @@ import { businessContextPrompt, contextSummary } from "../business-context/store
 import type { BusinessContextFile } from "../business-context/types.js";
 import { promptWithContext, type TaskContext } from "./task-context.js";
 import { ASK_USER, CLARIFICATION_WAIT_MS, MAX_CLARIFICATIONS, clarificationPrompt, isFreeTextOption, type ClarificationAnswer, type TaskClarification } from "./clarification.js";
-import { answerRepairPrompt, checkAnalysisAnswer, sameAnswerApartFromRefs, type AnalysisPlan, type AnalysisPlanInput, type AnalysisReview } from "./analysis-workflow.js";
+import { answerRepairPrompt, checkAnalysisAnswer, citationRepairIssue, type AnalysisPlan, type AnalysisPlanInput, type AnalysisReview } from "./analysis-workflow.js";
 import { describeTaskError, type TaskErrorInfo } from "./task-errors.js";
 
 export type TaskStatus = "queued" | "running" | "waiting_for_user" | "succeeded" | "failed" | "cancelled" | "incomplete";
@@ -701,9 +701,10 @@ export class AnalysisSession {
       if (repair && first) {
         // One bounded repair turn: the model fixes its citations and does not redo the analysis.
         const firstReview = task.analysis_review;
+        const originalAnswer = checkAnalysisAnswer(task.analysis_plan, firstReview, first.text).text;
         const activeTools = this.agent.getActiveToolNames();
         this.finalMessage = undefined;
-        this.answerBeforeCitationRepair = first.text;
+        this.answerBeforeCitationRepair = originalAnswer;
         this.settledAborted = false;
         const repaired = new Promise<boolean>((resolve) => { this.settledResolve = resolve; });
         this.broker.publish(task.id, "notice", { code: "CITATION_REPAIR", text: "答案里的数值引用与已核对的数值不一致，已让模型补全引用后重新回答。" });
@@ -718,15 +719,20 @@ export class AnalysisSession {
           this.agent.setActiveToolsByName(activeTools);
         }
         const again = this.finalMessage as FinalAssistantMessage | undefined;
+        const repairIssue = !again?.text || again.hasTools || again.stopReason !== "stop"
+          ? "no_final_answer"
+          : citationRepairIssue(originalAnswer, checkAnalysisAnswer(task.analysis_plan, task.analysis_review, again.text), task.analysis_review);
         // A failed repair must not cost the first complete answer.
-        if (!again?.text || again.hasTools || again.stopReason !== "stop" ||
-          !checkAnalysisAnswer(task.analysis_plan, task.analysis_review, again.text).ok ||
-          !sameAnswerApartFromRefs(first.text, again.text)) {
+        if (repairIssue) {
           this.finalMessage = first;
           task.analysis_review = firstReview;
           this.settledAborted = false;
           this.turnBudgetExceeded = false;
-          task.answer = checkAnalysisAnswer(task.analysis_plan, firstReview, first.text).text;
+          task.answer = originalAnswer;
+          this.broker.publish(task.id, "notice", {
+            code: "CITATION_REPAIR_REJECTED", reason: repairIssue,
+            text: "引用修复未通过检查，已保留原答复。",
+          });
         }
       }
     } catch (error) {
@@ -1072,9 +1078,8 @@ export class AnalysisSession {
             .trim();
           const hasTools = (message.content ?? []).some(part => part.type === "toolCall");
           const check = checkAnalysisAnswer(task.analysis_plan, task.analysis_review, text);
-          const sameWording = this.answerBeforeCitationRepair === undefined || sameAnswerApartFromRefs(this.answerBeforeCitationRepair, text);
           const ready = text && !hasTools && message.stopReason === "stop" && !this.stagedQuestion && !this.abortRequested && !this.timedOut &&
-            !this.turnBudgetExceeded && check.ok && sameWording;
+            !this.turnBudgetExceeded && !citationRepairIssue(this.answerBeforeCitationRepair, check, task.analysis_review);
           if (text && (!task.analysis_plan || ready)) task.answer = check.text;
           if (ready) {
             // Completed model response, not an intermediate query preview. Final task status
