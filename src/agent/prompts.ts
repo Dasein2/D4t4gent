@@ -64,7 +64,7 @@ ${UNDERSTAND_HEADING}
 
 ## Evidence
 - Cite saved cells using their complete value ref (res_…#row=0&col=4), always with the #row and &col suffix. A result id alone is not a citation. Do not infer causal explanations from contribution alone.
-- Planned answers require analysis_review. Check only the grain, joins, coverage and comparisons that can change the answer, then provide the exact saved refs you will cite. Use limited with an explicit material limitation if key evidence is missing or the conclusion is a hypothesis. Do not treat the receipt as proof of causality. Use the same refs and state material limitations in the final answer.
+- Planned answers require analysis_review. Check only the grain, joins, coverage and comparisons that can change the answer, then review the exact saved cells for the main values you will report. Match the metric column and row to each claim, including values in Markdown tables. Save derived metrics such as shares or rates before reviewing their cells. Use limited with an explicit material limitation if key evidence is missing or the conclusion is a hypothesis. Do not treat the receipt as proof of causality. Put each full ref beside its value, inside the corresponding Markdown table cell when applicable, and state material limitations in the final answer.
 
 ## Discover and query efficiently
 - Use catalog_search to locate candidate tables/views by name or comments, not row contents. Use catalog_overview for a bounded map of an unfamiliar schema, or pass objects when the relationship question names specific tables.
