@@ -3,11 +3,15 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { createContext, runInContext } from "node:vm";
 import { splitAnswerEvidence } from "../web/answer-evidence.js";
+import { parseAnswerView, scenarioEstimate } from "../web/answer-views.js";
 
 class Element {
   className = ""; text = ""; innerHTML = ""; hidden = false; disabled = false; open = false;
+  value = "";
   dataset: Record<string, string> = {}; attrs: Record<string, string> = {}; children: Element[] = [];
   onclick?: () => Promise<void> | void;
+  oninput?: () => void;
+  ontoggle?: () => Promise<void> | void;
   constructor(readonly tag: string) {}
   set textContent(value: string) { this.text = value; this.children = []; }
   get textContent(): string { return this.text + this.children.map(child => child.textContent).join(""); }
@@ -125,6 +129,83 @@ test("glossary evidence renders snapshots as text and saves exact fenced SQL", a
 test("analysis prompt requires proportional work, stop rules and keeps correctness checks", async () => {
   const source = await readFile(new URL("../src/agent/prompts.ts", import.meta.url), "utf8");
   for (const text of ["Stop using tools once", "JOIN cardinality", "Single value:", "Why-question:", "SQL and tool traces", "no quota of questions", "Do not paste SQL", "full report is appropriate only when requested"]) assert.ok(source.includes(text), text);
+});
+
+const baseRef = "res_abcdefgh#row=0&col=0";
+const scaleRef = "res_abcdefgh#row=0&col=1";
+const citedAnswer = "基准值为 200（" + baseRef + "），收入为 1000（" + scaleRef + "）。";
+const sensitivityView = { type: "scenario", mode: "points", base: baseRef, scale: scaleRef, initial: 2 };
+
+test("answer views require cited cells and fall back to the prose for malformed or unfinished blocks", () => {
+  const fence = "~~~d4t4-view\n" + JSON.stringify(sensitivityView) + "\n~~~";
+  const { answer, view } = splitAnswerEvidence(citedAnswer + "\n\n" + fence);
+  assert.equal(answer, citedAnswer);
+  assert.deepEqual(parseAnswerView(view!, answer), sensitivityView);
+  assert.equal(splitAnswerEvidence(citedAnswer + "\n" + fence.slice(0, -3)).view, undefined);
+  assert.equal(splitAnswerEvidence(citedAnswer + "\n" + fence + "\n" + fence).view, undefined);
+  assert.equal(parseAnswerView(view!, baseRef), undefined);
+  assert.equal(parseAnswerView(JSON.stringify({ ...sensitivityView, html: "<script>" }), citedAnswer), undefined);
+  const relative = { type: "scenario", mode: "relative", base: baseRef };
+  assert.deepEqual(parseAnswerView(JSON.stringify({ ...relative, scale: baseRef }), citedAnswer), relative);
+  assert.equal(parseAnswerView(JSON.stringify({ ...relative, scale: scaleRef }), citedAnswer), undefined);
+  assert.deepEqual(parseAnswerView(JSON.stringify({ type: "table", source: scaleRef }), baseRef),
+    { type: "table", source: "res_abcdefgh" });
+  assert.equal(parseAnswerView(JSON.stringify({ type: "table", source: "res_12345678" }), baseRef), undefined);
+  assert.equal(scenarioEstimate(200, 1000, 2), 220);
+  assert.equal(scenarioEstimate(200, 200, -10), 180);
+});
+
+test("filtering and scenario input reuse saved results without another API request", async () => {
+  const source = await readFile(new URL("../web/answer-views.js", import.meta.url), "utf8");
+  const calls: string[] = [], opened: string[] = [];
+  const context = createContext({
+    document: doc,
+    raw: JSON.stringify(sensitivityView),
+    prose: citedAnswer,
+    openRef: (ref: string) => opened.push(ref),
+    cell: String,
+    api: async (path: string) => {
+      calls.push(path);
+      if (path.startsWith("/v1/results/")) return {
+        columns: [{ name: "地区" }, { name: "金额" }], rows: [["华东", 200], ["华南", 99]], rowCount: 600, nextOffset: 100,
+      };
+      return { value: path.endsWith(encodeURIComponent(baseRef)) ? "200" : "1000" };
+    },
+  });
+  runInContext(source.replace(/export function/g, "function"), context);
+  runInContext("this.mount = createAnswerViews({ api, openRef, cell });", context);
+  const scenario: Element = context.mount(context.raw, citedAnswer);
+  scenario.open = true;
+  await scenario.ontoggle!();
+  const [sources, , , slider, output] = scenario.children[1]!.children;
+  assert.match(output!.textContent, /220/);
+  slider!.value = "-3";
+  slider!.oninput!();
+  assert.match(output!.textContent, /170/);
+  sources!.children[1]!.onclick!();
+  assert.deepEqual(opened, [scaleRef]);
+  assert.equal(calls.length, 2);
+
+  const table: Element = context.mount(JSON.stringify({ type: "table", source: baseRef }), citedAnswer);
+  const duplicate = { hidden: false, querySelectorAll: () => [
+    { cells: [{ textContent: "华东" }, { textContent: "200" }] },
+    { cells: [{ textContent: "华南" }, { textContent: "99" }] },
+  ] };
+  Object.assign(table, { parentElement: { querySelectorAll: () => [duplicate] } });
+  table.open = true;
+  await table.ontoggle!();
+  assert.equal(duplicate.hidden, true);
+  const [scope, filter, , count, rows] = table.children[1]!.children;
+  assert.match(scope!.textContent, /仅作用于已加载行/);
+  filter!.value = "华南";
+  filter!.oninput!();
+  assert.match(count!.textContent, /显示 1 行/);
+  assert.match(rows!.textContent, /华南99/);
+  assert.doesNotMatch(rows!.textContent, /华东/);
+  assert.equal(calls.length, 3);
+  table.open = false;
+  await table.ontoggle!();
+  assert.equal(duplicate.hidden, false);
 });
 
 test("the answer's opening paragraph is marked as the conclusion", async () => {

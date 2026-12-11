@@ -761,6 +761,19 @@ dialog header button:last-child { margin-left: auto; }
   background: var(--accent-soft); text-decoration: underline;
 }
 .answer-partial { color: var(--warn); font-size: 12px; font-weight: 600; }
+.answer-view {
+  margin: 12px 0; padding: 10px 12px; min-width: 0; border: 1px solid var(--border);
+  border-radius: var(--radius-md); background: var(--surface-subtle);
+}
+.answer-view > summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.answer-view > div { margin-top: 8px; }
+.answer-view p { margin: 6px 0; color: var(--muted); overflow-wrap: anywhere; }
+.answer-view input { max-width: 100%; }
+.answer-view button { margin: 3px 8px 3px 0; }
+.answer-view input[type="range"], .answer-view output { display: block; margin-top: 6px; }
+.answer-view input[type="range"] { width: min(100%, 28rem); accent-color: var(--accent); }
+.answer-view output { font-weight: 600; font-variant-numeric: tabular-nums; }
+.answer-view .table-scroll { max-height: 24rem; overflow: auto; }
 .answer-sql, .task-result-evidence { margin: 8px 0; min-width: 0; font-size: 12px; }
 .answer-sql > summary, .task-result-evidence > summary { color: var(--muted); cursor: pointer; }
 .task-result-evidence > p { color: var(--muted); font-size: 12px; }

@@ -36,6 +36,13 @@ test("distinguishes missing review, unresolved scope and both directions of cita
   assert.equal(checkAnalysisAnswer(plan, review, `${total} ${result}`).ok, true);
 });
 
+test("interactive view operands do not satisfy the visible answer's citation review", () => {
+  const view = '\n\n~~~d4t4-view\n{"type":"scenario","base":"' + total + '","scale":"' + average + '"}\n~~~';
+  assert.deepEqual(checkAnalysisAnswer(plan, review, total + view).missing, [average]);
+  assert.equal(checkAnalysisAnswer(plan, review, total + " " + average + view).ok, true);
+  assert.deepEqual(checkAnalysisAnswer(plan, review, total + view.slice(0, -3)).missing, [average]);
+});
+
 test("classifies exact and prefixed codes, including unknown codes", () => {
   const error = (code: string) => describeTaskError({ code, message: "raw details" });
   assert.equal(error("ANALYSIS_REVIEW_REQUIRED").category, "evidence");

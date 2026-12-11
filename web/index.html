@@ -1084,7 +1084,8 @@
 import { followTask } from "/task-stream.js";
 import { createTaskActivity } from "/task-activity.js";
 import { createTaskProgress } from "/task-progress.js";
-import { renderAnswer, attachResultEvidence } from "/answer-evidence.js";
+import { renderAnswer, attachResultEvidence, splitAnswerEvidence } from "/answer-evidence.js";
+import { createAnswerViews } from "/answer-views.js";
 import { createProcessRenderer } from "/task-tools.js";
 import { createExplorer } from "/explore.js";
 import { initWorkbench } from "/workbench.js";
@@ -1141,6 +1142,7 @@ const { downloadFile, artifactTable, buildChartCard, renderArtifactInto, ensureE
 });
 const exploreResult = createExplorer({ api, downloadFile, refreshContext: () => workbench.refreshContext() });
 const renderBusinessReport = createBusinessReports({ api, openRef, ensureEcharts });
+const renderAnswerView = createAnswerViews({ api, openRef, openResult, cell: cellToString });
 const diagrams = createDiagramViewer({ api, state, authHeaders, openResult, openRef, renderChart: renderArtifactInto,
   onCreated: session => workbench.refreshDiagrams(session),
   onFollowUp(request) {
@@ -2524,7 +2526,8 @@ function renderMarkdown(text, options = {}) {
     const close = new RegExp("^ {0,3}" + open[1][0] + "{" + open[1].length + ",}\\s*$");
     i++;
     for (; i < lines.length && !close.test(lines[i]); i++) code.push(lines[i]);
-    parts.push(renderFence(lang, code.join("\n") + (i < lines.length && code.length ? "\n" : ""), options.streaming && i === lines.length));
+    if (lang.toLowerCase() !== "d4t4-view")
+      parts.push(renderFence(lang, code.join("\n") + (i < lines.length && code.length ? "\n" : ""), options.streaming && i === lines.length));
   }
   flush();
   return parts.join("");
@@ -2858,15 +2861,16 @@ function handleClarificationAnswer(data, taskId) {
   composer.update();
 }
 
-function showAnswer(source, status = "succeeded", error) {
+function showAnswer(source, status = "succeeded", error, finalized = false) {
   if (!source?.trim()) return;
   ensureAssistant();
   if (!state.answerNode) state.answerNode = document.createElement("div");
   const saveSql = workbench.saveSqlEvidence && sqlEvidenceAction(state.sessionId, state.taskId, state.taskMeta?.goal);
-  renderAnswer(state.answerNode, source, { renderMarkdown, status, error, saveSql: saveSql && (sql => saveSql({ sql })) });
+  renderAnswer(state.answerNode, source, { renderMarkdown, renderView: finalized ? renderAnswerView : undefined,
+    status, error, saveSql: saveSql && (sql => saveSql({ sql })) });
   // Answer precedes the collapsed technical history, while the status stays above it.
   state.assistantEl.insertBefore(state.answerNode, state.activity.root);
-  composer.setSource(state.assistantEl, source);
+  composer.setSource(state.assistantEl, splitAnswerEvidence(source).copy);
 }
 
 function updateModelContext(data, compacting) {
@@ -2966,7 +2970,7 @@ function handleEvent(event) {
       const finalAnswer = typeof data.answer === "string" ? data.answer.trim() : "";
       const trailingAnswer = finalAnswer && state.trailingText && state.lastSegmentText.trim() === finalAnswer;
       if (trailingAnswer) state.lastTextNode?.remove();
-      if (finalAnswer) showAnswer(finalAnswer, data.status, data.error);
+      if (finalAnswer) showAnswer(finalAnswer, data.status, data.error, true);
       const evidence = workbench.saveSqlEvidence && sqlEvidenceAction(state.sessionId, event.task_id || state.taskId, state.taskMeta?.goal);
       if (evidence) state.assistantEl.dataset.evidenceTask = event.task_id || state.taskId;
       attachResultEvidence(state.assistantEl, data.results, openResult, {
@@ -3736,7 +3740,7 @@ function showSession(session, tasks) {
   for (const task of tasks) {
     if (task.id === session.current_task_id) continue;
     showUserTurn(task);
-    const body = addMessage("assistant", { taskId: task.id, text: task.answer || "" });
+    const body = addMessage("assistant", { taskId: task.id, text: splitAnswerEvidence(task.answer).copy });
     latestAnswer = body.parentElement;
     body.replaceChildren();
     body.dataset.evidenceTask = task.id;
@@ -3750,7 +3754,8 @@ function showSession(session, tasks) {
     for (const question of task.clarifications ?? []) clarificationCard(body, question);
     if (task.answer) {
       const answer = document.createElement("div");
-      renderAnswer(answer, task.answer, { renderMarkdown, status: task.status || "succeeded", error: task.error, saveSql: sql => evidence({ sql }) });
+      renderAnswer(answer, task.answer, { renderMarkdown, renderView: renderAnswerView,
+        status: task.status || "succeeded", error: task.error, saveSql: sql => evidence({ sql }) });
       body.insertBefore(answer, body.firstChild);
     }
     attachResultEvidence(body, task.results, openResult, {

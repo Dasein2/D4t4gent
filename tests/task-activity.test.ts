@@ -116,6 +116,7 @@ for (const status of ["succeeded", "failed", "cancelled", "incomplete"]) {
       workbench: { refreshContext: async () => {}, updateUsage() {} },
       composer: { setSource(_body: Element, source: string) { copied = source; }, update() {} },
       ensureAssistant() {}, closeSegment() {}, isNearBottom: () => false, renderMarkdown: (s: string) => s,
+      splitAnswerEvidence: (text: string) => ({ copy: text }), renderAnswerView() {},
       renderAnswer(node: Element, source: string) { node.className = "text final"; node.textContent = source; }, attachResultEvidence() {}, openResult() {},
       diagrams: { attachTask() {} },
       statusNote: (s: string) => { const note = new Element("div"); note.textContent = s; return note; },
