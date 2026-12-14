@@ -16,7 +16,17 @@ export type TaskEventType =
   | "retry"
   | "context_compacting"
   | "context_compacted"
-  | "notice";
+  | "notice"
+  /** A validated result is available for reuse or early chart rendering within this session. */
+  | "dataset_ready"
+  /** A presentation has been staged and can be fetched before the task finishes. */
+  | "ui_message"
+  /** The presentation is confirmed published; clients may fetch /presentation now. */
+  | "ui_ready"
+  /** A staged presentation was withdrawn or could not be confirmed; the client must clear its preview. */
+  | "ui_error"
+  /** A chart or diagram artifact has been saved and is available via its artifact_id. */
+  | "artifact_ready";
 
 export interface TaskEvent {
   /** Monotonic per task, also used as the SSE event id. */
@@ -26,6 +36,14 @@ export interface TaskEvent {
   type: TaskEventType;
   at: string;
   data: Record<string, unknown>;
+}
+
+export interface PublishOptions {
+  /**
+   * Redacted projection for durable history and the replay log. Live subscribers still receive the
+   * full event, so a payload that carries bound rows never reaches disk or a later replay.
+   */
+  persist?: (data: Record<string, unknown>) => Record<string, unknown>;
 }
 
 type Listener = (event: TaskEvent) => void;
@@ -76,7 +94,7 @@ export class EventBroker {
     return log;
   }
 
-  publish(taskId: string, type: TaskEventType, data: Record<string, unknown> = {}): TaskEvent {
+  publish(taskId: string, type: TaskEventType, data: Record<string, unknown> = {}, options?: PublishOptions): TaskEvent {
     const log = this.log(taskId);
     const seq = (log.at(-1)?.seq ?? 0) + 1;
     const event: TaskEvent = {
@@ -87,8 +105,9 @@ export class EventBroker {
       at: new Date().toISOString(),
       data,
     };
-    this.history?.appendEvent(event);
-    log.push(event);
+    const stored = options?.persist ? { ...event, data: options.persist(data) } : event;
+    this.history?.appendEvent(stored);
+    log.push(stored);
     if (log.length > this.maxEventsPerTask) log.splice(0, log.length - this.maxEventsPerTask);
     this.logs.set(taskId, log);
     this.evict(taskId);

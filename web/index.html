@@ -1142,19 +1142,62 @@ const { downloadFile, artifactTable, buildChartCard, renderArtifactInto, ensureE
 });
 const exploreResult = createExplorer({ api, downloadFile, refreshContext: () => workbench.refreshContext() });
 const renderBusinessReport = createBusinessReports({ api, openRef, ensureEcharts });
-async function showPresentation(host, task) {
-  if (!task.surface_id || task.status !== "succeeded" || host.querySelector("d4-analysis")) return;
-  const holder = document.createElement("d4-analysis");
-  holder.textContent = "正在加载交互视图…";
-  host.append(holder);
+let presentationModule;
+/**
+ * Show the interactive view of one task: a staged preview while it runs and the confirmed view once
+ * it finishes. `payload` carries the validated A2UI messages of a live event; without it the
+ * re-authorized snapshot is fetched. A mounted preview is promoted, never left stale.
+ */
+async function showPresentation(host, task, payload = null) {
+  if (!task.surface_id || !["running", "succeeded"].includes(task.status)) return;
+  const existing = host.querySelector("d4-analysis");
+  if (existing?.surfaceState && !payload && (task.status !== "succeeded" || existing.surfaceState.status === "published")) return;
+  const holder = existing ?? document.createElement("d4-analysis");
+  if (!existing) {
+    holder.textContent = "正在加载交互视图…";
+    host.append(holder);
+  }
   try {
-    const payload = await api("/v1/tasks/" + encodeURIComponent(task.id) + "/presentation");
-    const { mount } = await import("/presentation/index.js");
-    if (holder.isConnected) await mount(holder, task.surface_id, payload, { openRef, openResult, ensureEcharts, buildChartCard });
+    presentationModule ??= import("/presentation/index.js");
+    const { mount } = await presentationModule;
+    if (!holder.isConnected) return;
+    const path = "/v1/tasks/" + encodeURIComponent(task.id);
+    await mount(holder, task.surface_id, payload, {
+      openRef, openResult, ensureEcharts, buildChartCard,
+      fetch: () => api(path + "/presentation"),
+      // Only a confirmed view persists interactions; a staged preview stays read-only.
+      interact: task.status === "succeeded" ? body => api(path + "/interaction", { method: "POST", body }) : undefined,
+      apply: next => showPresentation(host, task, next),
+      followUp: view => draftViewFollowUp(view),
+    });
   } catch {
     holder.processor?.dispose();
+    holder.surfaceState = undefined;
     holder.textContent = "交互视图暂不可用，请查看正文与证据。";
   }
+}
+
+/** Drop a staged preview whose evidence was withdrawn or whose task ended without a confirmed view. */
+function clearPresentation(host) {
+  const holder = host?.querySelector("d4-analysis");
+  if (!holder) return;
+  holder.processor?.dispose();
+  holder.remove();
+}
+
+/** Bring the view the user is looking at back into the composer as a follow-up that reuses its data. */
+function draftViewFollowUp(view) {
+  const describe = chosen => typeof chosen === "object" && chosen !== null ? [chosen.start, chosen.end].filter(Boolean).join("~") : String(chosen);
+  const lines = [
+    `关于交互视图 ${view.surface_id}（第 ${view.revision} 版）：`,
+    view.filters.length ? "当前筛选：" + view.filters.map(({ component, chosen }) => `${component}=${describe(chosen)}`).join("；") + "。" : "",
+    view.scenarios.length ? "当前情景：" + view.scenarios.map(({ component, percent }) => `${component} ${percent > 0 ? "+" : ""}${percent}%`).join("；") + "。" : "",
+    "请复用该视图已绑定的保存结果，只做以下修改：",
+  ];
+  const focus = composer.draft(lines.filter(Boolean).join("\n"));
+  if (typeof focus !== "function") { setAnalysisStatus(focus, true); return; }
+  if (!state.sessionReady) setAnalysisStatus("追问已放入输入框，恢复分析后即可发送。");
+  focus();
 }
 
 const renderAnswerView = createAnswerViews({ api, openRef, openResult, cell: cellToString });
@@ -2733,6 +2776,9 @@ function streamTask(taskId) {
         if (question.answer) handleClarificationAnswer({ question_id: question.id, ...question.answer }, task.id);
         else if (task.status === "waiting_for_user") showClarification(question, task.id);
       }
+      // A stream gap can hide a confirmed view: recover it from the re-authorized snapshot.
+      if (task.surface_id) void showPresentation(state.assistantEl, task, null);
+      else if (task.status !== "running") clearPresentation(state.assistantEl);
     },
     onConnection: (status) => {
       if (state.streamAbort !== controller || state.finishedTaskId === taskId) return;
@@ -2896,10 +2942,18 @@ function updateModelContext(data, compacting) {
   composer.update();
 }
 
+let contextRefresh = 0;
+/** Coalesce evidence-rail refreshes while one task commits several results in a row. */
+function scheduleContextRefresh() {
+  clearTimeout(contextRefresh);
+  contextRefresh = setTimeout(() => workbench.refreshContext(), 400);
+}
+
 function handleEvent(event) {
   const data = event.data || {};
   if (event.task_id && (state.finishedTaskId === event.task_id || event.task_id !== state.taskId)) return;
-  if (["task_started", "message_delta", "tool_started", "tool_finished", "question_asked", "answer_ready", "task_finished", "retry", "notice"].includes(event.type)) ensureAssistant();
+  if (["task_started", "message_delta", "tool_started", "tool_finished", "question_asked", "answer_ready", "task_finished", "retry", "notice",
+    "dataset_ready", "artifact_ready", "ui_message", "ui_ready", "ui_error"].includes(event.type)) ensureAssistant();
   state.activity?.observe(event);
   state.progress?.observe(event);
   switch (event.type) {
@@ -2946,6 +3000,27 @@ function handleEvent(event) {
       if (chartId && !data.is_error) state.taskMeta = { ...state.taskMeta, artifacts: [...new Set([...(state.taskMeta?.artifacts || []), chartId])] };
       break;
     }
+    case "dataset_ready":
+    case "artifact_ready":
+      // Committed data and saved charts are discoverable in the evidence rail while the task runs.
+      // A chart still joins the answer only when the answer is ready, so an unreviewed title never
+      // appears as a finished finding.
+      scheduleContextRefresh();
+      break;
+    case "ui_message":
+      if (data.surface_id === "ui_" + state.taskId) {
+        void showPresentation(state.assistantEl, { id: state.taskId, surface_id: data.surface_id, status: "running" },
+          data.messages?.length ? data : null);
+      }
+      break;
+    case "ui_ready":
+      if (data.surface_id === "ui_" + state.taskId) {
+        void showPresentation(state.assistantEl, { id: state.taskId, surface_id: data.surface_id, status: "succeeded" });
+      }
+      break;
+    case "ui_error":
+      clearPresentation(state.assistantEl);
+      break;
     case "answer_ready": {
       const follow = isNearBottom();
       closeSegment();
@@ -2992,7 +3067,8 @@ function handleEvent(event) {
         glossaryHits: data.glossary_hits ?? state.taskMeta?.glossary_hits, saveResult: evidence && (resultId => evidence({ resultId })),
         plan: data.analysis_plan, review: data.analysis_review,
       });
-      if (data.surface_id) void showPresentation(state.assistantEl, { ...data, id: event.task_id || state.taskId });
+      if (data.surface_id) void showPresentation(state.assistantEl, { ...data, id: event.task_id || state.taskId }, null);
+      else clearPresentation(state.assistantEl);
       diagrams.attachTask(state.assistantEl, { ...state.taskMeta, ...data, id: event.task_id || state.taskId });
       if (Array.isArray(data.artifacts)) {
         for (const artifactId of data.artifacts) void renderArtifactInto(state.assistantEl, artifactId);

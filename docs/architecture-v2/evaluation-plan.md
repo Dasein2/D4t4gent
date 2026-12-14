@@ -91,3 +91,45 @@
 - `node --import tsx --test tests/analysis-workspace.test.ts` 覆盖关闭及重启后的目录发现、跨账号 API 拒绝、共享资产升级与撤权、多父校验、源查询和结构化计算缓存、截断结果与会话回收。
 - `node --import tsx --test tests/analysis-skills.test.ts` 覆盖六个发布条目、哈希与路径校验、每任务预算和去重、审计及版本固定。回环 provider 捕获真实 Pi 的请求，验证初始只有元数据、按需访问正文及跨任务正文清除。
 - 在编译后从 `dist/skills/registry.js` 加载完整 registry，检查与源码启动相同的版本及资源。生产默认开关切换前按 [指标合同](#指标与采样合同) 做真实模型 A/B。
+
+## Phase 5–6 可复跑验收
+
+- `node --import tsx --test tests/streaming-ui.test.ts` 覆盖事件顺序、预览与晋升、撤回、交互合同（版本、幂等、身份、清除后拒绝）、A2UI 补丁在官方处理器上的收敛、联动与情景的纯函数。
+- `node --import tsx --test tests/security-phase6.test.ts` 覆盖跨账户、越权 Result ID、沙箱信封与 runner 参数、代码/输入/并发/输出/存储上限、取消、惰性数据、渲染器静态约束、部署文件、runner 故障下的健康。
+- `node --import tsx docs/architecture-v2/browser-fixture.ts` 启动脚本化回环模型、PGlite 和真实控制台（8791），控制端口 8792，用于浏览器验收。
+- `node --import tsx docs/architecture-v2/evaluate-v2.ts --plan-only` 打印 12 个场景、真值和可用变体，不连接模型。
+- `node --import tsx docs/architecture-v2/evaluate-v2.ts --driver reference --variant both` 用脚本化参考驱动跑完整矩阵。`--driver model [--pi-provider … --pi-model …]` 用已配置的真实模型做同样的对照，`--repeat` 多次采样，`--case` 选单个场景。
+
+### 场景矩阵
+
+| 场景 | 覆盖 | legacy | v2 |
+| --- | --- | --- | --- |
+| 单指标查询 | 一行一单的计数，不追问、不制图 | 支持 | 支持 |
+| 多表关联分析 | 三表关联，明细拆分不重复计入 | 支持 | 支持 |
+| 多数据集本地计算 | 两个来源取数后在本地关联 | 参考驱动在源端完成并记录 | 需要隔离 runner 或真实模型 |
+| 描述性统计分析 | 订单数、中位数、P90 | 支持 | 支持 |
+| 留存与漏斗分析 | 去重阶段用户数与次日留存 | 支持 | 支持 |
+| 异常检测 | 均值加两倍总体标准差 | 支持 | 支持 |
+| 统计假设检验 | 两比例合并方差 z 统计量 | 支持（本地 SQL 没有 sqrt，在源端计算） | 支持 |
+| 回归分析 | 斜率、截距、R² | 支持（本地 SQL 没有 regr_*，用普通求和） | 支持 |
+| 多轮分析复用 | 第二轮复用已保存结果 | 支持 | 支持 |
+| 组合式 Dashboard | 指标、柱状图、明细表、筛选 | 两张图表产物 | 一个视图 |
+| 自定义图表和流程图 | 桑基图与流程图 | 柱状图加血缘图 | 一个视图 |
+| 交互式情景模拟器 | 百分比情景，确定性交互 | 不支持 | 一个视图加交互 |
+
+### 参考驱动实测
+
+一次运行，脚本化回环模型，时间不含浏览器绘制，token 不计量。
+
+| 架构 | 运行 | 完成率 | 准确率 | 证据覆盖 | 工具调用中位数 | 源 SELECT 中位数 | 首个视图 ms | 首个图表产物 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| legacy | 11 | 100% | 100% | 100% | 4 | 1 | n/a | 61 |
+| v2 | 11 | 100% | 100% | 100% | 4 | 1 | 76 | n/a |
+
+多轮复用的第二轮在两套架构下都是 0 次源 SELECT。情景模拟的交互写入 +10%，回复版本加一，期间 0 次模型调用、0 次源查询。评测过程还确认了两条工具约束：图表属于分析执行，会使已有复核失效，所以旧路径必须先出图再复核；本地 SQL 的函数白名单不含 `sqrt` 和 `regr_*`。
+
+真实模型的路由、token、耗时和首图对照仍需在已配置渠道上按上表运行，发布前每题至少 20 次或按波动增加样本。
+
+### 分组仪表板实测
+
+在已配置的渠道上运行 `node --import tsx docs/architecture-v2/evaluate-v2.ts --driver model --case dashboard --variant v2 --repeat 5 --pi-provider <provider> --pi-model <model>`。分别核对每轮 tools 中的 presentation_publish 次数、tool_errors、发布后的 surface_id、答案数值和证据覆盖。上游 SQL 的重试与发布重试分开记录。用 `node --import tsx docs/architecture-v2/browser-fixture.ts --dashboard` 验证筛选和证据跳转。

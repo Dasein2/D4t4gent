@@ -21,7 +21,7 @@
 
 ## Phase 4 展示入口
 
-`presentation_publish({version: 1, components})` 在任务内暂存经过数据绑定校验的组件树，完成原有答案复核后随任务一起提交。输入结构和图形字段见 [展示协议](presentation-protocol.md)。回执仅包含 `surface_id` 和 `revision`。已认证客户端通过 `GET /v1/tasks/:id/presentation` 读取重新鉴权的 A2UI 快照。工具没有源库权限。纯展示可以直接复用已有 Result ID。
+`presentation_publish({version: 1, components})` 在任务内暂存经过数据绑定校验的组件树，完成原有答案复核后随任务一起提交。输入结构和图形字段见 [展示协议](presentation-protocol.md)。自定义组件树的回执仅包含 `surface_id` 和 `revision`。同一工具也接受 `{dashboard: {result_id, dimension, measure, title, rows, dimension_label?, measure_label?, kind?}}`，合并精确复核与视图暂存，额外返回分组、数值的原始引用和回答指引。已认证客户端通过 `GET /v1/tasks/:id/presentation` 读取重新鉴权的 A2UI 快照。工具没有源库权限。纯展示可以直接复用已有 Result ID。
 
 ## Phase 1 公共合同
 
@@ -68,3 +68,12 @@ interface SandboxManager {
 ```
 
 `AuthorizedTask` 包含 owner/session/task、可信工具调用 ID、许可上下文和剩余预算，且不送入 Python。首版 adapter 从 ResultStore 分行转换输入，runner 通过 HTTPS 和 stdin/stdout 交换有上限的 JSON 请求/结果。任务包只含执行 ID、时限、代码与已授权的 typed rows。Python SDK 提供 `workspace.describe(alias)`、`workspace.load(alias)` 和 `workspace.save(alias, rows, schema=[(name, type), ...])`。内部接口、HTTP 配置和 SDK 示例见 [运行说明](../../sandbox/README.md)。
+
+## Phase 5 事件与交互入口
+
+模型工具集合在 Phase 5 不变。`DATA_AGENT_V2_UI_EVENTS` 只增加任务事件和一个已认证的客户端端点。
+
+- 事件：`dataset_ready`、`artifact_ready`、`ui_message`、`ui_ready`、`ui_error`。`ui_message` 的在线帧携带经 Schema 校验的 A2UI 消息；持久与重放日志只保留 `bytes` 和 `digest`。
+- `GET /v1/tasks/:id/presentation`：任务运行中返回暂存视图（`status: preview`），完成后返回已提交视图（`status: published`）。两者都重新鉴权并重新编译。
+- `POST /v1/tasks/:id/interaction`：`{surface_id, revision, idempotency_key, action, …}`，`action` 为 `filter`、`clear`、`simulate`、`restyle`。回复 `{status, revision, base_revision, mode, messages, review, view, change, replayed}`。版本冲突 409，任务或视图不存在 404，幂等键复用 400。
+- 交互只读已保存结果，不查询源库，不调用模型；每次被接受的交互 revision 加一。

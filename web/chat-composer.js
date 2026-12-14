@@ -410,6 +410,17 @@ export function initChatComposer({ api, state, context, applySession, onError, o
       return () => { goal.focus(); goal.setSelectionRange(draft.length, draft.length); };
     },
     setSubmitting(value) { submitting = value; update(); },
+    /** Put a follow-up draft into the composer; returns a focus function, or why it cannot be drafted now. */
+    draft(text) {
+      if (isOpening()) return "请先打开会话。";
+      if (state.pendingQuestion) return "当前分析正在等待你的确认。完成确认后可继续追问。";
+      if (submitting) return "正在发送上一条消息，请稍后再试。";
+      const draft = [goal.value.trimEnd(), text.trim()].filter(Boolean).join("\n\n");
+      if (draft.length > goal.maxLength) return "输入框草稿太长，请缩短后再带回追问。";
+      goal.value = draft;
+      resize();
+      return () => { goal.focus(); goal.setSelectionRange(draft.length, draft.length); };
+    },
     setSource(body, source) {
       sources.set(body, source);
       const wrap = body.closest(".msg");

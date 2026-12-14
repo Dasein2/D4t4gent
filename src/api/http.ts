@@ -135,6 +135,15 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
       api_token_required: !service.accounts && Boolean(config.apiToken),
       account_login_required: Boolean(service.accounts),
       env: config.env,
+      // Which optional runtimes are switched on; the Python runner is reported separately so an
+      // unhealthy runner never makes the service itself look unready.
+      features: {
+        workspace: Boolean(config.analysisWorkspace),
+        skills: Boolean(config.analysisSkills),
+        presentation: Boolean(config.presentation),
+        ui_events: Boolean(config.uiEvents),
+        python_sandbox: service.sandboxStatus,
+      },
     });
   });
 
@@ -505,6 +514,9 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
 
   app.get("/v1/tasks/:id/presentation", async (req, res) => {
     res.set("Cache-Control", "private, no-store").json(await service.readPresentation(req.params.id, ownerOf(req)));
+  });
+  app.post("/v1/tasks/:id/interaction", async (req, res) => {
+    res.set("Cache-Control", "private, no-store").json(await service.interactPresentation(req.params.id, ownerOf(req), req.body));
   });
 
   app.get("/v1/tasks/:id", (req, res) => {

@@ -16,6 +16,10 @@ export function option(c, rows, ink) {
     legend: { type: "scroll", textStyle: { color: ink } },
     xAxis: scatter ? axis : { type: "category", data: rows.map(r => String(r[0])), axisLabel: { color: ink, hideOverlap: true } },
     yAxis: combo ? [axis, { ...axis, splitLine: { show: false } }] : axis };
+  if (c.fields.length === 2 && !scatter) {
+    chart.legend.show = false;
+    chart.grid.top = 24;
+  }
   if (c.kind === "boxplot" || scatter) {
     chart.series = [{ type: c.kind, data: rows.map(r => r.slice(scatter ? 0 : 1).map(Number)) }];
   } else if (c.kind === "waterfall") {
@@ -31,6 +35,7 @@ export function option(c, rows, ink) {
   } else {
     chart.series = c.fields.slice(1).map((name, i) => ({
       name, type: c.kind === "line" || (combo && i) ? "line" : "bar", yAxisIndex: combo ? i : 0,
+      ...(c.kind === "bar" && { barMaxWidth: 64, itemStyle: { borderRadius: 4 } }),
       data: rows.map(r => Number(r[i + 1])), ...(c.kind === "distribution" && { barCategoryGap: 0 }),
     }));
   }
@@ -53,7 +58,7 @@ export function draw(plot, c, points, state) {
       if (c.component === "ECharts") {
         const lib = await state.actions.ensureEcharts();
         if (revision !== token) return;
-        stage.style.height = "280px";
+        stage.style.height = width < 400 && rows.length <= 8 && ["bar", "line"].includes(c.kind) ? "208px" : "280px";
         const chart = lib.init(stage, null, { renderer: "canvas" });
         dispose = () => chart.dispose();
         chart.setOption(option(c, rows, ink));

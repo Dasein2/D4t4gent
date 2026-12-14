@@ -115,12 +115,17 @@ for (const status of ["succeeded", "failed", "cancelled", "incomplete"]) {
       $: (id: string) => elements[id] ??= { textContent: "", dataset: {}, click() {} },
       workbench: { refreshContext: async () => {}, updateUsage() {} },
       composer: { setSource(_body: Element, source: string) { copied = source; }, update() {} },
+      // Terminal handling of an interactive view: a confirmed surface is fetched, a withdrawn one is cleared.
+      showPresentation: async (target: Element, finished: { surface_id?: string }) => { target.append(new Element("d4-analysis")); target.dataset.surface = finished.surface_id; },
+      clearPresentation: (target: Element) => { target.querySelectorAll("d4-analysis").forEach(node => node.remove()); },
+      sqlEvidenceAction: () => undefined, taskErrorNote: (error: { code: string; message: string }) => { const note = new Element("div"); note.className = "task-error"; note.append(new Element("div"), new Element("p")); note.children[0]!.textContent = "分析没有顺利完成"; const details = new Element("details"); details.append(new Element("summary"), new Element("div")); note.append(details); note.dataset.code = error.code; return note; },
       ensureAssistant() {}, closeSegment() {}, isNearBottom: () => false, renderMarkdown: (s: string) => s,
       splitAnswerEvidence: (text: string) => ({ copy: text }), renderAnswerView() {},
       renderAnswer(node: Element, source: string) { node.className = "text final"; node.textContent = source; }, attachResultEvidence() {}, openResult() {},
       diagrams: { attachTask() {} },
       statusNote: (s: string) => { const note = new Element("div"); note.textContent = s; return note; },
       renderArtifactInto() {},
+      renderBusinessReport() {},
     });
     runInContext(script.slice(script.indexOf("function showAnswer("), script.indexOf("/** Agent-level status")), context);
     runInContext(script.slice(script.indexOf("function taskErrorNote("), script.indexOf("function isNearBottom(")), context);

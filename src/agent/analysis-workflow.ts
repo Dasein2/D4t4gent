@@ -65,7 +65,8 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
     defineTool({
       name: "analysis_review",
       label: "Check evidence before answering",
-      description: "For planned analyses, review comparability, grain, joins, denominators and any material gaps before answering. Submit the exact saved result or chart cell for each main finding you will report, matching the metric column and row (for example, cite the share column for a share). Include main findings presented in Markdown tables. Use supported when the evidence covers the stated scope. Use limited with limitations for incomplete evidence or causal hypotheses. The service checks the cited cells and session scope. In the final response write each reviewed ref in full, including #row=…&col=…, next to its value. A result id alone is not a citation.",
+      description: (runtime.publishPresentation ? "Skip this separate call for a complete grouped dashboard: presentation_publish.dashboard includes the review. " : "")
+        + "For planned analyses, review comparability, grain, joins, denominators and any material gaps before answering. Submit the exact saved result or chart cell for each main finding you will report, matching the metric column and row (for example, cite the share column for a share). Include main findings presented in Markdown tables. Use supported when the evidence covers the stated scope. Use limited with limitations for incomplete evidence or causal hypotheses. The service checks the cited cells and session scope. In the final response write each reviewed ref in full, including #row=…&col=…, next to its value. A result id alone is not a citation.",
       parameters: Type.Unsafe<AnalysisReview>(z.toJSONSchema(ReviewInput, { io: "input" })),
       executionMode: "sequential",
       execute: async (_id, params) => {
@@ -74,7 +75,9 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
         if (!runtime.setAnalysisReview) throw new AppError("NO_ACTIVE_TASK", "No running analysis can record evidence");
         const { status, limitations } = parsed.data;
         const refs = [...new Set(parsed.data.refs)];
-        if (status === "supported" && (!refs.length || limitations.length))
+        if (status === "supported" && limitations.length)
+          throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Supported findings take no limitations. For a material gap use status limited and retain the limitations.");
+        if (status === "supported" && !refs.length)
           throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Supported findings need saved value refs. Use limited if a material limitation remains.");
         if (status === "limited" && !limitations.length)
           throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Explain the material limitation for a limited finding.");

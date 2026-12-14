@@ -8,12 +8,18 @@ const base = { id, label: label.optional() };
 const result = { ...base, result_id: z.string().regex(/^res_[a-z0-9]{8,32}$/) };
 const children = z.array(id).min(1).max(12);
 const fields = z.array(field).min(1).max(12);
+const row = z.int().min(0).max(499);
+/** Other bound results a control also filters, by the field that carries the same meaning there. */
+const link = z.array(z.strictObject({ result_id: result.result_id, field })).min(1).max(3);
+const control = { ...result, field, link: link.optional() };
+export const FIGURES = ["ECharts", "VegaLite", "Mermaid", "Artifact"];
+export const CONTROLS = ["Select", "Slider", "DateRange"];
 const component = z.discriminatedUnion("component", [
   z.strictObject({ ...base, component: z.enum(["Row", "Column", "Grid", "Card", "Tabs"]), children }),
   z.strictObject({ id, component: z.literal("Text"), label }),
-  z.strictObject({ ...result, component: z.enum(["Metric", "EvidenceLink"]), field, row: z.int().min(0).max(499) }),
-  z.strictObject({ ...result, component: z.enum(["Select", "Slider", "DateRange"]), field }),
-  z.strictObject({ ...result, component: z.literal("DataTable"), fields }),
+  z.strictObject({ ...result, component: z.enum(["Metric", "EvidenceLink"]), field, row }),
+  z.strictObject({ ...control, component: z.enum(["Select", "Slider", "DateRange"]) }),
+  z.strictObject({ ...result, component: z.literal("DataTable"), fields, column_labels: z.array(label).min(1).max(12).optional() }),
   z.strictObject({ ...result, component: z.literal("Artifact"), artifact_id: z.string().regex(/^art_[a-z0-9]{8,32}$/) }),
   z.strictObject({ ...result, component: z.literal("Mermaid"), fields: z.array(field).length(2) }),
   z.strictObject({ ...result, component: z.literal("VegaLite"), mark: z.enum(["bar", "line", "point", "area"]),
@@ -21,11 +27,46 @@ const component = z.discriminatedUnion("component", [
   z.strictObject({ ...result, component: z.literal("ECharts"),
     kind: z.enum(["bar", "line", "scatter", "combo", "boxplot", "sankey", "waterfall", "distribution"]),
     fields: z.array(field).min(2).max(6).describe("x then y(s). combo: x,bar,line. boxplot: x,min,q1,median,q3,max. sankey: from,to,weight. waterfall: x,start,end. distribution: bin,count.") }),
+  z.strictObject({ ...result, component: z.literal("WhatIf"), field, row,
+    min: z.int().min(-100).max(0).default(-50).describe("lowest scenario change in percent"),
+    max: z.int().min(0).max(1000).default(100).describe("highest scenario change in percent"),
+    step: z.int().min(1).max(100).default(5).describe("scenario step in percent") }),
 ]);
 export const PresentationSpec = z.strictObject({ version: z.literal(1), components: z.array(component).min(1).max(32) });
 export type PresentationSpec = z.infer<typeof PresentationSpec>;
+// Keep the provider schema object-shaped. Only one strict form may reach binding.
+export const Dashboard = z.strictObject({
+  result_id: result.result_id, dimension: field, measure: field,
+  rows: z.array(row).min(1).max(8).describe("Zero-based rows to review and cite, highlighted row first"),
+  title: label, dimension_label: label.optional(), measure_label: label.optional(),
+  kind: z.enum(["bar", "line"]).optional(),
+});
+export const PublishInput = PresentationSpec.partial().extend({ dashboard: Dashboard.optional() });
+export type PublishInput = z.infer<typeof PublishInput>;
+export type Dashboard = z.infer<typeof Dashboard>;
+
+export function dashboardSpec(d: Dashboard): PresentationSpec {
+  const { result_id, dimension, measure, title } = d;
+  const fields = [dimension, measure];
+  const row = d.rows[0]!;
+  return { version: 1, components: [
+    { id: "root", component: "Column", children: ["summary", "filter", "details"] },
+    { id: "summary", component: "Card", label: title, children: ["focus"] },
+    { id: "focus", component: "Row", children: ["category", "value"] },
+    { id: "category", component: "Metric", result_id, field: dimension, row, label: d.dimension_label },
+    { id: "value", component: "Metric", result_id, field: measure, row, label: d.measure_label },
+    { id: "filter", component: "Select", result_id, field: dimension, label: d.dimension_label },
+    { id: "details", component: "Grid", children: ["trend", "table"] },
+    { id: "trend", component: "ECharts", result_id, fields, kind: d.kind ?? "bar", label: d.measure_label },
+    { id: "table", component: "DataTable", result_id, fields,
+      column_labels: d.dimension_label && d.measure_label ? [d.dimension_label, d.measure_label] : undefined },
+  ] };
+}
+
 export type Component = PresentationSpec["components"][number];
 export type Bound = Extract<Component, { result_id: string }>;
+export type Control = Extract<Bound, { component: "Select" | "Slider" | "DateRange" }>;
+export type WhatIf = Extract<Bound, { component: "WhatIf" }>;
 
 export function requireUI(condition: unknown, message: string): asserts condition {
   if (!condition) throw new AppError("INVALID_INPUT", message);
@@ -40,7 +81,9 @@ export function parseSpec(input: unknown) {
   const visited = new Set<string>();
   function visit(key: string, depth: number) {
     const node = index.get(key);
-    requireUI(node && depth <= 6 && !visited.has(key), "Expected a tree rooted at root, maximum depth 6");
+    requireUI(node, key === "root" ? "Give the outer component id root" : "Child id " + key + " has no component");
+    requireUI(depth <= 6, "Nest components at most six levels deep");
+    requireUI(!visited.has(key), "Each child needs a single parent. Reused id: " + key);
     visited.add(key);
     if ("children" in node) for (const child of node.children) visit(child, depth + 1);
   }
@@ -49,12 +92,13 @@ export function parseSpec(input: unknown) {
   const bound = spec.components.filter((c): c is Bound => "result_id" in c);
   const ids = [...new Set(bound.map(c => c.result_id))];
   requireUI(ids.length && ids.length <= 4, "Bind one to four saved results");
-  requireUI(bound.filter(c => ["ECharts", "VegaLite", "Mermaid", "Artifact"].includes(c.component)).length <= 8,
-    "Use at most eight figures");
+  requireUI(bound.filter(c => FIGURES.includes(c.component)).length <= 8, "Use at most eight figures");
+  const shows = (result: string) => bound.some(b => b.result_id === result && ["DataTable", ...FIGURES].includes(b.component));
   for (const c of bound) {
-    if (["Select", "Slider", "DateRange"].includes(c.component)) {
-      requireUI(bound.some(b => b.result_id === c.result_id && ["DataTable", "ECharts", "VegaLite", "Mermaid"].includes(b.component)),
-        "Controls require a table or chart on the same result");
+    if (c.component === "DataTable" && c.column_labels) requireUI(c.column_labels.length === c.fields.length, "Match each table field to one label");
+    if (!("link" in c)) continue;
+    for (const target of new Set([c.result_id, ...(c.link ?? []).map(item => item.result_id)])) {
+      requireUI(shows(target), "Controls and their links require a table or chart on the same result");
     }
   }
   return { spec, bound, ids };

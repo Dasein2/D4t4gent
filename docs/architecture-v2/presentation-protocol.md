@@ -11,6 +11,15 @@
 
 ## Agent 工具
 
+分组仪表板使用同一工具的简写形式。先确定口径并保存每组一行的完整结果，再指定分组列、数值列和要引用的零基行号。例如下列参数使用占位结果 ID。
+
+```json
+{"dashboard":{"result_id":"res_example123","dimension":"region","measure":"total","title":"各地区已支付订单金额","dimension_label":"地区","measure_label":"已支付金额","rows":[0,1],"kind":"bar"}}
+```
+
+- 简写与组件树互斥。首行固定为摘要指标，顺序来自查询，界面不重排、不聚合。支持 bar 或 line，筛选只改变图和表。服务端按原始列号复核 1 至 8 行的分组和数值，重复行去重。只有完整血缘、类型、权限和数据绑定全部通过，任务仍在运行且计划和原复核未变化时才登记复核和暂存视图。
+- 已有 supported 复核的全部引用必须包含在新集合中。limited、额外证据、已有暂存视图或须说明复杂口径时沿用组件树。回执仅含标识、版本、分行引用和回答指引。普通文本分组允许模型单独回复 `[[dashboard]]`，服务端从本次已授权的绑定值逐项生成摘要。正文含其他文字时不替换。不满足文本约束的分组须手写带引用正文。两条路径都经过同一最终答案检查。摘要未单独写入快照。
+
 `presentation_publish({version: 1, components: [...]})` 接收以 `root` 为根的组件树。模型可自由组合已注册组件。每个节点的 `id` 唯一，布局节点的 `children` 引用同一树内的子节点。每棵树最多 32 个节点、6 层深、8 个可视组件和 16 KiB 规范。严格 Schema 拒绝未知字段、重复或未挂载节点、循环、模板路径、动作及代码。
 
 | 组件 | 输入与行为 |
@@ -18,7 +27,7 @@
 | Row、Column、Grid、Card、Tabs | `children` 和可选短标签。Tabs 用键盘可操作的原生按钮切换布局。 |
 | Text | 短纯文本标签，用于界面说明。 |
 | Metric、EvidenceLink | `result_id`、`field`、零基 `row`。仅显示经过精确单元格复核的原值，点击进入现有证据面板。 |
-| DataTable | `result_id` 和 `fields`。每页 10 行，单元格保留来源行列号。 |
+| DataTable | `result_id` 和 `fields`。可选 `column_labels` 与字段一一对应。每页 10 行，单元格保留来源行列号。 |
 | Select、Slider、DateRange | `result_id` 和 `field`。按类别、数值下限或 ISO 日期范围筛选图表和表格。控件同一结果的条件取交集，指标保留原复核口径。 |
 | ECharts | `result_id`、`kind`、`fields`。见字段约定。 |
 | VegaLite | `result_id`、`mark`、`fields`。支持 bar、line、point、area，字段顺序为类别、度量、可选分面列。至多 6 个分面。 |
@@ -39,14 +48,63 @@ ECharts 字段按下表顺序传入。分析环节先计算五数概括、累计
 
 ## 生命周期与安全
 
-1. Model 通过已确认口径的 `analysis_plan` 和 `analysis_review` 先记录精确引用。工具读取可信 owner/session/task。绑定一到四份同会话结果，每份至少一个已复核的显示单元格。Metric 和 EvidenceLink 各自要求精确引用。复核状态为 limited 时浏览器标明限制。
+1. 自定义组件树通过已确认口径的 `analysis_plan` 和 `analysis_review` 先记录精确引用。工具读取可信 owner/session/task。绑定一到四份同会话结果，每份至少一个已复核的显示单元格。Metric 和 EvidenceLink 各自要求精确引用。复核状态为 limited 时浏览器标明限制。
 2. Workspace 在读取前确认所有者、共享资产的当前授权和版本，以及完整上游血缘。拒绝失败、截断、模拟、多粒度业务证据、跨会话及不完整血缘。每份结果 1–500 行、源文件最多 4 MiB，只投影所声明列，至多 16 列，投影与旧 Artifact 合计 500 KiB。A2UI 消息总量至多 600 KiB。读取后重检共享资产版本。结果字符串与字段均作为惰性数据，不进入表达式或代码。旧图表快照清除源 SQL。
-3. 工具回执中仅有 `surface_id` 和 revision。任务内最后一次合格调用进入暂存，与当前复核对象绑定。取消、澄清、复核失效或最终答案未通过时，暂存图不会提交。任务成功时，历史原子记录规范、摘要和 ID，不再次复制结果行。终态 SSE 携带 ID，旧客户端可忽略。
+3. 自定义组件树的工具回执中仅有 `surface_id` 和 revision。任务内最后一次合格调用进入暂存，与当前复核对象绑定。取消、澄清、复核失效或最终答案未通过时，暂存图不会提交。任务成功时，历史原子记录规范、摘要和 ID，不再次复制结果行。终态 SSE 携带 ID，旧客户端可忽略。
 4. `GET /v1/tasks/:id/presentation` 用任务、会话和当前结果权限重新编译，复核最终答复引用，比较已保存摘要，返回 `{revision,messages,review}`，标记 `private, no-store`。指纹覆盖 owner、session、复核口径、精确引用和已绑定消息。HTTP 重查失败时，原答案和旧产物仍照常展示。完成态、重启和历史路径均使用这个入口。Phase 4 每任务固定 revision 1。
 5. A2UI 输入只有本地目录节点 ID、类型、数据槽和子组件。数据库值经 Lit 文本插值或 canvas 图表数据处理。运行时不接收模型 HTML、SVG、JavaScript、URL、图表 option、回调、A2UI 表达式或 RPC。交互全在浏览器完成。ECharts 点选以及表格和指标引用返回原结果地址。
 
-## Phase 5 接口
+## Phase 5 流式、局部更新与交互（已实现）
 
-在现有 EventBroker 中加入 `dataset_ready`、`ui_message`、`ui_ready`、`ui_error`、`artifact_ready`。先写可恢复状态，再通知提交。消息仍由适配器产生，通过 Schema 与证据门。SSE 按 `Last-Event-ID` 和 revision 重放，窗口断档走快照端点。事件回传使用现有身份，校验 CSRF、revision、action 和幂等键。当前终态入口可作为兼容路径。
+`DATA_AGENT_V2_UI_EVENTS=1` 在工作空间和展示运行时之上启用本节；关闭时保持 Phase 4 行为（每任务一份完成态快照）。开关定义在 `src/config.ts`，只有工作空间和展示同时开启才生效。
 
-继续实现已认证的局部更新、持久筛选状态与下钻。视觉变更沿用已有 Result ID，重绑或计算变更重新验证。Phase 4 已实现同一视图内的浏览器筛选。跨任务事件回传、同 surface 多 revision 和流式晋升由 Phase 5 实现。
+### 事件
+
+| 事件 | 何时发布 | 数据 |
+| --- | --- | --- |
+| `dataset_ready` | `query_execute`、`query_explain`、`result_compute`、`result_transform`、`execute_code` 成功提交结果后 | `result_id`、`tool`、`rows`、`truncated` 或 `completeness`、`cached`。只有标识和计数。 |
+| `artifact_ready` | 图表或图解保存成功后 | `artifact_id`、`kind`。 |
+| `ui_message` | 每次 `presentation_publish` 暂存成功后 | `surface_id`、`revision`、`base_revision`、`status: preview`、`change`、`mode`、`review`、A2UI `messages`。 |
+| `ui_ready` | 任务成功且暂存视图已提交 | `surface_id`、`revision`、`status: published`。 |
+| `ui_error` | 复核失效、取消、任务未通过最终复核 | `surface_id`、`revision`、`code`、`message`。 |
+
+`ui_message` 的 A2UI 消息只发给当前在线订阅者。持久事件日志和重放日志只保留 `bytes` 与 `digest`，不含绑定行和源 SQL；重连收到这种事件时客户端改走快照端点。`EventBroker.publish` 的 `persist` 投影实现这一点，先写可恢复状态再通知。所有事件在开关关闭时不发布。
+
+### 预览、晋升与撤回
+
+- 任务运行中，`GET /v1/tasks/:id/presentation` 返回暂存视图，`status: preview`，每次读取都重新鉴权并重新编译。预览只包含已通过 `analysis_review` 的单元格，界面标注“分析进行中 · 筛选不保存”，不提供换图按钮。
+- 复核被 `analysis_plan`、`ask_user` 或任何分析执行工具使失效时发布 `ui_error`，客户端移除预览；重新复核后的暂存从 revision 1 重新开始。
+- 任务成功时先提交视图再发布 `ui_ready`，客户端用快照替换预览。取消、超时、未通过复核或会话清除都不会留下 surface。
+
+### 交互端点
+
+`POST /v1/tasks/:id/interaction` 只接受已发布视图，使用现有身份、同源校验和 JSON 体。
+
+```json
+{ "surface_id": "ui_task_…", "revision": 3, "idempotency_key": "…", "action": "filter", "component_id": "region", "value": "华东" }
+```
+
+| action | 参数 | 行为 |
+| --- | --- | --- |
+| `filter` | `component_id`、`value` | 校验值确实在已保存数据内（类别相等、数值在范围内、日期在范围内），写入视图状态。 |
+| `clear` | 可选 `component_id` | 清除一个或全部筛选。 |
+| `simulate` | `component_id`、`percent` | 只接受 `WhatIf`，百分比为整数且在组件声明的范围内。 |
+| `restyle` | `component_id`、`kind: bar \| line` | 只切换柱状与折线，绑定不变。 |
+
+- 回复是 `{status, revision, base_revision, mode, messages, review, view, change, replayed}`。`mode` 为 `state`（无消息）、`patch`（A2UI `updateDataModel`，仅 `/nodes/<slot>`）或 `replace`。
+- 每次被接受的交互 revision 加一。版本不匹配返回 409 `REVISION_CONFLICT` 并带当前版本；重复的幂等键返回原回复 `replayed: true`，同一键用于不同请求体返回 400。任务、视图不存在或会话已清除返回 404。
+- 服务对同一 surface 串行化读改写。交互只读取已保存结果，不查询源库，不调用模型。
+- 视图状态（筛选与情景）随视图记录持久化，重载和历史恢复时回到界面。
+
+### 组件扩展
+
+- `Select`、`Slider`、`DateRange` 可声明 `link: [{result_id, field}]`，最多三项。联动字段必须存在于被关联结果，并满足控件自身的类型约束。联动只按声明的字段筛选，不做隐式关联。
+- `WhatIf` 绑定一个已复核的数值单元格和整数百分比范围（默认 −50 到 100，步长 5）。界面显示基准值、证据入口和线性估算值，估算值标注为模拟值，不保存为结果，也不改变其他面板。
+- `DateRange` 只接受 `YYYY-MM-DD` 文本或 UTC 午夜时间戳。驱动的 `date` 列会按宿主时区解析为本地午夜，再以 ISO 时间戳入库，在非 UTC 宿主上可能整体偏移一天，因此这类列必须以文本日期重新取数。
+
+### 已知限制
+
+- 交互没有单独限流；单次请求的工作量由 16 KiB 规范、500 行和 500 KiB 投影上限约束。
+- 幂等缓存为进程内 512 条，重启后同一键会按当前版本重新处理。
+- 预览期间筛选只在前端生效，不持久化。
+- 局部更新只覆盖节点内容变化；节点集合、顺序或绑定结果变化时客户端整体重新挂载。

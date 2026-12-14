@@ -1,4 +1,4 @@
-import { PresentationSpec } from "../presentation/spec.js";
+import { PublishInput } from "../presentation/spec.js";
 import { Type } from "typebox";
 import { z } from "zod";
 import { ASK_USER, ClarificationQuestion, type TaskClarification } from "./clarification.js";
@@ -45,7 +45,7 @@ export interface ToolRuntime {
   createDiagram?(request: DiagramRequest): Promise<DiagramArtifact>;
   executeCode?(callId: string, input: unknown, signal?: AbortSignal): ReturnType<AnalysisRuntime["execute"]>;
   workspaceList?(input: WorkspaceRequest): Promise<Record<string, unknown>>;
-  publishPresentation?(input: PresentationSpec, signal?: AbortSignal): Promise<{ surface_id: string; revision: number }>;
+  publishPresentation?(input: PublishInput, signal?: AbortSignal): Promise<{ surface_id: string; revision: number }>;
   loadSkill?(callId: string, input: SkillLoadRequest): ReturnType<TaskSkills["load"]>;
 }
 
@@ -739,11 +739,14 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
     tools.push(defineTool({
       name: "presentation_publish",
       label: "Compose a result-bound analysis view",
-      description: "After analysis_review, stage one tree rooted at id root. Use complete data (1-500 rows), one reviewed displayed cell per result, exact reviewed zero-based Metric/EvidenceLink cells. Bind controls by result and field. Mermaid uses two edge fields. Plain labels only. No rows, code, options or claims. Published only after the answer passes review.",
-      parameters: Type.Unsafe<PresentationSpec>(z.toJSONSchema(PresentationSpec, { io: "input" })),
+      description: "For a complete grouped dashboard call with dashboard ONLY after a ready plan. This reviews selected dimension and measure cells and stages a headline, filter, chart and table together. For custom views use version:1 and components after analysis_review, with outer id root. Use complete data (1-500 rows), one reviewed displayed cell per result, exact reviewed zero-based Metric/EvidenceLink/WhatIf cells. Bind controls by result and field; link adds up to three other bound results the same control filters. WhatIf shows one reviewed numeric cell with a percentage scenario. Mermaid uses two edge fields. Plain labels only. No raw data, code, options or claims. A staged view previews reviewed data while you work and is published only after the answer passes review; staging again replaces it.",
+      parameters: Type.Unsafe<PublishInput>(z.toJSONSchema(PublishInput, { io: "input" })),
       executionMode: "sequential",
       execute: async (_id, input, signal) => {
-        const receipt = await runtime.publishPresentation!(input, signal);
+        const parsed = PublishInput.safeParse(input);
+        if (!parsed.success || (parsed.data.dashboard && (parsed.data.components || parsed.data.version)))
+          throw new AppError("INVALID_INPUT", "Supply dashboard alone or version:1 with components");
+        const receipt = await runtime.publishPresentation!(parsed.data, signal);
         return textOutput(JSON.stringify(receipt), receipt);
       },
     }));

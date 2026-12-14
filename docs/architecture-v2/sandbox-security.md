@@ -23,3 +23,8 @@ Phase 1 用独立 [Linux runner](../../sandbox/runner.mjs) 通过 Docker `runsc`
 - 独立运行时通过健康探针，同时确认启用的是固定隔离策略、资源限制和预期镜像。应用收到能力失效时撤掉声明，实际执行入口依然拒绝；并发期间以启动前与提交前后端验证保证失效窗口有界。
 - 用专用测试宿主和合成数据验证隔离。覆盖跨 owner/会话/资产越权、挂载范围、无宿主秘密、无网络、进程和内存/磁盘限额、取消/超时、输出导入边界、服务重启恢复，再做混合负载下的应用和 runner 压测。
 - 当前 [应用 Compose](../../docker-compose.yml) 中没有 runner 服务。雨云的内核、cgroup、运行时、容量和信任网络需按目标主机验收。部署时将 runner 放到具备隔离能力的独立节点；目标不可用时继续使用安全 SQL 与既有工作台。
+
+## 宿主侧约束
+
+- `execute_code` 只对 `DATA_AGENT_PYTHON_SANDBOX_OWNERS` 中的账户声明，且所有者键必须以 `account/` 开头；旧 token 模式的会话看不到该工具。runner 不健康时工具隐藏，服务就绪状态不受影响（`/healthz` 的 `features.python_sandbox` 单独报告）。
+- [安全测试](../../tests/security-phase6.test.ts) 静态断言执行源码不引入子进程、vm 或 eval，runner 的容器参数保留 runsc、无网络、只读根、丢弃 capability、非 root、固定的 CPU/内存/PID/文件描述符上限，且不挂载宿主路径或 Docker socket。它不能替代目标机上的 [runner 验收](../../sandbox/verify-runner.ts)。

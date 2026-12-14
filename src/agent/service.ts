@@ -6,6 +6,7 @@ import { HttpsSandboxManager, type SandboxManager } from "../analysis/execution/
 import { localSql, summarize, ownedResult } from "../analysis/results.js";
 import { computeSavedResult } from "../analysis/analytics-sdk.js";
 import { PresentationRuntime } from "../presentation/runtime.js";
+import { InteractionRequest } from "../presentation/interaction.js";
 import { DataBindingResolver } from "../presentation/bindings.js";
 import { AnalysisWorkspace, type WorkspaceQuery } from "../analysis/workspace.js";
 import { SnapshotStore } from "../analysis/snapshots.js";
@@ -302,6 +303,11 @@ export class AnalysisService {
   /** Credentials were resolved at startup; without this every task ends in TASK_FAILED. */
   get modelReady(): boolean {
     return this.model.hasAuth;
+  }
+
+  /** Runner state for health reporting only; an unavailable runner never makes the service unready. */
+  get sandboxStatus(): "disabled" | "available" | "unavailable" {
+    return !this.python ? "disabled" : this.python.available ? "available" : "unavailable";
   }
 
   // ------------------------------------------------------------ model settings
@@ -1154,10 +1160,60 @@ export class AnalysisService {
   async readPresentation(taskId: string, ownerKey: string) {
     if (!this.presentation) throw new AppError("FEATURE_UNSUPPORTED", "Presentation is disabled");
     const task = this.history.getTask(taskId, ownerKey);
-    const result = await this.presentation.read(ownerKey, task, this.history.presentation(taskId, ownerKey));
+    // A running task may show its staged view; the snapshot is recompiled and re-authorized either way.
+    const live = this.app.uiEvents ? this.sessions.get(task.session_id) : undefined;
+    const staged = live?.ownerKey === ownerKey ? live.stagedPresentation(taskId) : undefined;
+    const result = staged
+      ? await this.presentation.preview(ownerKey, task, staged)
+      : await this.presentation.read(ownerKey, task, this.history.presentation(taskId, ownerKey));
     if (this.sessionTransitions.has(task.session_id)) throw new AppError("SESSION_BUSY", "The workspace is changing");
     this.history.getSession(task.session_id, ownerKey);
     return result;
+  }
+
+  private readonly surfaceLocks = new Map<string, Promise<unknown>>();
+  private readonly interactions = new Map<string, { digest: string; response: object }>();
+
+  /** Serialize every read-modify-write of one surface so two clients cannot both advance the same revision. */
+  private onSurface<T>(taskId: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.surfaceLocks.get(taskId) ?? Promise.resolve();
+    const result = previous.then(run, run);
+    const tail = result.then(() => undefined, () => undefined);
+    this.surfaceLocks.set(taskId, tail);
+    void tail.then(() => { if (this.surfaceLocks.get(taskId) === tail) this.surfaceLocks.delete(taskId); });
+    return result;
+  }
+
+  /**
+   * Apply one deterministic interaction to a published view. It reuses the saved results, so it never
+   * queries the source database and never calls the model; the reply carries no bound rows.
+   */
+  async interactPresentation(taskId: string, ownerKey: string, input: unknown) {
+    if (!this.presentation || !this.app.uiEvents) throw new AppError("FEATURE_UNSUPPORTED", "Interactive views are disabled");
+    const request = InteractionRequest.parse(input);
+    const key = `${taskId}:${request.idempotency_key}`;
+    const digest = createHash("sha256").update(JSON.stringify(request)).digest("hex");
+    return this.onSurface(taskId, async () => {
+      // Existence and ownership are rechecked before a replay, so a purged session answers nothing.
+      const task = this.history.getTask(taskId, ownerKey);
+      const saved = this.history.presentation(taskId, ownerKey);
+      if (!saved || saved.surface_id !== request.surface_id) throw new AppError("TASK_NOT_FOUND", "No published presentation for this task");
+      const cached = this.interactions.get(key);
+      if (cached) {
+        if (cached.digest !== digest) throw new AppError("INVALID_INPUT", "The idempotency key was already used for a different interaction");
+        return { ...cached.response, replayed: true };
+      }
+      if (saved.revision !== request.revision) {
+        throw new AppError("REVISION_CONFLICT", "The view changed; reload it before interacting", { revision: saved.revision });
+      }
+      const result = await this.presentation!.interact(ownerKey, task, saved, request);
+      if (this.sessionTransitions.has(task.session_id)) throw new AppError("SESSION_BUSY", "The workspace is changing");
+      this.history.getSession(task.session_id, ownerKey);
+      this.history.saveTask(ownerKey, task, result.saved);
+      if (this.interactions.size >= 512) this.interactions.delete(this.interactions.keys().next().value!);
+      this.interactions.set(key, { digest, response: result.snapshot });
+      return { ...result.snapshot, replayed: false };
+    });
   }
 
   async listWorkspace(sessionId: string, ownerKey: string, input: WorkspaceQuery) {

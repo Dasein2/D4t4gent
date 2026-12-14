@@ -2,6 +2,52 @@
 
 本地分支 `codex/d4t4gent-v2` 从 `63e1f55` 创建。Phase 0 交付源码现状、目标架构、工具合同、工作空间、沙箱、Skills、展示协议、迁移、评测和回环 [baseline.ts](baseline.ts)。导航起点为 [现状](current-state.md) 和 [目标架构](architecture.md)。
 
+## 遗留脚本路径修复与回归
+
+- 将原放在 `docs/scripts/`、但 package scripts、Docker Compose、测试和文档均按仓库根目录 `scripts/` 引用的脚本整体迁回 `scripts/`，保持 `seed/` 与 `doris-pilot/` 等目录结构和脚本相对导入。
+- 修复 `package.json` 的账户、HTTP smoke、本地 PGlite 集成和答案体验评测入口；统一测试 fixture、Doris 测试/手册、README、验收文档与 Docker 测试卷挂载路径。
+- 新增 `tests/scripts-paths.test.ts` 锁定 CLI 入口、fixture 与容器挂载的路径，避免再次出现文档目录与运行目录漂移。
+- 重写 `scripts/smoke-http.sh` 去除 `/mnt/c/.../curl.exe`、固定 `node.exe` 和固定等待时间。现在使用 PATH 中的 Node/curl、可覆写端口、临时数据目录与空环境文件，主动等待健康检查，并逐项断言 HTTP 状态和 ECharts 静态资源；退出时清理服务和临时文件。
+- 验证：`npm run check`、`npm run build`、`npm run test:integration:local` 与兼容入口 `bash scripts/test-integration-local.sh`（各 11 通过、PGlite 限制导致 1 跳过）、离线 Doris manifest 检查、源码与 dist HTTP smoke（所有断言通过）、Doris/业务专项（11/11）均通过。完整回归在串行运行 `npm test -- --test-concurrency=1` 时 464/464 通过。曾并行构建时有 1 秒限时用例超时；串行全量复跑确认不是功能回归。
+
+## 2026-12-14 分组仪表板与引用复核
+
+- [简写协议](presentation-protocol.md)把分组仪表板的复核、布局和暂存合为一次调用。兼容自定义视图，保留有限结论、会话隔离和最终答案检查。精确摘要在服务端绑定原始行列，筛选只更新图表和表格。
+- 本地 deepseek-v4.1-flash-1017 配合合成订单数据。旧版两次分别因引用遗漏、轮次耗尽而未完成。迭代中发现模型会在摘要指令后附带额外数字，保留拒绝规则并明确停止条件。最终同题 5 次均发布成功，每次调用一次 presentation_publish，金额和引用均覆盖 3/3。总工具调用为 7、7、10、8、7 次，中位执行耗时 10.749 秒。其中第三次出现上游 SQL 分组错误，模型自行重试。样本只覆盖此问题和模型。
+- 类型检查、构建通过。在临时快照内将 docs/scripts 复制回测试依赖的 scripts 路径，461/461 通过，原工作区的三处旧脚本断引用未改。浏览器验证 1440 和 390 像素宽度、键盘切换、减弱动效、筛选恢复和证据跳转。未推送或切换生产。
+
+## Phase 5 流式与交互
+
+- `DATA_AGENT_V2_UI_EVENTS` 在工作空间和展示之上启用 `dataset_ready`、`artifact_ready`、`ui_message`、`ui_ready`、`ui_error` 和 `POST /v1/tasks/:id/interaction`。`ui_message` 只在在线帧中携带 A2UI 消息，持久日志和重放日志只留字节数和摘要。 [事件与交互合同](presentation-protocol.md)
+- 运行中的暂存视图可以预览，只显示已复核的单元格且不保存筛选。复核失效、取消或最终答案未通过时发布 `ui_error`，客户端移除预览；成功时先提交再发布 `ui_ready`。
+- 交互只接受 `filter`、`clear`、`simulate`、`restyle`，带版本和幂等键，逐 surface 串行；只读已保存结果，不回源、不调用模型。局部更新使用 A2UI `updateDataModel`。
+- 新增 `link`（按声明字段的跨结果联动）和 `WhatIf`（有界百分比情景）。`DateRange` 只接受明确的 ISO 日期文本或 UTC 午夜时间戳：驱动把 `date` 解析为本地午夜再以时间戳入库，非 UTC 宿主上会整体偏移一天，这类列必须以文本重取。
+- 修复：会话清除后，重放的幂等键仍从内存缓存返回旧响应。现在先复核任务和视图是否仍存在。
+
+### Phase 5 验证
+
+| 检查 | 结果 |
+| --- | --- |
+| 类型检查与构建 | `tsc --noEmit` 通过，展示包重新构建通过。 |
+| 专项测试 | `tests/streaming-ui.test.ts` 5 项通过：事件顺序、预览与晋升、撤回、交互合同、纯函数与官方处理器上的补丁收敛。 |
+| 真实浏览器 | 用 [browser-fixture.ts](browser-fixture.ts)（脚本化回环模型、PGlite、真实控制台）验证：发布态视图、筛选与联动、情景滑块、换图补丁、重载后状态恢复、预览只读、预览晋升、复核失效后预览移除、390 px 无横向溢出、追问草稿、无外部请求、交互期间无新任务。 |
+| 回归 | 见 Phase 6 验证。 |
+
+## Phase 6 评测、安全与发布准备
+
+- [评测脚手架](evaluate-v2.ts) 覆盖 12 个场景、新旧两套开关和完整指标合同，支持真实模型与脚本化参考驱动。参考驱动只验证脚手架、真值和两套架构的接线，不衡量模型路由、真实 token 或生产延迟。
+- [安全测试](../../tests/security-phase6.test.ts) 9 项：跨账户与清除后的访问、越权 Result ID、沙箱信封与 runner 隔离参数、资源上限、取消、惰性数据、渲染器静态约束、部署文件约束、runner 故障时的健康报告。
+- [发布手册](release-runbook.md) 记录开关、配额、健康检查、迁移、备份恢复、降级与回滚。
+
+### Phase 6 验证
+
+| 检查 | 结果 |
+| --- | --- |
+| 类型检查、构建、回归 | `tsc --noEmit` 与展示构建通过。除三个引用已搬移脚本的既有失败文件外，447 项回归全部通过。 |
+| 参考驱动评测 | legacy 11 次、v2 11 次全部通过；v2 的多数据集本地计算因没有隔离 runner 而跳过。完成率、准确率、证据覆盖均为 100%；工具调用中位数 4，源 SELECT 中位数 1；第二轮复用 0 回源；情景交互 0 模型调用、0 回源。 |
+| 只读集成 | 按项目本地集成入口的环境变量运行 `tests/integration`：PGlite 11 通过、1 跳过，MySQL 整组跳过。这些用例涉及的 `src/db`、`src/results` 与 HEAD 逐字节一致。 |
+| 未运行 | 真实模型 A/B（需要已配置的模型渠道）、真实 gVisor runner 验收（本环境无法连接 Docker）、雨云宿主容量探测。 |
+
 ## Phase 4 生成式界面
 
 - [展示运行时](../../src/presentation/runtime.ts)、[数据绑定](../../src/presentation/bindings.ts)、[Lit 目录](../../web/presentation/index.js) 已接入。启用时 Pi 可提交 A2UI v1.0 组件树，复用 ResultStore、Workspace 授权、既有 Artifact 和答案复核。支持组合仪表板、双轴、箱线、桑基、瀑布、分布、Vega-Lite 分面、Mermaid、筛选与证据跳转。 [协议与限制](presentation-protocol.md)
@@ -49,15 +95,14 @@
 | 检查 | 当前工作区 | 独立提交基线或环境限制 |
 | --- | --- | --- |
 | 应用类型检查 | `npm run check` 通过。 | 单独按项目严格模式检查基线脚本也通过。 |
-| 单元与回归 | 默认并发 417 通过、4 失败；低并发 `--test-concurrency=2` 复跑 418 通过、3 失败。三个失败文件均引用了工作区已迁移的旧 `scripts/`，分别为 `business-pilot`、`doris-pilot-check`、`libraries-api`。额外 SDK 1 秒任务超时在低并发未复现。 | 由相同 Git 提交的快照运行 `node --import tsx --test --test-concurrency=2 'tests/*.test.ts'`，430/430 通过，覆盖账号、守卫、证据、SSE 和工作台。 |
-| 只读集成 | npm 本地集成入口引用的 `scripts/test-integration-local.mjs` 已在工作区搬移，命令退出 1。 | 提交基线本地 PGlite/PostgreSQL wire 为 11 通过、0 失败，真实 PostgreSQL 取消检查跳过；无本地 MySQL fixture DSN，MySQL suite 整组跳过。 |
+| 单元与回归 | 当时 417 通过、4 失败；低并发复跑后 3 个脚本路径相关测试仍失败。**这些历史结果已由上方脚本路径修复取代**；当前串行完整回归 464/464 通过。 | 同提交快照 430/430 通过。 |
+| 只读集成 | 当时 npm 本地集成入口因脚本迁移退出 1；**已修复**，现由本地 PGlite runner 11 项通过、1 项因真实取消限制跳过。 | 提交基线 PGlite/PostgreSQL wire 11 项通过、真实 PostgreSQL 取消检查跳过；无本地 MySQL fixture DSN，MySQL suite 整组跳过。 |
 | 可复跑离线评测 | Pi + PGlite 三题通过；验证精确引用、chart 发布和跨轮 0 回源。 | 真实模型指标另见 [评测](evaluation-plan.md)，本地首图事件不涵盖浏览器绘制。 |
 | 真实模型评测 | 使用提交基线与合成数据运行已配置模型渠道。 | 第一遍 6/6 任务结束，3/6 自动体验验收通过；图表补测在 20.770 秒生成服务端产物，最终正文因引用复核不匹配标为 `incomplete`。 |
 | Docker 与真实隔离 | Phase 0 时系统 Docker daemon 管道不可连接。 | 当时未验证真实 runner 或雨云宿主。 |
 
 ## 后续风险与实施入口
 
-- 当前未提交的部署配置、脚本迁移、根目录 `AGENTS.md` 和其他文件按原状态保留。脚本搬移需单独将 npm、测试、相对 import 和文档一起同步，避免以提交快照的通过结果掩盖工作区回归。
 - Phase 1 的真实 runner 验证限于本地测试环境。默认应用仍走现有只读数据网关与本地 SQL。数据库驱动先前已做的精度丢失或本地时间转换需要在源端以明确类型重取，沙箱保持结果库中可验证的表示。
 - Phase 3 需验证实际 provider 工具声明和 Skills 安全装载。Phase 4 需锁定 A2UI Schema 与包版本并实测 Lit，评估 VegaChart 源码维护或自有 adapter。
 - 当前分支及 Phase 0–1 改动仅在本地，没有推送或生产发布。

@@ -23,4 +23,4 @@
 - [agent/tools.ts](../../src/agent/tools.ts) 已分离分析与图形子工厂。新增工具沿用能力筛选和执行包装，才能保住澄清、预算、复核失效和工具声明精简。工具 schema 和真实请求两层分别计量。
 - 模块级静态扫描把 `src/config.ts` 和多个目录归入含类型或延迟边的耦合组件。这能指向审查位置，不能证明初始化循环或拆分必要性。扫描也包含本地 `.tmp`；代码设计以显式调用链和回归证据为准。
 - [types.ts](../../src/artifacts/types.ts)、[图解读取](../../src/artifacts/diagram-reader.ts) 与工具输出有历史合同；保留单父 deserialization、既有 ref、ChartSpec 和浏览器端挂载入口，以扩展格式支持多父、复合 UI 和恢复。源数据和可视化的数据传输预算分开计算。
-- 当前 [离线 PGlite 集成](../../tests/integration/engines.test.ts) 加上账户、授权、守卫、证据和工作台测试构成本轮基线。脚本搬移后 [package.json](../../package.json) 及部分测试仍用原路径；旧版答案评测在提交中是 `scripts/evaluate-answer-experience.ts`，工作区副本在 `docs/scripts/`，搬移副本的相对 import 同样待同步。
+- [离线 PGlite 集成](../../tests/integration/engines.test.ts) 加上账户、授权、守卫、证据和工作台测试构成本轮基线。原脚本迁移至 `scripts/` 后曾遗留 package scripts、Docker fixture、测试导入和脚本文档路径断链；已统一迁回根目录并同步入口，见 [脚本路径修复与回归](progress.md#遗留脚本路径修复与回归)。

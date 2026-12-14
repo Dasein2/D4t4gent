@@ -17,7 +17,7 @@ import { AppError, isAppError } from "../errors.js";
 import type { ResultStore } from "../results/store.js";
 import type { AnalysisRuntime } from "../analysis/execution/runtime.js";
 import { sha256 } from "../analysis/execution/protocol.js";
-import type { PresentationRuntime, SavedPresentation } from "../presentation/runtime.js";
+import type { PresentationRuntime, SavedPresentation, StagedPresentation } from "../presentation/runtime.js";
 import type { WorkspaceQuery } from "../analysis/workspace.js";
 import { TaskSkills, type SkillRegistry } from "../skills/registry.js";
 import type { ArtifactService } from "../artifacts/service.js";
@@ -136,7 +136,8 @@ export class AnalysisSession {
   private runningSavedQuery = false;
   private modelSelection?: { provider: string; modelId: string; thinkingLevel?: ThinkingLevel };
   private current?: TaskRecord;
-  private readonly presentations = new WeakMap<AnalysisReview, SavedPresentation>();
+  /** Last valid staged view of the running task, bound to the evidence review that authorized it. */
+  private staged?: { task: TaskRecord; review: AnalysisReview; staged: StagedPresentation };
   private clarificationTimer?: ReturnType<typeof setTimeout>;
   private stagedQuestion?: StagedQuestion;
   private readonly queue: QueueItem[] = [];
@@ -211,6 +212,7 @@ export class AnalysisSession {
         invalidateAnalysisReview: () => {
           const task = sessionRef.current;
           if (task?.analysis_review) {
+            analysis.withdrawPresentation("REVIEW_INVALIDATED");
             delete task.analysis_review;
             analysis.saveTask(task);
           }
@@ -218,17 +220,38 @@ export class AnalysisSession {
         sourceBlocked: () => Boolean(sessionRef.current?.source_recovery) || db.snapshot().status === "unavailable",
         publishPresentation: options.presentation ? async (input, signal) => {
           const task = sessionRef.current;
-          const review = task?.analysis_review;
-          if (!task || !review || analysis.stagedQuestion) throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Review the displayed cells first");
+          const plan = task?.analysis_plan;
+          if (!task || task.status !== "running" || plan?.scope_status !== "ready" || analysis.stagedQuestion)
+            throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Set a ready plan before presenting results");
+          const original = task.analysis_review;
           db.assertAssetAccess();
-          const saved = await options.presentation!.stage(options.ownerKey, task, input);
+          let review = original;
+          let staged: StagedPresentation;
+          if (input.dashboard) {
+            if (analysis.staged?.task === task) throw new AppError("ANALYSIS_REVIEW_REQUIRED", "A view is already staged. Use components to revise it.");
+            ({ review, staged } = await options.presentation!.stageDashboard(options.ownerKey, task, input.dashboard));
+          } else {
+            if (!review) throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Review displayed cells first or supply dashboard alone");
+            const previous = analysis.staged?.task === task && analysis.staged.review === review ? analysis.staged.staged.saved : undefined;
+            staged = await options.presentation!.stage(options.ownerKey, task, input, previous);
+          }
           if (signal?.aborted || analysis.closed || analysis.abortRequested || analysis.timedOut || analysis.stagedQuestion
-            || task !== sessionRef.current || task.status !== "running" || task.analysis_review !== review) {
+            || task !== sessionRef.current || task.status !== "running" || task.analysis_plan !== plan || task.analysis_review !== original) {
             throw new AppError("TASK_CANCELLED", "Presentation no longer has an active reviewed task");
           }
           db.assertAssetAccess();
-          analysis.presentations.set(review, saved);
-          return { surface_id: saved.surface_id, revision: saved.revision };
+          if (review !== original) analysis.setAnalysisReview(review);
+          analysis.stagePresentation(task, review, staged);
+          if (input.dashboard) {
+            const citations = [...new Set(input.dashboard.rows)].map((row, i) => ({
+              row, dimension: review.refs[2 * i], measure: review.refs[2 * i + 1],
+            }));
+            return { surface_id: staged.saved.surface_id, revision: staged.saved.revision, citations,
+              next: staged.summary
+                ? "Final response must be the single line [[dashboard]] and stop. It renders the reviewed dashboard summary with inline citations. Do not append a scope note, explanation, other numbers, or tools."
+                : "Answer now. Cite every dimension and measure beside its value in the same row. No further tools." };
+          }
+          return { surface_id: staged.saved.surface_id, revision: staged.saved.revision };
         } : undefined,
         workspaceList: options.workspaceList ? input => options.workspaceList!(db.id, input) : undefined,
         loadSkill: skills ? (callId, input) => {
@@ -592,6 +615,7 @@ export class AnalysisSession {
       throw new AppError("ANALYSIS_SCOPE_REQUIRED", "Call ask_user and wait for a scope decision before updating the locked plan.");
     const plan = { ...input, answered_at_lock: answered };
     task.analysis_plan = plan;
+    this.withdrawPresentation("REVIEW_INVALIDATED");
     delete task.analysis_review;
     delete task.answer;
     this.saveTask(task);
@@ -604,6 +628,8 @@ export class AnalysisSession {
       throw new AppError("NO_ACTIVE_TASK", "No running analysis can record evidence");
     if (task.analysis_plan?.scope_status !== "ready")
       throw new AppError("ANALYSIS_SCOPE_REQUIRED", "Record a ready plan before reviewing its evidence.");
+    // A new review supersedes the one that authorized any staged view.
+    this.withdrawPresentation("REVIEW_INVALIDATED");
     task.analysis_review = review;
     this.saveTask(task);
   }
@@ -621,6 +647,7 @@ export class AnalysisSession {
       const answered = task.clarifications?.filter(question => question.answer).length ?? 0;
       task.analysis_plan = { ...task.analysis_plan, scope_status: "needs_clarification", answered_at_lock: answered };
     }
+    this.withdrawPresentation("REVIEW_INVALIDATED");
     delete task.analysis_review;
     this.stagedQuestion = { ...input, options: options?.length ? options : undefined, id, kind: "follow_up" };
     return { id };
@@ -713,6 +740,7 @@ export class AnalysisSession {
     if (!resumed && snapshot.status === "unavailable") throw new AppError("SESSION_UNAVAILABLE", snapshot.unavailable_reason ?? "Reconnect this session to continue");
     this.current = task;
     this.sessionRef.current = task;
+    if (this.staged && this.staged.task !== task) this.staged = undefined;
     this.abortRequested = false;
     this.timedOut = false;
     this.turns = task.turns;
@@ -933,8 +961,44 @@ export class AnalysisSession {
     return answerRepairPrompt(check);
   }
 
+  /** The staged view of a running task, while the evidence review that authorized it is still current. */
+  stagedPresentation(taskId: string): SavedPresentation | undefined {
+    const staged = this.staged;
+    return staged && staged.task.id === taskId && staged.task.status === "running" && staged.task.analysis_review === staged.review
+      ? staged.staged.saved : undefined;
+  }
+
+  /**
+   * Keep the last valid staged view of the running task and tell live clients which A2UI messages to
+   * apply. Only the live frame carries the bound rows; the durable event keeps their size and digest.
+   */
+  private stagePresentation(task: TaskRecord, review: AnalysisReview, staged: StagedPresentation): void {
+    this.staged = { task, review, staged };
+    if (!this.app.uiEvents) return;
+    const messages = staged.patch ?? [staged.message];
+    this.broker.publish(task.id, "ui_message", {
+      surface_id: staged.saved.surface_id, revision: staged.saved.revision, base_revision: staged.base_revision,
+      status: "preview", change: staged.change, mode: staged.patch ? "patch" : "replace",
+      review: { status: review.status, limitations: review.limitations }, digest: staged.saved.digest, messages,
+    }, { persist: ({ messages: _messages, ...rest }) => ({ ...rest, bytes: Buffer.byteLength(JSON.stringify(messages)) }) });
+  }
+
+  /** Drop a staged view whose evidence is no longer the current review, and clear any client preview of it. */
+  private withdrawPresentation(code: string): void {
+    const staged = this.staged;
+    if (!staged) return;
+    this.staged = undefined;
+    if (!this.app.uiEvents) return;
+    this.broker.publish(staged.task.id, "ui_error", {
+      surface_id: staged.staged.saved.surface_id, revision: staged.staged.saved.revision, code,
+      message: "The staged view was withdrawn because its evidence review changed",
+    });
+  }
+
   private saveTask(task: TaskRecord): void {
-    const saved = task.status === "succeeded" && task.analysis_review ? this.presentations.get(task.analysis_review) : undefined;
+    const staged = this.staged;
+    const saved = staged && staged.task === task && task.status === "succeeded" && staged.review === task.analysis_review
+      ? staged.staged.saved : undefined;
     if (saved) task.surface_id = saved.surface_id;
     this.history?.saveTask(this.ownerKey, task, saved);
     this.history?.saveSession(this.ownerKey, this.snapshot());
@@ -943,7 +1007,20 @@ export class AnalysisSession {
   private finishTask(task: TaskRecord, durationMs?: number): void {
     if (task.error) task.error = describeTaskError(task.error);
     task.activity = taskActivity(task, this.history?.listEvents(task.id) ?? this.broker.list(task.id)).summary;
+    const staged = this.staged?.task === task ? this.staged.staged : undefined;
     this.saveTask(task);
+    if (this.staged?.task === task) this.staged = undefined;
+    if (staged && this.app.uiEvents) {
+      const data = { surface_id: staged.saved.surface_id, revision: staged.saved.revision };
+      if (task.surface_id === staged.saved.surface_id) {
+        this.broker.publish(task.id, "ui_ready", { ...data, status: "published" });
+      } else {
+        this.broker.publish(task.id, "ui_error", {
+          ...data, code: task.error?.code ?? task.status,
+          message: task.error?.message ?? "The task ended before the view was confirmed",
+        });
+      }
+    }
     this.broker.publish(task.id, "task_finished", {
       status: task.status,
       started_at: task.started_at,
@@ -1095,8 +1172,7 @@ export class AnalysisSession {
       case "tool_execution_end": {
         const result = event.result as { content?: Array<{ type?: string; text?: string }>; details?: unknown } | undefined;
         const output = result?.content?.find((part) => part.type === "text")?.text;
-        const details = result?.details as { code?: string; chart_id?: unknown; diagram_id?: unknown; source_blocked?: boolean;
-          result_id?: string; cached?: boolean } | undefined;
+        const details = result?.details as ToolDetails | undefined;
         if (this.app.analysisWorkspace && !event.isError && details?.cached && details.result_id
             && (event.toolName === "query_execute" || event.toolName === "result_compute")) {
           task.reused_results = [...new Set([...(task.reused_results ?? []), details.result_id])];
@@ -1137,6 +1213,13 @@ export class AnalysisSession {
           summary: !python && output ? output.slice(0, 400) : undefined,
           details: python ? { execution_id: pythonDetails?.execution_id, datasets: pythonDetails?.datasets, code: details?.code } : result?.details,
         });
+        if (this.app.uiEvents && !event.isError && !details?.code) {
+          // Identifiers and counts only: the rows stay behind the authorized result endpoints.
+          for (const dataset of datasetsOf(event.toolName, details, pythonDetails)) this.broker.publish(task.id, "dataset_ready", dataset);
+          const artifact = typeof chartId === "string" ? { artifact_id: chartId, kind: "chart" }
+            : typeof details?.diagram_id === "string" ? { artifact_id: details.diagram_id, kind: "diagram" } : undefined;
+          if (artifact) this.broker.publish(task.id, "artifact_ready", artifact);
+        }
         break;
       }
       case "agent_settled": {
@@ -1165,12 +1248,18 @@ export class AnalysisSession {
           | { role?: string; stopReason?: string; errorMessage?: string; content?: Array<{ type?: string; text?: string }> }
           | undefined;
         if (message?.role === "assistant") {
-          const text = (message.content ?? [])
+          const rawText = (message.content ?? [])
             .filter((part) => part.type === "text" && typeof part.text === "string")
             .map((part) => part.text)
             .join("")
             .trim();
           const hasTools = (message.content ?? []).some(part => part.type === "toolCall");
+          // A standalone acknowledgement opts into the server-rendered answer. Never
+          // silently replace a model's own claims or scope notes with the template.
+          const summary = this.staged?.task === task && this.staged.review === task.analysis_review
+            ? this.staged.staged.summary : undefined;
+          const text = summary && !hasTools && message.stopReason === "stop" && rawText === "[[dashboard]]"
+            ? summary : rawText;
           const check = checkAnalysisAnswer(task.analysis_plan, task.analysis_review, text);
           const ready = text && !hasTools && message.stopReason === "stop" && !this.stagedQuestion && !this.abortRequested && !this.timedOut &&
             !this.turnBudgetExceeded && !citationRepairIssue(this.answerBeforeCitationRepair, check, task.analysis_review);
@@ -1192,6 +1281,37 @@ export class AnalysisSession {
         break;
     }
   }
+}
+
+interface ToolDetails {
+  code?: string;
+  chart_id?: unknown;
+  diagram_id?: unknown;
+  source_blocked?: boolean;
+  result_id?: string;
+  cached?: boolean;
+  row_count?: unknown;
+  rows?: unknown;
+  truncated?: unknown;
+}
+
+const DATASET_TOOLS = new Set(["query_execute", "query_explain", "result_compute", "result_transform"]);
+
+/** Committed datasets a finished tool call produced, as identifiers and counts. */
+function datasetsOf(tool: string, details: ToolDetails | undefined, python: { datasets?: unknown } | undefined) {
+  const rows = (value: unknown) => (Number.isFinite(Number(value)) ? Number(value) : null);
+  if (tool === "execute_code") {
+    return (Array.isArray(python?.datasets) ? python.datasets : []).flatMap((item: { result_id?: unknown; row_count?: unknown; completeness?: unknown }) =>
+      typeof item?.result_id === "string"
+        ? [{ result_id: item.result_id, tool, rows: rows(item.row_count), completeness: item.completeness === "partial" ? "partial" : "complete" }]
+        : []);
+  }
+  if (!DATASET_TOOLS.has(tool) || typeof details?.result_id !== "string") return [];
+  return [{
+    result_id: details.result_id, tool, rows: rows(details.row_count ?? details.rows),
+    truncated: details.truncated === "rows" || details.truncated === "bytes" ? details.truncated : "none",
+    cached: Boolean(details.cached),
+  }];
 }
 
 function sanitizeArgs(args: unknown): Record<string, unknown> | undefined {
