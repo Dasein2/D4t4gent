@@ -1,4 +1,5 @@
 import { PublishInput } from "../presentation/spec.js";
+import { TOOL_GROUPS, type ToolGroup } from "./tool-profile.js";
 import { Type } from "typebox";
 import { z } from "zod";
 import { ASK_USER, ClarificationQuestion, type TaskClarification } from "./clarification.js";
@@ -36,6 +37,8 @@ export interface ToolRuntime {
   taskStatus(): Record<string, unknown>;
   cancelActive(): Promise<boolean>;
   sourceBlocked?(): boolean;
+  authorizeTaskTool?(name: string, input: unknown): void;
+  recoveryMode?(): "verify" | "recalculate" | undefined;
   askUser?(question: z.infer<typeof ClarificationQuestion>): Pick<TaskClarification, "id">;
   analysisPlan?(): AnalysisPlan | undefined;
   analysisWaiting?(): boolean;
@@ -43,6 +46,8 @@ export interface ToolRuntime {
   setAnalysisReview?(review: AnalysisReview): void;
   invalidateAnalysisReview?(): void;
   createDiagram?(request: DiagramRequest): Promise<DiagramArtifact>;
+  science?: boolean;
+  revealGroup?(group: ToolGroup): void;
   executeCode?(callId: string, input: unknown, signal?: AbortSignal): ReturnType<AnalysisRuntime["execute"]>;
   workspaceList?(input: WorkspaceRequest): Promise<Record<string, unknown>>;
   publishPresentation?(input: PublishInput, signal?: AbortSignal): Promise<{ surface_id: string; revision: number }>;
@@ -143,7 +148,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
           taskId: runtime.currentTaskId(),
           maxRows: params.max_rows,
           signal,
-          reuse: params.reuse,
+          reuse: runtime.recoveryMode?.() === "recalculate" ? false : params.reuse,
         });
         const preview = renderTable(meta.columns, meta.preview.slice(0, 5), cellChars);
         const text = [
@@ -227,11 +232,20 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
     description:
       "Return the session's engine, environment, read-only/workspace capabilities, available schemas, dataset count and remaining query budget.",
     promptSnippet: "Show engine, capabilities, schemas and budget for this session",
-    parameters: Type.Object({}),
+    parameters: Type.Object(runtime.revealGroup ? {
+      tool_group: Type.Optional(Type.Union(TOOL_GROUPS.map(name => Type.Literal(name)), {
+        description: "Reveal tools until task end: compute (local), visuals (plots, diagrams), management (snapshots, charts, job actions).",
+      })),
+    } : {}),
     executionMode: "sequential",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    execute: async () => {
+    execute: async (_id, params) => {
       try {
+        const group = (params as { tool_group?: ToolGroup }).tool_group;
+        if (runtime.revealGroup && group && TOOL_GROUPS.includes(group)) {
+          runtime.revealGroup(group);
+          return textOutput("Enabled the available " + group + " declarations for this task.", { group });
+        }
         const snapshot = db.snapshot();
         const capabilities = snapshot.capabilities;
         const targetScope = runtime.targetScope?.();
@@ -787,7 +801,8 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
     tools.push(defineTool({
       name: "execute_code",
       label: "Run Python on saved data",
-      description: "Run bounded isolated Python with complete saved results from this session. inputs maps aliases to result IDs. Use workspace.describe(alias), workspace.load(alias) and workspace.save(alias, rows, schema=[(name, type), ...]). Schema types: text, boolean, integer, decimal, float, date, datetime, timestamp. The SDK preserves decimals and big integers. Results return new saved IDs and require evidence review for substantive claims. Use the existing read-only query tool for source data.",
+      description: "Run bounded isolated Python with complete saved results from this session. inputs maps aliases to result IDs. Use workspace.describe(alias), workspace.load(alias) and workspace.save(alias, rows, schema=[(name, type), ...]). Schema types: text, boolean, integer, decimal, float, date, datetime, timestamp. The SDK preserves decimals and big integers. Results return new saved IDs and require evidence review for substantive claims. Use the existing read-only query tool for source data."
+        + (runtime.science ? " Science SDK: workspace.frame(alias, engine='pandas'|'polars'), workspace.save_frame(alias, frame, schema=[...]), workspace.export(saved_alias,'csv'|'json'). NumPy, SciPy, statsmodels, sklearn, pyarrow and duckdb installed. Set explicit seeds and save estimates. See statistical-analysis/science if skills enabled." : ""),
       parameters: Type.Unsafe<ExecuteCodeInput>(z.toJSONSchema(ExecuteCodeInput, { io: "input" })),
       executionMode: "sequential",
       execute: async (callId, params, signal) => {
@@ -810,6 +825,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
         const key = tool.name === "query_execute" && typeof input?.sql === "string" && taskId ? input.sql.trim().replace(/;$/, "").trimEnd() : undefined;
         const runsAnalysis = ANALYSIS_EXECUTION_TOOLS.has(tool.name) || (tool.name === "query_explain" && input?.analyze === true);
         try {
+          runtime.authorizeTaskTool?.(tool.name, input);
           if (SOURCE_TOOLS.has(tool.name)) db.assertAssetAccess?.();
           if (SOURCE_TOOLS.has(tool.name) && runtime.sourceBlocked?.())
             throw new AppError("SESSION_UNAVAILABLE", "Source tools are paused. Use saved evidence or reconnect.", { source_blocked: true });

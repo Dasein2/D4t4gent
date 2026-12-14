@@ -14,7 +14,8 @@ import type { ConnectionConfig } from "../db/types.js";
 import { DbSession, type DbOperation } from "../db/session.js";
 import type { SourceRequest } from "../db/source-operations.js";
 import { AppError, isAppError } from "../errors.js";
-import type { ResultStore } from "../results/store.js";
+import type { CalculationFile } from "../results/batches.js";
+import type { ResultMeta, ResultStore } from "../results/store.js";
 import type { AnalysisRuntime } from "../analysis/execution/runtime.js";
 import { sha256 } from "../analysis/execution/protocol.js";
 import type { PresentationRuntime, SavedPresentation, StagedPresentation } from "../presentation/runtime.js";
@@ -23,6 +24,7 @@ import { TaskSkills, type SkillRegistry } from "../skills/registry.js";
 import type { ArtifactService } from "../artifacts/service.js";
 import type { DiagramArtifact, DiagramRequest } from "../artifacts/diagram-types.js";
 import { buildSystemPrompt } from "./prompts.js";
+import { LEAN_GUIDANCE, projectTools, toolFootprint, type ToolFootprint, type ToolGroup } from "./tool-profile.js";
 import { createDatabaseTools, selectTools, toolCatalog, SOURCE_TOOLS, type ToolInfo, type ToolRuntime } from "./tools.js";
 import { EventBroker, type TaskEvent } from "./events.js";
 import type { ModelHandle } from "./model.js";
@@ -38,6 +40,7 @@ import { promptWithContext, type TaskContext } from "./task-context.js";
 import { ASK_USER, CLARIFICATION_WAIT_MS, MAX_CLARIFICATIONS, clarificationPrompt, isFreeTextOption, type ClarificationAnswer, type TaskClarification } from "./clarification.js";
 import { answerRepairPrompt, checkAnalysisAnswer, citationRepairIssue, type AnalysisPlan, type AnalysisPlanInput, type AnalysisReview } from "./analysis-workflow.js";
 import { describeTaskError, type TaskErrorInfo } from "./task-errors.js";
+import { recoveryEvidence, recoveryPlan, reviewProblem, usesParentEvidence, VERIFY_TOOLS, type ReviewFailure, type RepairFailure } from "./review-recovery.js";
 
 export type TaskStatus = "queued" | "running" | "waiting_for_user" | "succeeded" | "failed" | "cancelled" | "incomplete";
 
@@ -62,6 +65,7 @@ export interface TaskRecord {
   /** Classified when the task finishes: category, plain-language title and next step ride along with the raw code and message. */
   error?: TaskErrorInfo;
   usage?: TaskUsage;
+  tool_footprint?: ToolFootprint[];
   turns: number;
   max_turns?: number;
   queries_used: number;
@@ -76,6 +80,7 @@ export interface TaskRecord {
   business_results?: string[];
   /** Chart artifacts produced by this task, in creation order. */
   artifacts?: string[];
+  calculation_files?: CalculationFile[];
   diagrams?: string[];
   /** Last non-empty assistant message; the report a polling client can read without SSE. */
   answer?: string;
@@ -152,6 +157,10 @@ export class AnalysisSession {
   private settledAborted = false;
   private finalMessage?: FinalAssistantMessage;
   private answerBeforeCitationRepair?: string;
+  private reviewFailure?: ReviewFailure;
+  private readonly freshResults = new Set<string>();
+  private readonly requestedGroups = new Set<ToolGroup>();
+  private savedAvailable = false;
   private readonly sourceInFlight = new Set<string>();
   private readonly sourceRequestsInFlight = new Set<number>();
   private sharedAssetFailure?: { code: string; message: string };
@@ -213,9 +222,21 @@ export class AnalysisSession {
           const task = sessionRef.current;
           if (task?.analysis_review) {
             analysis.withdrawPresentation("REVIEW_INVALIDATED");
+            analysis.reviewFailure = "invalidated";
             delete task.analysis_review;
             analysis.saveTask(task);
           }
+        },
+        recoveryMode: () => sessionRef.current?.context?.recovery,
+        authorizeTaskTool: (name, input) => {
+          const task = sessionRef.current;
+          if (task?.context?.recovery !== "verify") return;
+          db.assertAssetAccess?.();
+          const parent = analysis.getTask(task.context.reply_to!);
+          if (!VERIFY_TOOLS.has(name) || (name === "result_read" && !recoveryEvidence(parent).results.has((input as { result_id: string }).result_id)))
+            throw new AppError("FORBIDDEN", "仅允许核对原回答的已保存依据。");
+          if (name === "analysis_review" && !usesParentEvidence(parent, input as AnalysisReview))
+            throw new AppError("ANALYSIS_REVIEW_REQUIRED", "仅能复核原回答的结果和图表。");
         },
         sourceBlocked: () => Boolean(sessionRef.current?.source_recovery) || db.snapshot().status === "unavailable",
         publishPresentation: options.presentation ? async (input, signal) => {
@@ -264,6 +285,11 @@ export class AnalysisSession {
           }
           return taskSkills.load(callId, input);
         } : undefined,
+        science: python?.science,
+        revealGroup: app.leanTools && options.workspaceList ? group => {
+          if (sessionRef.current?.status !== "running") throw new AppError("NO_ACTIVE_TASK", "Missing active task");
+          analysis.requestedGroups.add(group);
+        } : undefined,
         executeCode: python ? (toolCallId, input, signal) => {
           const task = sessionRef.current;
           if (!task || task.status !== "running") throw new AppError("NO_ACTIVE_TASK", "Python requires a running task");
@@ -296,8 +322,15 @@ export class AnalysisSession {
         noThemes: true,
         noContextFiles: true,
         systemPrompt: buildSystemPrompt(caps, app.budgets, new Set(customTools.map((tool) => tool.name)))
-          + (skills ? "\n\n" + skills.prompt : ""),
+          + (skills ? "\n\n" + skills.prompt : "")
+          + (toolRuntime.revealGroup ? "\n" + LEAN_GUIDANCE : app.compactTools ? "\nOnly tools currently declared are callable. A ready analysis_plan reveals enabled review, Python and presentation tools. Do not plan a simple lookup just to unlock tools." : ""),
         extensionFactories: [(pi) => {
+          if (app.measureTools) pi.on("before_provider_request", event => {
+            const task = sessionRef.current;
+            if (task?.status !== "running") return;
+            const footprint = toolFootprint(event.payload);
+            if (footprint) (task.tool_footprint ??= []).push(footprint);
+          });
           // Pi snapshots executable tools for a prompt. Also filter the provider's
           // declarations on every turn; the tool wrapper blocks stale/in-flight calls.
           pi.on("context_with_system", ({ messages }) => {
@@ -305,11 +338,18 @@ export class AnalysisSession {
             const pythonBlocked = python && !python.available;
             const task = sessionRef.current;
             const activeSkills = task?.status === "running" && taskSkills?.task.taskId === task.id ? taskSkills : undefined;
-            if (!sourceBlocked && !pythonBlocked && !activeSkills) return;
+            const lean = Boolean(toolRuntime.revealGroup && task);
+            const project = lean || app.compactTools;
+            const verify = task?.context?.recovery === "verify";
+            if (!sourceBlocked && !pythonBlocked && !activeSkills && !project && !verify) return;
             return { messages: messages.map(message => {
-              if (message.role === "system" && message.toolsAdded && (sourceBlocked || pythonBlocked)) {
-                return { ...message, toolsAdded: message.toolsAdded.filter(tool =>
-                  !(sourceBlocked && SOURCE_TOOLS.has(tool.name)) && !(pythonBlocked && tool.name === "execute_code")) };
+              if (message.role === "system" && message.toolsAdded && (sourceBlocked || pythonBlocked || project || verify)) {
+                const allowed = message.toolsAdded.filter(tool => !(sourceBlocked && SOURCE_TOOLS.has(tool.name))
+                  && !(pythonBlocked && tool.name === "execute_code") && (!verify || VERIFY_TOOLS.has(tool.name)));
+                return { ...message, toolsAdded: projectTools(allowed, {
+                  lean, compact: Boolean(app.compactTools), plan: task?.analysis_plan, reviewed: !!task?.analysis_review,
+                  saved: lean && analysis.savedAvailable, groups: lean ? analysis.requestedGroups : new Set<ToolGroup>(),
+                }) };
               }
               if (activeSkills && message.role === "toolResult" && message.toolName === "skill_load"
                   && (message.details as { task_id?: string } | undefined)?.task_id === task?.id) {
@@ -404,7 +444,8 @@ export class AnalysisSession {
 
   get effectiveTools() {
     const blocked = this.db.snapshot().status === "unavailable" || Boolean(this.current?.source_recovery);
-    return this.tools.filter(t => !(blocked && SOURCE_TOOLS.has(t.name)) && (t.name !== "execute_code" || this.python?.available));
+    return this.tools.filter(t => (this.current?.context?.recovery !== "verify" || VERIFY_TOOLS.has(t.name))
+      && !(blocked && SOURCE_TOOLS.has(t.name)) && (t.name !== "execute_code" || this.python?.available));
   }
 
   get isClosed(): boolean {
@@ -575,16 +616,25 @@ export class AnalysisSession {
     if (!Number.isInteger(maxTurns) || maxTurns < 1)
       throw new AppError("INVALID_INPUT", "max_turns must be a positive integer");
     if (this.queue.length >= 8) throw new AppError("TASK_QUEUE_FULL", "Too many queued tasks for this session");
-    const context = options.context;
+    let context = options.context;
+    let inheritedPlan: AnalysisPlan | undefined;
+    if (context?.recovery) {
+      if (!context.reply_to || context.target_scope || context.tables?.length) throw new AppError("INVALID_INPUT", "请选择原会话中未通过核对的回答。");
+      const parent = this.getTask(context.reply_to);
+      inheritedPlan = recoveryPlan(parent);
+      if (!inheritedPlan) throw new AppError("INVALID_INPUT", "只能对未通过数值核对的回答发起复核或重算。");
+      context = { ...context, target_scope: parent.context?.target_scope, tables: parent.context?.tables };
+    }
     if (context?.reply_to) {
       const parent = this.getTask(context.reply_to);
       if (!parent.answer?.trim() || ["queued", "running", "waiting_for_user"].includes(parent.status))
         throw new AppError("INVALID_INPUT", "请选择当前会话中已有最终回答的消息");
     }
-    const hits = this.glossary?.match(this.businessContextScope, goal);
+    const hits = this.glossary?.match(this.businessContextScope, context?.recovery ? this.getTask(context.reply_to!).goal : goal);
     const record: TaskRecord = {
       ...(hits?.length && { glossary_hits: hits }),
       ...(context && { context }),
+      ...(inheritedPlan && { analysis_plan: inheritedPlan }),
       id: TASK_ID(),
       session_id: this.id,
       goal,
@@ -615,6 +665,7 @@ export class AnalysisSession {
       throw new AppError("ANALYSIS_SCOPE_REQUIRED", "Call ask_user and wait for a scope decision before updating the locked plan.");
     const plan = { ...input, answered_at_lock: answered };
     task.analysis_plan = plan;
+    if (task.analysis_review) this.reviewFailure = "invalidated";
     this.withdrawPresentation("REVIEW_INVALIDATED");
     delete task.analysis_review;
     delete task.answer;
@@ -628,8 +679,12 @@ export class AnalysisSession {
       throw new AppError("NO_ACTIVE_TASK", "No running analysis can record evidence");
     if (task.analysis_plan?.scope_status !== "ready")
       throw new AppError("ANALYSIS_SCOPE_REQUIRED", "Record a ready plan before reviewing its evidence.");
+    if (task.context?.recovery === "recalculate" && review.status === "supported"
+      && !review.refs.some(ref => this.freshResults.has(ref.split("#")[0]!)))
+      throw new AppError("ANALYSIS_REVIEW_REQUIRED", "重算需要引用本轮新计算的结果，不能只引用旧数字。", { review_reason: "not_recalculated" });
     // A new review supersedes the one that authorized any staged view.
     this.withdrawPresentation("REVIEW_INVALIDATED");
+    this.reviewFailure = undefined;
     task.analysis_review = review;
     this.saveTask(task);
   }
@@ -752,6 +807,13 @@ export class AnalysisSession {
     this.sourceInFlight.clear();
     this.sourceRequestsInFlight.clear();
     this.sharedAssetFailure = undefined;
+    this.reviewFailure = undefined;
+    if (!resumed) {
+      this.freshResults.clear();
+      this.requestedGroups.clear();
+      this.savedAvailable = Boolean(task.context?.reply_to);
+    }
+    let repairFailure: RepairFailure | undefined;
     this.agent.setActiveToolsByName(this.effectiveTools.map(t => t.name));
     task.status = "running";
     task.started_at ??= new Date().toISOString();
@@ -834,6 +896,7 @@ export class AnalysisSession {
           : citationRepairIssue(originalAnswer, checkAnalysisAnswer(task.analysis_plan, task.analysis_review, again.text), task.analysis_review);
         // A failed repair must not cost the first complete answer.
         if (repairIssue) {
+          repairFailure = repairIssue;
           this.finalMessage = first;
           task.analysis_review = firstReview;
           this.settledAborted = false;
@@ -863,8 +926,9 @@ export class AnalysisSession {
     // The hook stages the request before Pi settles; expose it only when the tools and
     // transcript have settled, and only if no cancellation/failure won the race.
     const staged = this.stagedQuestion as StagedQuestion | undefined;
+    let results: ResultMeta[] = [];
     try {
-      const results = await this.db.listResults();
+      results = await this.db.listResults();
       task.results = [...new Set([...results.filter((result) => result.taskId === task.id).map((result) => result.id),
         ...(task.reused_results ?? [])])];
       task.business_results = results.filter(result => result.taskId === task.id && result.business && !result.error).map(result => result.id);
@@ -936,7 +1000,9 @@ export class AnalysisSession {
       } else {
         // Keep the finished answer; the console labels it as not verified instead of hiding it.
         const detail = [...answerCheck.missing.map(ref => `missing ${ref}`), ...answerCheck.extra.map(ref => `unchecked ${ref}`)].join("; ");
-        task.error = { code: "ANALYSIS_REVIEW_REQUIRED", message: [answerCheck.message, detail].filter(Boolean).join(" ") };
+        if (!repairFailure && this.maxTurns - this.turns < (answerCheck.kind === "no_review" ? 2 : 1)) repairFailure = "turn_limit";
+        task.error = { code: "ANALYSIS_REVIEW_REQUIRED", message: [answerCheck.message, detail].filter(Boolean).join(" "),
+          review: reviewProblem(answerCheck, results, repairFailure, this.reviewFailure) };
         task.answer = answerCheck.text;
       }
     } else {
@@ -1047,6 +1113,7 @@ export class AnalysisSession {
       source_recovery: task.source_recovery,
       ...(task.surface_id && { surface_id: task.surface_id }),
       artifacts: task.artifacts ?? [],
+      calculation_files: task.calculation_files,
       diagrams: task.diagrams ?? [],
     });
   }
@@ -1173,8 +1240,13 @@ export class AnalysisSession {
         const result = event.result as { content?: Array<{ type?: string; text?: string }>; details?: unknown } | undefined;
         const output = result?.content?.find((part) => part.type === "text")?.text;
         const details = result?.details as ToolDetails | undefined;
+        if (!event.isError && !details?.code && (details?.result_id || event.toolName === "workspace_list" || event.toolName === "execute_code"))
+          this.savedAvailable = true;
+        if (event.toolName === "analysis_review" && details?.code) {
+          this.reviewFailure = details.review_reason ?? "incomplete";
+        }
         if (this.app.analysisWorkspace && !event.isError && details?.cached && details.result_id
-            && (event.toolName === "query_execute" || event.toolName === "result_compute")) {
+            && (event.toolName === "query_execute" || event.toolName === "result_compute" || event.toolName === "result_transform")) {
           task.reused_results = [...new Set([...(task.reused_results ?? []), details.result_id])];
           this.saveTask(task);
         }
@@ -1202,7 +1274,16 @@ export class AnalysisSession {
           this.saveTask(task);
         }
         const python = event.toolName === "execute_code";
-        const pythonDetails = result?.details as { execution_id?: unknown; datasets?: unknown; code?: unknown } | undefined;
+        const pythonDetails = result?.details as { execution_id?: unknown; datasets?: unknown; artifacts?: CalculationFile[] } | undefined;
+        if (python && !event.isError && !details?.code && pythonDetails?.artifacts?.length) {
+          const files = task.calculation_files ??= [];
+          for (const file of pythonDetails.artifacts) {
+            if (files.some(f => f.id === file.id)) continue;
+            files.push(file);
+            if (this.app.uiEvents) this.broker.publish(task.id, "artifact_ready", { artifact_id: file.id, kind: "calculation_file" });
+          }
+          this.saveTask(task);
+        }
         this.broker.publish(task.id, "tool_finished", {
           call_id: event.toolCallId,
           tool: event.toolName,
@@ -1213,9 +1294,13 @@ export class AnalysisSession {
           summary: !python && output ? output.slice(0, 400) : undefined,
           details: python ? { execution_id: pythonDetails?.execution_id, datasets: pythonDetails?.datasets, code: details?.code } : result?.details,
         });
-        if (this.app.uiEvents && !event.isError && !details?.code) {
+        if (!event.isError && !details?.code && (this.app.uiEvents || task.context?.recovery === "recalculate")) {
           // Identifiers and counts only: the rows stay behind the authorized result endpoints.
-          for (const dataset of datasetsOf(event.toolName, details, pythonDetails)) this.broker.publish(task.id, "dataset_ready", dataset);
+          for (const dataset of datasetsOf(event.toolName, details, pythonDetails)) {
+            if (task.context?.recovery === "recalculate" && !details?.cached) this.freshResults.add(dataset.result_id);
+            if (this.app.uiEvents) this.broker.publish(task.id, "dataset_ready", dataset);
+          }
+          if (!this.app.uiEvents) break;
           const artifact = typeof chartId === "string" ? { artifact_id: chartId, kind: "chart" }
             : typeof details?.diagram_id === "string" ? { artifact_id: details.diagram_id, kind: "diagram" } : undefined;
           if (artifact) this.broker.publish(task.id, "artifact_ready", artifact);
@@ -1284,6 +1369,7 @@ export class AnalysisSession {
 }
 
 interface ToolDetails {
+  review_reason?: ReviewFailure;
   code?: string;
   chart_id?: unknown;
   diagram_id?: unknown;

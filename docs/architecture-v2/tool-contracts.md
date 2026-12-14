@@ -2,6 +2,20 @@
 
 本文件定义 v2 提议合同。已有工具由 [tools.ts](../../src/agent/tools.ts)、[analysis-tools.ts](../../src/agent/analysis-tools.ts) 和 [analysis-workflow.ts](../../src/agent/analysis-workflow.ts) 实现。服务端身份、角色、会话、任务、源资产和执行预算均由注入的可信上下文得出。
 
+## 核对失败与后续任务
+
+- SSE `task_finished` 和任务快照沿用 `ANALYSIS_REVIEW_REQUIRED`，在 `error.review` 附加 kind、missing、extra、extra_count、fields 以及可选的 reason 和 repair。额外引用只展示最多 16 项、单项最多 400 字符；字段名只来自同会话结果目录，不复制行值。界面按 1 起始的行列展示，点击后才通过原证据接口取值。自动补引不能更改原结论，失败保持 incomplete，不发布视图。
+- `POST /v1/sessions/:id/tasks` 沿用原有请求体，另可传 `context: {reply_to, recovery: "verify" | "recalculate"}`。只接受同会话已结束、口径就绪、保留正文且未通过引用复核的任务。范围从父任务解析，拒绝外加表或 scope。新任务使用原预算和最终证据门，不修改父任务。
+- verify 只向模型提供 `result_read` 与 `analysis_review`。工具调用时复查父任务的结果、图表范围和资产授权；不调用源工具，仍产生模型调用。recalculate 需要用户在界面确认，禁用本次 SQL 和结构化计算的缓存复用；supported 复核至少引用一个本轮新结果。允许只用已存明细重算，不能据此承诺源数据已刷新。证据不足时保留限制或未完成状态。修改口径走原引用追问草稿，不自动提交。
+- 普通任务开启 `DATA_AGENT_V2_COMPACT_TOOLS=1` 时，Pi 每轮在 context_with_system 按口径状态过滤尚不可执行的 analysis_review、presentation_publish、execute_code 声明。ready 后仅恢复会话原本具备且当前可用的能力。权限和可执行性仍由工具实现检查，不以模型是否看见声明为准。
+
+## 7B 工具声明与本地 SDK
+
+- `DATA_AGENT_V2_LEAN_TOOLS=1` 要求启用 Workspace，包含 COMPACT 的口径就绪限制。它只调整提供商收到的声明，不授予额外权限。关闭两项开关可恢复完整目录；verify 任务始终保持两项白名单。
+- Agent 通过现有 `session_info(tool_group="compute"|"visuals"|"management")` 按需请求工具，不带参数仍查会话。计算组也会在已有保存结果或计划就绪时出现。管理组含任务、图表及快照管理。组选择跨同一任务的澄清保留，新任务重置。源库暂停、账户权限和沙箱健康条件优先。
+- 需要视图的就绪计划先提供 `presentation_publish.dashboard` 简写，复核后才展开自定义组件树。完整服务端校验和最终答案验证不变。无须规划的简单查数不必额外加载分组。
+- HTTP 和 Pi 共用 `summarizeSavedResult`、`computeSavedResult` 和 `transformSavedResult`。精简模式下只自动复用完整非业务结果上、单表 data 的简单 count/sum/min/max/avg 查询；按原始 SQL 和 Result ID 建键，走会话 TTL、权限复核及本地 SQL Guard。部分结果、显式重算或其他 SQL 不走该缓存；命中标记 cached 和 cache_age_ms，不等同于数据刷新。
+
 ## Agent 工具
 
 | 类别 | 现有入口 | 新增或收敛方向 |
@@ -39,14 +53,14 @@ interface ExecutionResult {
   stdout?: string;
   stderr?: string;
   datasets: { alias: string; result_id: string; row_count: number; completeness: "complete" | "partial" }[];
-  artifacts: { id: string; media_type: string }[];
-  warnings: string[];
+  artifacts: { id: string; result_id: string; filename: string; format: "csv" | "json"; synthetic: boolean }[];
+  environment?: { sdk: "2"; python: string; packages: Record<string, string>; lock_sha256: string; seed: 42 };
   error?: { code: string; message: string; retryable: boolean };
 }
 ```
 
 - 严格 JSON schema 拒绝额外字段。建议初值为 64 KiB UTF-8 代码、8 个输入、8 个输出；别名匹配 `^[A-Za-z][A-Za-z0-9_]{0,31}$`，结果 ID 复用现有校验。允许空输入（如纯模拟），产物标记无源模拟并不得支持源数据结论。时间建议默认 30 秒、上限 60 秒，并取剩余任务预算最小值。
-- `execute_code` 需要 `analysis_plan` 的就绪口径，进入同一澄清门和复核失效规则。服务端对启用状态、能力、剩余资源和权限二次检查。工具输出返回有界摘要和引用，Phase 1 的 `artifacts` 是空数组。业务证据专用多粒度结果拒绝作为计算输入。无输入或含明确模拟数据的任务产出带 synthetic 标记，复核以 `limited` 和明确限制提交。
+- `execute_code` 需要 `analysis_plan` 的就绪口径，进入同一澄清门和复核失效规则。服务端对启用状态、能力、剩余资源和权限二次检查。工具输出返回有界摘要和引用，轻量镜像的 `artifacts` 是空数组；科学镜像用 `workspace.export` 声明附件，依赖版本来自独立健康探针，详见 [7A 计算附件](workspace-design.md#7a-计算附件)。业务证据专用多粒度结果拒绝作为计算输入。无输入或含明确模拟数据的任务产出带 synthetic 标记，复核以 `limited` 和明确限制提交。
 - 注册成功才对模型返回 ID。语句错误、隔离不可用、授权失败、预算超额、格式不可信、取消或超时返回稳定错误。任务取消或被关闭后不得发布迟到结果。单工具调用按 `(sessionId, taskId, toolCallId)` 幂等；重复报送同一调用不产生双倍文件或配额。
 - 现有 [sanitizeArgs](../../src/agent/runtime.ts#L1103) 只截断长字符串，`tool_started` 需要在发送前对 `execute_code` 做专项投影，仅保留语言、输入引用与代码 hash。执行正文单独保存在已授权的 Workspace 记录。错误详情、任务事件及历史投影也要施加相同的敏感字段和体积限制。
 

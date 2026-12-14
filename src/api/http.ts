@@ -479,6 +479,15 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
   app.get("/v1/sessions/:id/results", async (req, res) => {
     res.json({ results: await service.listResults(req.params.id, ownerOf(req)) });
   });
+  app.get("/v1/sessions/:id/workspace/files/:file", async (req, res) => {
+    const { file, body } = await service.calculationFile(req.params.id, req.params.file, ownerOf(req), req.ip);
+    res.setHeader("content-disposition", contentDisposition(file.filename));
+    res.setHeader("cache-control", "private, no-store");
+    res.setHeader("x-content-type-options", "nosniff");
+    res.setHeader("content-security-policy", "default-src 'none'; sandbox");
+    res.setHeader("content-type", (file.format === "csv" ? "text/csv" : "application/json") + "; charset=utf-8");
+    res.end(body);
+  });
   app.get("/v1/sessions/:id/workspace", async (req, res) => {
     const request = WorkspaceQuery.parse({
       section: req.query.section, result_id: req.query.result_id, cursor: req.query.cursor,
@@ -498,6 +507,8 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
       ? undefined
       : intParam(req.body.max_turns, config.budgets.maxTurns, 1, config.budgets.maxTurns, "max_turns");
     const context = TaskContextInput.optional().parse(req.body?.context);
+    if (context?.recovery && (context.target_scope || context.tables?.length))
+      throw new AppError("INVALID_INPUT", "复核和重算沿用原问题的范围，不接受其他表或数据库。");
     if (context?.target_scope || context?.tables?.length) {
       const allowed = new Set(session.db.catalogScopeNames());
       if ((context.target_scope && !allowed.has(context.target_scope)) || context.tables?.some(t => !allowed.has(t.schema)))
@@ -909,7 +920,7 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
       () => res.status(404).end(),
     );
   });
-  for (const file of ["composer-context.js", "chat-composer.js", "explore.js", "charts.js", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "glossary.js", "sql-library.js", "library-ui.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "answer-views.js", "business-report.js", "diagrams.js", "diagrams.css", "admin-console.js", "admin-console.css"]) {
+  for (const file of ["composer-context.js", "chat-composer.js", "chat-history.js", "review-recovery.js", "explore.js", "charts.js", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "glossary.js", "sql-library.js", "library-ui.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "answer-views.js", "business-report.js", "diagrams.js", "diagrams.css", "admin-console.js", "admin-console.css"]) {
     app.get("/" + file, (_req, res) => { void readFile(new URL(file, webRoot), "utf8").then(code => res.type(file.endsWith("css") ? "text/css" : "application/javascript").send(code), () => res.status(404).end()); });
   }
   app.get("/presentation/:file", (req, res) => {

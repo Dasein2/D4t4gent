@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { BudgetConfig } from "../config.js";
 import { AppError } from "../errors.js";
-import type { ResultStore } from "../results/store.js";
+import type { ResultStore, ResultMeta } from "../results/store.js";
+import type { CalculationFile } from "../results/batches.js";
 import { compileChart, specHash } from "./charts.js";
-import { csvDocument } from "./csv.js";
+import { csvDocument, csvLine, UTF8_BOM } from "./csv.js";
 import { resolveRef, type ResolvedRef } from "./refs.js";
 import { ArtifactStore } from "./store.js";
 import type { Artifact, ChartSpec } from "./types.js";
@@ -22,6 +23,32 @@ export class ArtifactService {
     private readonly budgets: BudgetConfig,
     private readonly maxSeries = 30,
   ) {}
+
+  /** Approved file types only. Keep decimals and integers as their lossless stored strings. */
+  async renderCalculationFile(file: CalculationFile, meta: ResultMeta, check: () => void) {
+    const csv = file.format === "csv";
+    if ((!csv && file.format !== "json") || !/^[A-Za-z][A-Za-z0-9_]{0,31}[.](csv|json)$/.test(file.filename)
+      || !file.filename.endsWith("." + file.format) || file.result_id !== meta.id)
+      throw new AppError("ARTIFACT_FAILED", "Invalid file manifest");
+    const chunks: string[] = [];
+    let bytes = 0, count = 0;
+    const append = (text: string) => {
+      bytes += Buffer.byteLength(text);
+      if (bytes > 20 * 1024 * 1024) throw new AppError("ARTIFACT_LIMIT_REACHED", "Export exceeds the download cap");
+      chunks.push(text);
+    };
+    append(csv ? UTF8_BOM + csvLine(meta.columns.map(c => c.name))
+      : JSON.stringify({ result_id: meta.id, synthetic: file.synthetic, columns: meta.columns }).slice(0, -1) + ',"rows":[');
+    for await (const row of this.results.iterateRows(meta.id)) {
+      if (count % 256 === 0) check();
+      append(csv ? csvLine(row) : (count ? "," : "") + JSON.stringify(row));
+      count++;
+    }
+    check();
+    if (count !== meta.rowCount) throw new AppError("ARTIFACT_FAILED", "Incomplete stored export");
+    if (!csv) append("]}");
+    return chunks.join("");
+  }
 
   async createChart(options: {
     sessionId: string;

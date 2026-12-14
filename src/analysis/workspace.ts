@@ -138,11 +138,14 @@ export class AnalysisWorkspace {
         id: item.id, created_at: item.created_at, label: item.name.slice(0, 120), result_id: item.result_id,
       }));
     } else if (section === "artifacts") {
-      const [charts, diagrams] = await Promise.all([
-        this.artifacts.listBySession(sessionId, true), this.diagrams.list(sessionId),
+      const [charts, diagrams, batches] = await Promise.all([
+        this.artifacts.listBySession(sessionId, true), this.diagrams.list(sessionId), this.results.batches.listBySession(sessionId),
       ]);
       const index = new Map(charts.map(item => [item.id, item]));
       entries = [
+        ...batches.flatMap(batch => (batch.files ?? []).filter(file => visible(file.result_id)).map(file => ({
+          ...file, type: "calculation_file", created_at: batch.results[0]!.meta.createdAt, execution_id: batch.id,
+        }))),
         ...charts.filter(item => visible(item.result_id)).map(item => ({
           id: item.id, created_at: item.created_at, type: "chart", label: item.title.slice(0, 100),
           result_id: item.result_id, archived: Boolean(item.archived),

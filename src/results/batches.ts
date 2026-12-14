@@ -1,11 +1,22 @@
 import { renameSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { ScienceEnvironment } from "../analysis/execution/environment.js";
 import type { ResultMeta } from "./store.js";
 
 const executionId = /^run_[a-f0-9]{22}$/;
 
+export interface CalculationFile {
+  id: string;
+  result_id: string;
+  filename: string;
+  format: "csv" | "json";
+  synthetic: boolean;
+}
+
 export interface ExecutionBatch {
+  environment?: ScienceEnvironment;
+  files?: CalculationFile[];
   id: string;
   sessionId: string;
   taskId: string;
@@ -19,7 +30,7 @@ export interface ExecutionBatch {
   stderr: string;
   results: { alias: string; meta: ResultMeta }[];
 }
-type BatchManifest = Pick<ExecutionBatch, "id" | "sessionId" | "taskId" | "results">;
+type BatchManifest = Pick<ExecutionBatch, "id" | "sessionId" | "taskId" | "results" | "files">;
 
 export class ResultBatches {
   private readonly directory: string;
@@ -51,6 +62,13 @@ export class ResultBatches {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw error;
     }
+  }
+
+  async getFile(sessionId: string, id: string): Promise<CalculationFile | undefined> {
+    if (!/^file_[a-f0-9]{24}$/.test(id)) return;
+    const batch = await this.getManifest("run_" + id.slice(5, 27));
+    if (batch?.sessionId !== sessionId) return;
+    return batch.files?.find(item => item.id === id && batch.results.some(r => r.meta.id === item.result_id));
   }
 
   async getResult(id: string): Promise<ResultMeta | undefined> {
@@ -104,9 +122,9 @@ export class ResultBatches {
         if (meta.id !== this.resultId(batch.id, index)) throw new Error("Invalid execution result ID");
         await writeFile(join(pending, meta.id + ".ndjson"), data[index]!, { flag: "wx", mode: 0o600, flush: true });
       }
-      const { id, sessionId, taskId, results, ...privateRecord } = batch;
+      const { id, sessionId, taskId, results, files, ...privateRecord } = batch;
       await writeFile(join(pending, "execution.json"), JSON.stringify(privateRecord), { flag: "wx", mode: 0o600, flush: true });
-      await writeFile(join(pending, "manifest.json"), JSON.stringify({ id, sessionId, taskId, results }), { flag: "wx", mode: 0o600, flush: true });
+      await writeFile(join(pending, "manifest.json"), JSON.stringify({ id, sessionId, taskId, results, files }), { flag: "wx", mode: 0o600, flush: true });
       // No event-loop yield between the final authority check and the directory rename.
       assertActive();
       renameSync(pending, join(this.directory, batch.id));

@@ -1,3 +1,5 @@
+import { explainReview, type ReviewProblem } from "./review-recovery.js";
+
 /** User-facing classification of why an analysis task ended without a clean answer. */
 export type TaskErrorCategory = "evidence" | "scope" | "budget" | "model" | "source" | "interrupted" | "internal";
 
@@ -5,6 +7,7 @@ export interface TaskErrorInfo {
   code: string;
   /** Technical message, kept for the details panel and support. */
   message: string;
+  review?: ReviewProblem;
   category?: TaskErrorCategory;
   title?: string;
   hint?: string;
@@ -16,7 +19,7 @@ type Entry = { category: TaskErrorCategory; title: string; hint: string; retryab
 const entry = (category: TaskErrorCategory, title: string, hint: string, retryable = true): Entry => ({ category, title, hint, retryable });
 
 const TABLE: Record<string, Entry> = {
-  ANALYSIS_REVIEW_REQUIRED: entry("evidence", "答案里的数值引用没有通过核对", "查询和计算已经完成，但答案引用的数值与复核记录不一致。已保留答案，请把其中的数值当作未逐项核对的结果；也可以重新提问，让系统再核对一次。"),
+  ANALYSIS_REVIEW_REQUIRED: entry("evidence", "答案里的数值引用没有通过核对", "这份答案尚未通过证据核对。请先查看原始依据，缺少必要数据时再按原口径重算。"),
   ANALYSIS_SCOPE_REQUIRED: entry("scope", "统计口径还没有确认", "这个问题有多种合理口径。请先回答追问，或在问题里写明口径后重试。"),
   TASK_BUDGET_EXCEEDED: entry("budget", "分析步骤已用完", "问题涉及的内容较多，在步数上限内没有写出结论。可以缩小范围，或拆成几个小问题。"),
   TASK_TIMEOUT: entry("budget", "分析超时", "分析超过了时间上限。可以缩小时间范围，或先看汇总再看明细。"),
@@ -49,8 +52,9 @@ const PREFIXES: Array<[RegExp, Entry]> = [
 ];
 
 /** Attach the category, a plain-language title and a next step to a raw task error. */
-export function describeTaskError(error: { code: string; message: string }): TaskErrorInfo {
+export function describeTaskError(error: TaskErrorInfo): TaskErrorInfo {
   const exact = Object.hasOwn(TABLE, error.code) ? TABLE[error.code] : undefined;
   const known = exact ?? PREFIXES.find(([pattern]) => pattern.test(error.code))?.[1] ?? FALLBACK;
-  return { code: error.code, message: error.message, ...known };
+  const review = error.code === "ANALYSIS_REVIEW_REQUIRED" && error.review;
+  return { code: error.code, message: error.message, ...known, ...(review && { review, ...explainReview(review) }) };
 }

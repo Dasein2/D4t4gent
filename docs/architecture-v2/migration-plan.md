@@ -32,6 +32,11 @@
 - 旧二进制读取 `revision` 大于 1 的视图返回 404，正文、证据和旧图表不受影响。事件类型是加法，旧客户端忽略未知类型。
 - 发布前检查、备份恢复、降级和雨云宿主待验证项见 [发布手册](release-runbook.md)。评测入口见 [Phase 5–6 可复跑验收](evaluation-plan.md)。
 
+## Phase 7A–7B 灰度条件
+
+- 两项能力独立验收。7A 在隔离测试节点核对固定科学镜像与全部依赖后，执行 `node --import tsx sandbox/verify-runner.ts --science`，再以获授权的 account/eval 验证双输入关联、CSV 与血缘。没有合格 runner 不得启用。
+- 7B 只在测试环境启用 Workspace 与 LEAN_TOOLS，未通过同样本、同预算、可比缓存条件的评测前不默认隐藏旧工具。比较准确率、证据、任务完成、源查询、工具次数和计价四类 token；出现供应商错误时保留失败样本。按 [发布手册](release-runbook.md) 独立回退，不涉及源库迁移。
+
 ## 上线和回滚
 
 - 新索引、元数据、持久状态使用加法迁移。Phase 1 在 ResultStore 下新增批次目录，旧文件无需迁移。回退旗标时当前版本仍可读已保存 Python 结果；旧二进制只读自己的旧结果目录。迁移前保存一致的 /data、SQLite/WAL、结果、产物及必要加密密钥并验证恢复。

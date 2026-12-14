@@ -18,8 +18,10 @@ import { ConnectionConfig } from "../../src/db/types.js";
 import { testConfig, until } from "../../tests/support.js";
 
 const PORT = 8791, CONTROL = 8792;
+const recovery = process.argv.includes("--recovery");
 const app = await testConfig();
 app.analysisWorkspace = app.presentation = app.uiEvents = true;
+app.compactTools = recovery;
 app.budgets.taskTimeoutMs = 180_000;
 app.budgets.queryTimeoutMs = 10_000;
 app.sessionTtlMs = 30 * 60_000;
@@ -63,7 +65,15 @@ const model = createServer(async (req, res) => {
   const review = { name: "analysis_review", args: { status: "supported", refs: [`${ids[0]}#row=0&col=1`, `${ids[1]}#row=0&col=2`] } };
   const publish = { name: "presentation_publish", args: view(ids[0]!, ids[1]!) };
   const answer = `华东销售额 123.4500 ${ids[0]}#row=0&col=1；门店明细 60.00 ${ids[1]}#row=0&col=2`;
-  const steps = goal.includes("分组仪表板")
+  const sales = ids.at(-1);
+  const verified = { name: "analysis_review", args: { status: "supported", refs: [sales + "#row=0&col=1"] } };
+  const checked = { content: "华东销售额为 123.4500 元（" + sales + "#row=0&col=1）。" };
+  const steps = recovery && goal.includes("Recheck the original question") ? [verified, checked]
+    : recovery && goal.includes("Recalculate the original question") ? [queries[0], verified, checked]
+    : recovery && goal.includes("核对销售额") ? [{ ...plan, args: { ...plan.args, metric: "销售额", population: "华东地区", window: "2026 年 12 月" } }, queries[0], verified,
+      { content: "华东销售额为 123.4500 元（" + sales + "#row=1&col=1）。" }]
+    : recovery ? [{ content: "销售明细中包含地区、销售额、订单数和日期。可以按地区汇总，也可以选择某一天查看门店明细。" }]
+    : goal.includes("分组仪表板")
     ? [plan, queries[0], { name: "presentation_publish", args: { dashboard: {
         result_id: ids.at(-1), title: "各地区销售额", dimension: "region", measure: "amount",
         dimension_label: "地区", measure_label: "销售额", rows: [0, 1],
@@ -95,7 +105,14 @@ app.model = { provider: "ui-test", modelId: "ui-test", api: "openai-completions"
 const service = await AnalysisService.create(app);
 const session = await service.createSession(ConnectionConfig.parse({ engine: "postgres", host: "127.0.0.1", port: Number(socket.getServerConn().split(":").at(-1)),
   database: "postgres", user: "postgres", password: "test", environment: "non_production" }), owner);
-const task = session.submit(process.argv.includes("--dashboard") ? "分组仪表板" : "区域销售与门店分析");
+if (recovery) {
+  for (const goal of ["有哪些数据？", "按地区怎么汇总？", "能看订单数吗？", "有哪些日期？", "可以继续看门店明细吗？"]) {
+    const prior = session.submit(goal);
+    await until(() => Boolean(prior.finished_at), 15_000);
+  }
+}
+const task = recovery ? session.submit("核对销售额，看看华东地区的情况", { maxTurns: 4 })
+  : session.submit(process.argv.includes("--dashboard") ? "分组仪表板" : "区域销售与门店分析");
 await until(() => Boolean(task.finished_at), 60_000);
 const server = createServer(await createHttpApp(service));
 server.listen(PORT, "127.0.0.1");

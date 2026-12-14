@@ -20,6 +20,7 @@ const Reply = z.strictObject({
   stdout: z.string().max(MAX_LOG_BYTES),
   stderr: z.string().max(MAX_LOG_BYTES),
   outputs: z.unknown(),
+  exports: z.array(z.strictObject({ alias: z.string().regex(ALIAS), format: z.enum(["csv", "json"]) })).max(4).optional(),
 });
 const Output = z.strictObject({ alias: z.string().regex(ALIAS), columns: z.unknown(), rows: z.unknown() });
 const OutputColumns = z.array(SandboxColumn);
@@ -137,6 +138,7 @@ export class DatasetAdapter {
         digest.update(line);
         rows.push(row);
       }
+      if (rows.length !== meta.rowCount) throw new AppError("RESULT_FAILED", "Saved input row count changed during import");
       inputs.push({ alias: aliases[index]!, columns, rows, result_id: meta.id, version: digest.digest("hex"),
         parents: parentResultIds(meta), synthetic: Boolean(meta.synthetic) });
     }
@@ -186,6 +188,9 @@ export class DatasetAdapter {
       return { alias, columns: columns.map(({ name, type }) => ({ name, type: storageType[type] })),
         rowCount: rows.length, preview: rows.slice(0, 5), bytes, data };
     });
-    return { status, stdout, stderr, datasets, bytes: usedBytes };
+    const exports = decoded.data.exports ?? [];
+    if (exports.some(item => !aliases.has(item.alias)) || new Set(exports.map(item => item.alias + ":" + item.format)).size !== exports.length)
+      throw new AppError("SANDBOX_OUTPUT_INVALID", "Exports must name a unique approved output and format");
+    return { status, stdout, stderr, datasets, exports, bytes: usedBytes };
   }
 }

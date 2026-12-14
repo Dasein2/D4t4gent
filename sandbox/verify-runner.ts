@@ -4,7 +4,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { HttpsSandboxManager } from "../src/analysis/execution/sandbox-manager.js";
 import type { SandboxJob } from "../src/analysis/execution/protocol.js";
 
-const manager = new HttpsSandboxManager({ owners: [], url: process.env.DATA_AGENT_PYTHON_SANDBOX_URL ?? "",
+const science = process.argv.includes("--science");
+const manager = new HttpsSandboxManager({ owners: [], science, url: process.env.DATA_AGENT_PYTHON_SANDBOX_URL ?? "",
   image: process.env.DATA_AGENT_PYTHON_SANDBOX_IMAGE ?? "", token: process.env.DATA_AGENT_PYTHON_SANDBOX_TOKEN ?? "" });
 
 const fixture: SandboxJob["inputs"] = [{
@@ -51,6 +52,45 @@ assert.deepEqual(isolation, { status: "succeeded", stdout: "isolated\n", stderr:
   { alias: "measured", columns: fixture[0]!.columns, rows: fixture[0]!.rows },
 ] });
 console.log("Isolation, lack of secret and socket access, and exact typed round-trip verified");
+
+if (science) {
+  assert.ok(manager.environment);
+  const inputs = [...fixture, { ...fixture[0]!, alias: "targets", result_id: "res_fixture0002",
+    columns: fixture[0]!.columns.slice(1, 2), rows: [["9007199254740993"]] }];
+  const run = (code: string) => manager.run(job(code, 40_000, inputs), AbortSignal.timeout(45_000)) as Promise<any>;
+  const frame = await run(`
+import pandas, polars, pyarrow, duckdb
+x = workspace.frame("sales")
+y = workspace.frame("targets")
+merged = x.merge(y, on="id", validate="one_to_one")
+schema = [("amount", "decimal"), ("id", "integer"), ("as_of", "date")]
+workspace.save_frame("joined", merged, schema=schema)
+workspace.save_frame("polars", workspace.frame("sales", engine="polars"), schema=schema)
+workspace.export("joined", "json")
+workspace.export("polars", "csv")
+`);
+  assert.equal(frame.status, "succeeded", frame.stderr);
+  assert.deepEqual(frame.outputs.map((s: any) => s.rows), [fixture[0]!.rows, fixture[0]!.rows]);
+  assert.deepEqual(frame.exports, [{ alias: "joined", format: "json" }, { alias: "polars", format: "csv" }]);
+  const code = `
+import numpy as np
+from scipy.stats import ttest_1samp
+from statsmodels.api import OLS, add_constant
+from sklearn.linear_model import LinearRegression
+x = np.arange(6, dtype=float)
+y = 2*x + 1
+slope = OLS(y, add_constant(x)).fit().params[1]
+model = LinearRegression().fit(x[:, None], y)
+t = ttest_1samp(x, 2.5).statistic
+workspace.save("fit", [[float(slope), float(model.intercept_), float(t)]], schema=[("slope","float"), ("intercept","float"), ("t","float")])
+`;
+  const fit = await run(code);
+  assert.equal(fit.status, "succeeded", fit.stderr);
+  const estimates = fit.outputs[0].rows[0];
+  for (const [i, expected] of [2, 1, 0].entries()) assert.ok(Math.abs(estimates[i] - expected) < 1e-10);
+  assert.deepEqual((await run(code)).outputs, fit.outputs);
+  console.log("Science profile: exact two-frame join, exports, inference and repeat regression passed");
+}
 
 const output = await manager.run(job(`
 workspace.save("overflow", (["x" * 16000] for _ in range(600)), schema=[("cell", "text")])

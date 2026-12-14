@@ -14,6 +14,8 @@ const protocol = "d4t4gent-python/1";
 const env = process.env;
 const image = env.SANDBOX_IMAGE ?? "";
 const token = env.SANDBOX_TOKEN ?? "";
+const science = env.SANDBOX_SCIENCE === "1";
+let environment;
 const docker = env.SANDBOX_DOCKER_BIN ?? "/usr/bin/docker";
 const socket = env.SANDBOX_DOCKER_SOCKET ?? "/var/run/docker.sock";
 const host = env.SANDBOX_LISTEN_HOST ?? "127.0.0.1";
@@ -157,8 +159,13 @@ async function probe() {
   const pinned = await control(["image", "inspect", "--format={{.Id}}", image]);
   if (pinned.stdout.trim() !== image) return false;
   const code = "import os, time\nassert os.getuid() == 65532\nassert not os.path.exists('/var/run/docker.sock')\ntime.sleep(1.2)\nprint('d4t4gent-runsc-ready')";
-  const outcome = JSON.parse(await isolatedJob(JSON.stringify({ code, inputs: [] }), 8_000, new AbortController().signal, true));
-  return outcome.status === "succeeded" && outcome.stdout.trim() === "d4t4gent-runsc-ready";
+  // Only the runner's fixed probe can supply environment metadata. Job output is untrusted.
+  const probeCode = science ? code + "\nimport json\nprint(json.dumps(workspace.environment()))" : code;
+  const outcome = JSON.parse(await isolatedJob(JSON.stringify({ code: probeCode, inputs: [] }), 8_000, new AbortController().signal, true));
+  const [marker, metadata] = outcome.stdout.trim().split("\n");
+  if (outcome.status !== "succeeded" || marker !== "d4t4gent-runsc-ready") return false;
+  environment = science ? JSON.parse(metadata) : undefined;
+  return true;
 }
 
 async function available() {
@@ -218,7 +225,7 @@ const server = createServer({
 }, async (req, res) => {
   if (!authorized(req)) return send(res, 401, { error: "unauthorized" });
   if (req.method === "GET" && req.url === "/v1/health") {
-    return await available() ? send(res, 200, { protocol, isolation: "runsc", image })
+    return await available() ? send(res, 200, { protocol, isolation: "runsc", image, environment })
       : send(res, 503, { error: "unavailable" });
   }
   if (req.method !== "POST" || req.url !== "/v1/jobs") return send(res, 404, { error: "not_found" });

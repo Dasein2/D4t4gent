@@ -97,7 +97,9 @@ for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`$
     if (last.role === "user") {
       const original = text(userMessages.at(-2));
       const repairCase = citationCases.find(entry => entry.goal === original);
-      if (latest === goal) {
+      if (latest.startsWith("Recheck the original question")) call("result_read", { result_id: evidenceRef.split("#")[0], limit: 1 });
+      else if (latest.startsWith("Recalculate the original question")) call("query_execute", { sql: correctedSql, reuse: true });
+      else if (latest === goal) {
         send({ role: "assistant", content: "先查看订单表结构和状态样例。" }, null);
         call("catalog_search", { search: "orders" });
       } else if (latest.startsWith("Continue the same analysis")) {
@@ -118,6 +120,11 @@ for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`$
         send({ role: "assistant", content: repaired }, null); send({}, "stop");
       }
       else { send({ role: "assistant", content: "已收到。" }, null); send({}, "stop"); }
+    } else if (lastTool === "result_read" && latest.startsWith("Recheck the original question")) {
+      call("analysis_review", { status: "supported", refs: [evidenceRef] });
+    } else if (lastTool === "query_execute" && latest.startsWith("Recalculate the original question")) {
+      evidenceRef = /result_id=(res_[a-z0-9]+)/.exec(text(last))?.[1] + "#row=0&col=0";
+      call("analysis_review", { status: "supported", refs: [evidenceRef] });
     } else if (lastTool === "analysis_plan" && latest === "遗漏证据校验") {
       send({ role: "assistant", content: "已收到。" }, null); send({}, "stop");
     } else if (lastTool === "catalog_search") call("object_describe", { objects: [{ name: "orders", schema: "public" }] });
@@ -220,6 +227,7 @@ for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`$
       assert.equal(skipped.status, "incomplete");
       assert.equal(skipped.error?.code, "ANALYSIS_REVIEW_REQUIRED");
       assert.equal(skipped.error.category, "evidence");
+      assert.equal(skipped.error.review?.kind, "no_review");
       assert.ok(skipped.error.title);
       assert.equal(skipped.answer, "已收到。");
       assert.ok(!service.broker.list(skipped.id).some(event => event.type === "answer_ready"));
@@ -237,6 +245,15 @@ for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`$
         assert.equal(citationTask.answer, succeeded ? withCitation() : original);
         assert.equal(service.history.getTask(citationTask.id, "alice").answer, citationTask.answer);
         assert.equal(citationTask.error?.category, succeeded ? undefined : "evidence");
+        if (!succeeded) {
+          const problem = citationTask.error!.review!;
+          assert.equal(problem.kind, "refs_mismatch");
+          assert.deepEqual(problem.missing, [evidenceRef]);
+          assert.equal(problem.fields?.[evidenceRef], "orders");
+          assert.equal(problem.repair, scenario.rejection ?? "turn_limit");
+          assert.equal(problem.extra_count, scenario.hasUncheckedRef ? 1 : 0);
+          assert.deepEqual(citationEvents.at(-1)?.data.error, citationTask.error);
+        }
         assert.equal(citationEvents.filter(event => event.data.code === "CITATION_REPAIR").length, hadBudget ? 1 : 0);
         assert.deepEqual(citationEvents.filter(event => event.type === "answer_ready").map(event => event.data.answer), succeeded ? [citationTask.answer] : []);
         assert.deepEqual(citationEvents.filter(event => event.data.code === "CITATION_REPAIR_REJECTED").map(event => event.data.reason), scenario.rejection ? [scenario.rejection] : []);
@@ -263,6 +280,27 @@ for (const engine of ["postgres", "mysql", "doris", "starrocks"] as const) it(`$
       if (text(lastUser).startsWith("Your last answer was not accepted")) continue;
       const names = body.tools.map((entry: any) => entry.function.name);
       for (const name of ["ask_user", "catalog_search", "object_describe", "data_profile", "query_execute"]) assert.ok(names.includes(name), `${name} remains available`);
+    }
+    if (planned) {
+      const parent = session.listTasks().find(item => item.goal === "修复时改了单位")!;
+      assert.throws(() => session.submit("复核", { context: { recovery: "verify", reply_to: direct.id } }), /未通过/);
+      assert.throws(() => session.submit("复核", { context: { recovery: "verify" } }), /原会话/);
+      const callsBefore = providerCalls.length, sqlBefore = sqlCalls.length;
+      const recheck = session.submit("核对已存结果", { context: { recovery: "verify", reply_to: parent.id } });
+      await until(() => !!recheck.finished_at, 15_000);
+      assert.equal(recheck.status, "succeeded", JSON.stringify(recheck.error));
+      assert.equal(sqlCalls.length, sqlBefore);
+      assert.deepEqual(recheck.analysis_review?.refs, [evidenceRef]);
+      for (const request of providerCalls.slice(callsBefore)) {
+        assert.deepEqual(request.tools.map((t: any) => t.function.name).sort(), ["analysis_review", "result_read"]);
+      }
+      const again = session.submit("按原口径重算", { context: { recovery: "recalculate", reply_to: parent.id } });
+      await until(() => !!again.finished_at, 15_000);
+      assert.equal(again.status, "succeeded", JSON.stringify(again.error));
+      assert.equal(sqlCalls.length, sqlBefore + 1);
+      assert.ok(again.results.includes(evidenceRef.split("#")[0]!));
+      assert.notDeepEqual(again.analysis_review?.refs, parent.analysis_review?.refs);
+      assert.equal(parent.status, "incomplete");
     }
   } finally {
     DbSession.open = original;

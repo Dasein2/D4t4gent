@@ -41,12 +41,16 @@ export const CHART_SLOT = 10;
 
 /** One service, one loopback model and one HTTP app over a synthetic PGlite source. */
 export async function harness(script: (turn: number, ids: string[], phase: number) => Step | Promise<Step>,
-  flags: { uiEvents?: boolean; sandbox?: { manager: SandboxManager; owners?: string[] }; owner?: string } = {}) {
+  flags: { leanTools?: boolean; compactTools?: boolean; uiEvents?: boolean; sandbox?: { manager: SandboxManager; owners?: string[]; science?: boolean }; owner?: string } = {}) {
   const app = await testConfig();
   app.analysisWorkspace = app.presentation = true;
   app.uiEvents = flags.uiEvents ?? true;
+  app.compactTools = flags.compactTools;
+  app.leanTools = flags.leanTools;
+  app.measureTools = true;
+  const declarations: Array<{ names: string[]; bytes: number }> = [];
   if (flags.sandbox) {
-    app.pythonSandbox = { owners: flags.sandbox.owners ?? [callerKey(app.apiToken)], url: "https://runner.fixture",
+    app.pythonSandbox = { science: flags.sandbox.science, owners: flags.sandbox.owners ?? [callerKey(app.apiToken)], url: "https://runner.fixture",
       token: "t".repeat(43), image: "sha256:" + "f".repeat(64) };
   }
   app.budgets.taskTimeoutMs = 20_000;
@@ -67,6 +71,8 @@ export async function harness(script: (turn: number, ids: string[], phase: numbe
     try {
     let raw = "";
     for await (const chunk of req) raw += chunk;
+    const tools = (JSON.parse(raw).tools ?? []).map((t: any) => t.function);
+    declarations.push({ names: tools.map((t: any) => t.name), bytes: Buffer.byteLength(JSON.stringify(tools.map((t: any) => t.parameters))) });
     const step = await script(turn++, ids, phase);
     const call = "name" in step ? step : undefined;
     const delta = call
@@ -114,7 +120,7 @@ export async function harness(script: (turn: number, ids: string[], phase: numbe
     return started;
   };
   return {
-    app, owner, auth, ids, run, submit,
+    app, owner, auth, ids, run, submit, declarations,
     get service() { return service!; },
     get session() { return session; },
     get base() { return base; },

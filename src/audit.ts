@@ -10,7 +10,7 @@ import { join } from "node:path";
  * "who took which rows out of here".
  */
 
-export type ExportFormat = "csv" | "excel" | "svg" | "png" | "pdf";
+export type ExportFormat = "json" | "csv" | "excel" | "svg" | "png" | "pdf";
 
 export interface ExportAuditEvent {
   format: ExportFormat;

@@ -43,7 +43,7 @@
     },
     {
       "id": "statistical-analysis",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "Choose descriptive statistics, quantify uncertainty, and report model assumptions.",
       "when": "distributions, outliers, hypothesis tests, confidence intervals, and regression.",
       "resources": [
@@ -52,6 +52,12 @@
           "file": "SKILL.md",
           "description": "Main analysis guidance",
           "sha256": "7fef09dc489b0a65ab2f67d15b617de45db031b1d8f4e435578e80af64d2fa1b"
+        },
+        {
+          "id": "science",
+          "file": "examples/science.md",
+          "description": "Science SDK: exact DataFrame joins, exports, inference and regression over saved inputs.",
+          "sha256": "704c408fc42f9bfff643bb75d3154aa2e9d571b09acfc212a1538309b21edbb8"
         },
         {
           "id": "exact-percentile",

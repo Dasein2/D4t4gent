@@ -6,13 +6,13 @@ import { sharedSourceError, sourceError } from "./source-errors.js";
 import { classifySourceRequests, observeSourceRequests, withSourceAccess, type SourceRequest } from "./source-operations.js";
 import type { SharedConnectionAccess } from "./shared-assets.js";
 import type { ResultOperation } from "../analysis/operations.js";
-import { computeSavedResult, workspaceCacheKey } from "../analysis/analytics-sdk.js";
+import { computeSavedResult, summarizeSavedResult, transformSavedResult, workspaceCacheKey } from "../analysis/analytics-sdk.js";
 import { assertWorkspaceResult } from "../analysis/workspace.js";
 import { analysisOptions } from "../analysis/options.js";
 import { TtlCache } from "../analysis/cache.js";
 import { MetadataPool } from "../analysis/pool.js";
 import { rowMasker, checkLocalSize } from "../analysis/privacy.js";
-import { localSql, ownedResult, summarize } from "../analysis/results.js";
+import { ownedResult } from "../analysis/results.js";
 import { SnapshotStore } from "../analysis/snapshots.js";
 import { reusableSql } from "../analysis/reuse.js";
 import type { AppConfig, BudgetConfig } from "../config.js";
@@ -840,20 +840,20 @@ export class DbSession {
   }
 
   async resultSummary(id: string) {
-    return summarize(this.results, await ownedResult(this.results, id, this.id), analysisOptions(this.app));
+    return summarizeSavedResult(this.results, await ownedResult(this.results, id, this.id), analysisOptions(this.app), this.localAuthorization(id));
   }
 
-  async resultSql(id: string, sql: string, allowPartial = false, taskId?: string) {
+  async resultSql(id: string, sql: string, allowPartial = false, taskId?: string, forceFresh = false) {
     const meta = await ownedResult(this.results, id, this.id);
-    return this.measure("local", () => localSql(this.results, meta, sql, analysisOptions(this.app), {
-      allowPartial, taskId, authorize: this.localAuthorization(id),
+    return this.measure("local", () => transformSavedResult(this.results, meta, sql, analysisOptions(this.app), {
+      allowPartial, taskId, reuse: !forceFresh && this.app.leanTools && this.app.analysisWorkspace, authorize: this.localAuthorization(id),
     }));
   }
 
-  async resultCompute(id: string, operation: ResultOperation, taskId?: string) {
+  async resultCompute(id: string, operation: ResultOperation, taskId?: string, forceFresh = false) {
     const meta = await ownedResult(this.results, id, this.id);
     return this.measure("local", () => computeSavedResult(this.results, meta, operation, analysisOptions(this.app), {
-      taskId, reuse: this.app.analysisWorkspace, authorize: this.localAuthorization(id),
+      taskId, reuse: !forceFresh && this.app.analysisWorkspace, authorize: this.localAuthorization(id),
     }));
   }
 
@@ -886,10 +886,10 @@ export class DbSession {
   async snapshotDrop(id: string) {
     return this.results.serializeWrite(this.id, () => this.snapshots.drop(this.id, id));
   }
-  async snapshotQuery(id: string, sql: string, taskId?: string) {
+  async snapshotQuery(id: string, sql: string, taskId?: string, forceFresh = false) {
     const snapshot = (await this.snapshots.list(this.id)).find((s) => s.id === id);
     if (!snapshot) throw new AppError("NOT_FOUND", "Snapshot not found in this session");
-    return this.resultSql(snapshot.result_id, sql, false, taskId);
+    return this.resultSql(snapshot.result_id, sql, false, taskId, forceFresh);
   }
 
   async listResults(): Promise<ResultMeta[]> {

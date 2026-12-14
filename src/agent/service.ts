@@ -3,8 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { analysisOptions } from "../analysis/options.js";
 import { AnalysisRuntime } from "../analysis/execution/runtime.js";
 import { HttpsSandboxManager, type SandboxManager } from "../analysis/execution/sandbox-manager.js";
-import { localSql, summarize, ownedResult } from "../analysis/results.js";
-import { computeSavedResult } from "../analysis/analytics-sdk.js";
+import { ownedResult } from "../analysis/results.js";
+import { computeSavedResult, summarizeSavedResult, transformSavedResult } from "../analysis/analytics-sdk.js";
 import { PresentationRuntime } from "../presentation/runtime.js";
 import { InteractionRequest } from "../presentation/interaction.js";
 import { DataBindingResolver } from "../presentation/bindings.js";
@@ -258,13 +258,14 @@ export class AnalysisService {
     try {
       await results.batches.recover();
       if (app.pythonSandbox?.owners.length) {
+        if (app.pythonSandbox.science && !app.analysisWorkspace) throw new Error("Science requires Workspace");
         const manager = options.sandboxManager ?? new HttpsSandboxManager(app.pythonSandbox);
         const limits = analysisOptions(app);
         python = new AnalysisRuntime(results, {
           ...limits,
           maxLocalRows: Math.min(limits.maxLocalRows, app.budgets.maxResultRows),
           maxLocalBytes: Math.min(limits.maxLocalBytes, app.budgets.maxResultBytes),
-        }, manager, app.pythonSandbox.image, join(app.dataDir, "audit"));
+        }, manager, app.pythonSandbox.image, join(app.dataDir, "audit"), app.pythonSandbox.science, app.budgets.maxArtifactsPerTask);
         await python.refreshHealth();
       }
     } catch {
@@ -1223,6 +1224,27 @@ export class AnalysisService {
     return this.workspace.list(sessionId, ownerKey, input);
   }
 
+  async calculationFile(sessionId: string, id: string, ownerKey: string, client?: string) {
+    if (!this.workspace) throw new AppError("FEATURE_UNSUPPORTED", "The analysis workspace is disabled");
+    this.history.getSession(sessionId, ownerKey);
+    const file = await this.results.batches.getFile(sessionId, id);
+    if (!file) throw new AppError("ARTIFACT_NOT_FOUND", "Calculation export unavailable");
+    const { lineages, recheck } = await this.workspace.authorizedLineages(sessionId, ownerKey, [file.result_id]);
+    const meta = lineages[0]![0]!;
+    if (meta.error || meta.truncated !== "none" || meta.lineage_v2?.operation !== "python")
+      throw new AppError("ARTIFACT_NOT_FOUND", "Calculation result unavailable");
+    const check = () => {
+      if (this.sessionTransitions.has(sessionId)) throw new AppError("SESSION_BUSY", "The workspace is changing");
+      recheck();
+    };
+    check();
+    const body = await this.artifacts.renderCalculationFile(file, meta, check);
+    await auditExport(this.app.dataDir, { format: file.format, object: "artifact", object_id: file.id,
+      owner_key: ownerKey, session_id: sessionId, rows: meta.rowCount, complete: true, client });
+    check();
+    return { file, body };
+  }
+
   // --------------------------------------------------------------- artifacts
 
   async listArtifacts(sessionId: string, ownerKey: string) {
@@ -1458,24 +1480,31 @@ export class AnalysisService {
     return { ref, row_index: target.row, column, value: page.rows[0]![target.column], row: page.rows[0], columns: page.columns, sql: page.sql, executed_at: page.createdAt };
   }
 
+  /** Metadata-only lookup: computation does not need a throwaway page of raw rows. */
+  private async computationSource(resultId: string, ownerKey: string) {
+    const meta = await this.results.get(resultId);
+    if (!meta) throw new AppError("RESULT_NOT_FOUND", "Saved result unavailable");
+    this.history.getSession(meta.sessionId, ownerKey);
+    if (meta.error) throw new AppError("RESULT_FAILED", "The original query did not complete successfully");
+    return meta;
+  }
+
   async computeResult(resultId: string, ownerKey: string, operation: ResultOperation) {
-    const page = await this.readResult(resultId, ownerKey, 0, 1);
-    const meta = (await this.results.get(page.id))!;
+    const meta = await this.computationSource(resultId, ownerKey);
     return computeSavedResult(this.results, meta, operation, analysisOptions(this.app), {
       reuse: this.app.analysisWorkspace, authorize: this.workspaceAuthorization(meta, ownerKey),
     });
   }
 
   async resultSummary(resultId: string, ownerKey: string) {
-    const page = await this.readResult(resultId, ownerKey, 0, 1);
-    return summarize(this.results, (await this.results.get(page.id))!, analysisOptions(this.app));
+    const meta = await this.computationSource(resultId, ownerKey);
+    return summarizeSavedResult(this.results, meta, analysisOptions(this.app), this.workspaceAuthorization(meta, ownerKey));
   }
 
   async transformResult(resultId: string, ownerKey: string, sql: string, allowPartial = false) {
-    const page = await this.readResult(resultId, ownerKey, 0, 1);
-    const meta = (await this.results.get(page.id))!;
-    return localSql(this.results, meta, sql, analysisOptions(this.app), {
-      allowPartial, authorize: this.workspaceAuthorization(meta, ownerKey),
+    const meta = await this.computationSource(resultId, ownerKey);
+    return transformSavedResult(this.results, meta, sql, analysisOptions(this.app), {
+      allowPartial, reuse: this.app.leanTools && this.app.analysisWorkspace, authorize: this.workspaceAuthorization(meta, ownerKey),
     });
   }
 

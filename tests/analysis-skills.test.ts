@@ -16,7 +16,7 @@ it("packages six versioned skills with hashed text and rejects unregistered sele
   const registry = await SkillRegistry.load();
   for (const id of ["data-analysis", "business-analysis", "statistical-analysis", "data-validation", "data-visualization", "generative-ui"]) {
     assert.match(registry.prompt, new RegExp(id));
-    assert.equal(registry.resource(id, "main").version, "1.0.0");
+    assert.equal(registry.resource(id, "main").version, id === "statistical-analysis" ? "1.1.0" : "1.0.0");
   }
   assert.ok(!SkillLoadRequest.safeParse({ id: "data-analysis", resource: "../../secret" }).success);
   assert.throws(() => registry.resource("data-analysis", "protocol"), { code: "SKILL_NOT_FOUND" });

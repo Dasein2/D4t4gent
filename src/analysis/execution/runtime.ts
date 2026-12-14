@@ -6,6 +6,7 @@ import type { ExecutionBatch } from "../../results/batches.js";
 import type { AnalysisOptions } from "../options.js";
 import { DatasetAdapter, type AssetVersion } from "./dataset-adapter.js";
 import { DEFAULT_TIMEOUT_MS, ExecuteCodeInput, MAX_CODE_BYTES, sha256 } from "./protocol.js";
+import { ScienceEnvironment } from "./environment.js";
 import type { SandboxManager } from "./sandbox-manager.js";
 
 const MAX_SESSION_EXECUTIONS = 256;
@@ -31,6 +32,8 @@ export class AnalysisRuntime {
     private readonly runner: SandboxManager,
     private readonly image: string,
     private readonly auditDir: string,
+    readonly science = false,
+    private readonly maxFiles = 12,
   ) {
     this.adapter = new DatasetAdapter(results, limits);
   }
@@ -38,7 +41,8 @@ export class AnalysisRuntime {
   get available(): boolean { return this.health.available && Date.now() - this.health.checkedAt < 15_000; }
 
   async refreshHealth(signal?: AbortSignal): Promise<boolean> {
-    this.health.available = await this.runner.healthy(signal).catch(() => false);
+    this.health.available = await this.runner.healthy(signal).catch(() => false)
+      && (!this.science || ScienceEnvironment.safeParse(this.runner.environment).success);
     this.health.checkedAt = Date.now();
     return this.health.available;
   }
@@ -92,6 +96,7 @@ export class AnalysisRuntime {
         check();
         throw new AppError("SANDBOX_UNAVAILABLE", "The isolated Python runner did not pass its health check");
       }
+      const environment = this.science ? ScienceEnvironment.parse(this.runner.environment) : undefined;
       const datasets = await this.adapter.prepare(metas, Object.keys(references), check);
       check();
       revocation = setInterval(() => {
@@ -108,11 +113,13 @@ export class AnalysisRuntime {
       };
       if (reply.status !== "succeeded") throw failures[reply.status];
 
+      if (reply.exports.length && !environment) throw new AppError("SANDBOX_OUTPUT_INVALID", "Exports require the science profile");
       const parents = datasets.map(({ alias, result_id, version }) => ({ alias, result_id, version }));
       const synthetic = datasets.length === 0 || datasets.some(dataset => dataset.synthetic);
       const durationMs = Date.now() - started;
       const batch: ExecutionBatch = {
         id: runId, sessionId: context.sessionId, taskId: context.taskId, requestHash, code, codeHash, image: this.image,
+        ...(environment && { environment }),
         startedAt: new Date(started).toISOString(), durationMs, stdout: reply.stdout, stderr: reply.stderr,
         results: reply.datasets.map((dataset, i) => {
           const meta: ResultMeta = {
@@ -128,10 +135,19 @@ export class AnalysisRuntime {
           return { alias: dataset.alias, meta };
         }),
       };
+      // Virtual attachments are immutable recipes over validated outputs, never paths or arbitrary bytes.
+      if (reply.exports.length) batch.files = reply.exports.map(({ alias, format }, index) => ({
+        id: "file_" + runId.slice(4) + index.toString(16).padStart(2, "0"),
+        result_id: batch.results.find(item => item.alias === alias)!.meta.id,
+        filename: alias + "." + format, format, synthetic,
+      }));
       await this.results.serializeWrite(context.sessionId, async () => {
         check();
         const batches = await this.results.batches.listBySession(context.sessionId);
         const usage = (await this.results.listBySession(context.sessionId)).reduce((bytes, result) => bytes + result.bytes, 0);
+        const used = batches.reduce((n, b) => n + (b.taskId === context.taskId ? b.files?.length ?? 0 : 0), 0);
+        if (this.maxFiles > 0 && used + reply.exports.length > this.maxFiles)
+          throw new AppError("ARTIFACT_LIMIT_REACHED", "Calculation file limit reached for this task");
         if (batches.length >= MAX_SESSION_EXECUTIONS || usage + reply.bytes > this.limits.maxSessionBytes) {
           throw new AppError("SANDBOX_RESOURCE_LIMIT", "Python outputs exceed the session storage budget");
         }
@@ -177,7 +193,8 @@ export class AnalysisRuntime {
         completeness: "complete" as const, lineage: meta.lineage_v2, warnings: meta.warnings,
         ...(meta.synthetic ? { synthetic: true } : {}),
       })),
-      artifacts: [],
+      ...(batch.environment && { environment: batch.environment }),
+      artifacts: batch.files ?? [],
     };
   }
 }

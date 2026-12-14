@@ -1,3 +1,4 @@
+import { ScienceEnvironment } from "./environment.js";
 import type { IncomingMessage } from "node:http";
 import { request } from "node:https";
 import { AppError } from "../../errors.js";
@@ -8,9 +9,11 @@ export interface SandboxSettings {
   url: string;
   token: string;
   image: string;
+  science?: boolean;
 }
 
 export interface SandboxManager {
+  readonly environment?: ScienceEnvironment;
   healthy(signal?: AbortSignal): Promise<boolean>;
   run(job: SandboxJob, signal: AbortSignal): Promise<unknown>;
 }
@@ -43,6 +46,7 @@ async function readJson(response: IncomingMessage, maxBytes: number): Promise<un
 
 export class HttpsSandboxManager implements SandboxManager {
   private readonly endpoint: URL;
+  environment?: ScienceEnvironment;
 
   constructor(private readonly settings: SandboxSettings) {
     const endpoint = new URL(settings.url);
@@ -58,8 +62,12 @@ export class HttpsSandboxManager implements SandboxManager {
     try {
       const deadline = AbortSignal.timeout(HEALTH_TIMEOUT_MS);
       const response = await this.request("/v1/health", signal ? AbortSignal.any([signal, deadline]) : deadline);
-      const status = await readJson(response, 4096) as { protocol?: string; isolation?: string; image?: string };
-      return response.statusCode === 200 && status.protocol === SANDBOX_PROTOCOL && status.isolation === "runsc" && status.image === this.settings.image;
+      const status = await readJson(response, 4096) as { protocol?: string; isolation?: string; image?: string; environment?: unknown };
+      if (response.statusCode !== 200 || status.protocol !== SANDBOX_PROTOCOL || status.isolation !== "runsc" || status.image !== this.settings.image) return false;
+      const environment = ScienceEnvironment.safeParse(status.environment);
+      if (this.settings.science && !environment.success) return false;
+      this.environment = environment.data;
+      return true;
     } catch {
       return false;
     }

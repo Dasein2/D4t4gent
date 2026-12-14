@@ -88,21 +88,21 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
             const page = await runtime.db.readResult(result.id, result.row, 1);
             if (page.offset !== result.row || !page.rows[0] || result.column >= page.columns.length ||
                 result.column >= page.rows[0].length)
-              throw new AppError("ANALYSIS_REVIEW_REQUIRED", `Result cell is unavailable: ${ref}`);
+              throw new AppError("ANALYSIS_REVIEW_REQUIRED", `Result cell is unavailable: ${ref}`, { review_reason: "cell_missing" });
             if (status === "supported" && page.truncated !== "none")
-              throw new AppError("ANALYSIS_REVIEW_REQUIRED", "A cropped result can only support a limited finding about its retained rows.");
+              throw new AppError("ANALYSIS_REVIEW_REQUIRED", "A cropped result can only support a limited finding about its retained rows.", { review_reason: "truncated" });
             if (status === "supported" && page.synthetic)
-              throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Synthetic results require a limited finding that discloses the simulation.");
+              throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Synthetic results require a limited finding that discloses the simulation.", { review_reason: "synthetic" });
             continue;
           }
           const target = parseArtifactRef(ref);
-          if (!target) throw new AppError("ANALYSIS_REVIEW_REQUIRED", `Use an exact saved value ref: ${ref}`);
+          if (!target) throw new AppError("ANALYSIS_REVIEW_REQUIRED", `Use an exact saved value ref: ${ref}`, { review_reason: "invalid_ref" });
           const artifact = await runtime.artifacts.ownedBy(target.artifactId, runtime.db.id);
           if (status === "supported" && artifact.source.synthetic)
-            throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Synthetic charts require a limited finding that discloses the simulation.");
+            throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Synthetic charts require a limited finding that discloses the simulation.", { review_reason: "synthetic" });
           const cell = runtime.artifacts.resolve(ref, artifact);
           if (!cell || (cell.row_index === null && status !== "limited"))
-            throw new AppError("ANALYSIS_REVIEW_REQUIRED", `Chart cell is missing: ${ref}`);
+            throw new AppError("ANALYSIS_REVIEW_REQUIRED", `Chart cell is missing: ${ref}`, { review_reason: "cell_missing" });
         }
         const review = { status, refs, limitations };
         runtime.setAnalysisReview(review);

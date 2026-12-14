@@ -9,6 +9,10 @@
 - 每条正文上限 12 KiB、每个任务最多 3 个不同资源及 24 KiB 正文。测试验证加载成功、哈希不符、未知 ID、路径参数拒绝和预算用尽。实际 provider token 按现有任务 usage 记录，字节预算与 token 使用量分别统计。
 - 记录 task/session、版本、来源资源、字节数和授权结果。不把业务文档、上传内容、数据库注释或术语推广为高信任指导。Skills 不能修改工具名单、预算、数据权限或证据规则。
 
+## 7A 统计分析资源
+
+statistical-analysis 1.1.0 新增 [science](../../skills/statistical-analysis/examples/science.md)，展示 DataFrame 连接校验、缺失值处理、推断与回归。只有明确提供 Science SDK 的会话才能采用示例，按需读取不执行。注册表摘要改变时已有会话沿用原版本不匹配回退规则。
+
 ## 首批内容
 
 | Skill | 迁移范围与边界 |

@@ -2,6 +2,28 @@
 
 本地分支 `codex/d4t4gent-v2` 从 `63e1f55` 创建。Phase 0 交付源码现状、目标架构、工具合同、工作空间、沙箱、Skills、展示协议、迁移、评测和回环 [baseline.ts](baseline.ts)。导航起点为 [现状](current-state.md) 和 [目标架构](architecture.md)。
 
+## Phase 7B 按任务提供工具与真实模型小样本对照
+
+- 新增 [工具声明策略](../../src/agent/tool-profile.ts) 和 [专项测试](../../tests/tool-profile.test.ts)。Pi 只在现有授权目录里筛选声明，按任务状态和 Agent 请求提供计算、展示、管理组。保留所有旧工具和 HTTP 入口，默认不切换。只复核仍仅开放读结果与复核。
+- [Analytics SDK](../../src/analysis/analytics-sdk.ts) 统一摘要、结构化计算与 SQL 转换。HTTP、会话工具和快照可复用同一完整结果上的简单本地聚合；明确重算不命中旧结果。无新增源库执行路径。
+- [真实模型小样本](evaluation-plan.md#phase-7b-真实模型小样本)：首轮 27→12 个声明，参数 22,784→6,234 字节。完整组和精简组均有 HTTP 400，未提供有效计价，不能据此推广或下线旧工具。计量只保存工具数量、字节和输出上限，不保存提供商请求体。
+- 验证：应用与评测/runner 脚本类型检查、独立目录构建通过。首次回归两个测试文件异常退出，原因未定；单独复跑 17/17，再串行全量 473/473 通过。本地 PGlite 集成 11 通过、1 跳过，MySQL 未运行。参考驱动 legacy 与 v2 各 11 项通过，v2 科学计算跳过；显式要求科学环境时验证了缺少 runner 会非零退出。
+- 当前可在测试环境单独试用 LEAN_TOOLS。生产启用仍需 7A 目标机隔离和资源验收、7B 多轮模型稳定性和计价对照。没有推送或生产部署。下方早期记录按阶段保留。
+
+## Phase 7A 科学计算与结果附件
+
+- 保留 minimal 和 workspace.load/save。新增 [science 镜像与运行说明](../../sandbox/README.md)、锁文件、独立探针环境校验、DataFrame 接口和统计分析 Skill 1.1.0。虚拟附件只引用本批已保存数据，在工作空间按权限重新绑定并下载，不复制原始行到事件。新增 --science 回环双输入对照路径，不可用时明确失败或标记跳过。
+- 通过：npm run check、独立严格检查评测脚本/runner 验收脚本、runner 语法检查、Python 语法编译、Linux 3.12 的 17 项锁文件解析（仅 dry-run）。已有 42 项相关测试和新增 3 项科学计算测试均通过。PGlite 11 通过，真实 PG 取消跳过，未配置 MySQL。模拟 runner 验证双父血缘、导出审计、原子发布、恢复与权限，不能代表真实运行器验收。
+- 环境限制：Docker daemon 不可用，无已配置的 runsc 服务。未构建科学镜像，未在宿主机执行模型生成的 Python；真实统计、资源和隔离实测仍是发布前置条件。可继续 7B 的工具与 SDK 验证，不能开启生产科学计算。
+
+## 2026-12-14 引用核对、会话导航与 Phase 7B 首轮
+
+- 沿用 Pi、Express、原生工作台及 Lit，没有迁移 React。新增 [核对诊断](../../src/agent/review-recovery.ts)、[行动卡片](../../web/review-recovery.js)、[对话导航](../../web/chat-history.js)。终态和历史都展示漏引/未核对的行列、口径、可用的源证据和自动修复失败原因。旧任务可用原计划、复核和正文重新推导差异；不根据引用差异断言数字错误。
+- 本地复核只允许读取和复核原回答已保存的依据；确认重算继承原口径、强制新查询或新计算结果才能给出 supported 复核；修改口径只创建草稿。旧回答不覆盖，仍保留 incomplete。详见 [合同](tool-contracts.md)。
+- 初步工具减负：新增默认关闭的 DATA_AGENT_V2_COMPACT_TOOLS。复用现有工具，未删除或废弃任何入口。回环 Pi 实际请求（Workspace + Presentation，无 Python、无 Skills）：计划就绪前 24 个工具、14,481 B，就绪后 26 个、22,468 B。只核对时仅 2 个。未测真实模型 token。
+- 验证：类型检查、独立输出目录 TypeScript 编译和展示打包通过。串行回归 467/467，含 [恢复与工具契约](../../tests/review-recovery.test.ts)、跨账户、历史恢复及 [真实 Pi 回环](../../tests/grounded-clarification.test.ts)。PGlite 集成 11 通过，真实 PG 取消 1 跳过，MySQL 组未运行。参考驱动开精简模式 legacy 和 v2 各 11 项通过，v2 多数据集未运行。浏览器合成数据验证预览、点击定位、查看原始行、复核、确认重算、修改口径草稿和 390px 窄屏。
+- 未结项：7A 科学计算镜像、DataFrame、文件产物及真实隔离验收；7B 正式模型成本和旧工具迁移；7C 独立持久 Surface、跨轮编辑、下钻及多参数模拟；7D 真实模型全矩阵、首绘、真实数据库、目标机及恢复演练。本轮未部署。
+
 ## 遗留脚本路径修复与回归
 
 - 将原放在 `docs/scripts/`、但 package scripts、Docker Compose、测试和文档均按仓库根目录 `scripts/` 引用的脚本整体迁回 `scripts/`，保持 `seed/` 与 `doris-pilot/` 等目录结构和脚本相对导入。

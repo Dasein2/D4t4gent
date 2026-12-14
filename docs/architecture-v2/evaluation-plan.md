@@ -2,6 +2,29 @@
 
 用三层证据做新旧架构对照。第一层是冻结真值/安全回归，第二层是脚本化 Pi provider + PGlite，第三层是固定真实模型 + 同一份合成数据。第一、二层适合作为回归，第三层用于评估 Agent 自行选路、真实 token 和响应时间。真实环境的资源与浏览器首绘各自独立量化。
 
+## Phase 7B 真实模型小样本
+
+同一 Pi 渠道 deepseek-v4.1-flash-1017，medium，输出上限 4096，16 轮、20 次查询预算、180 秒。两组都是 v2，均启用 Workspace、Skills、Presentation 和 UI_EVENTS，未运行 Python。对照组不开工具精简，实验组只加 --lean-tools。先前未固定输出上限的探测和联调不计入下表。只使用合成 PGlite 数据。
+
+| 场景 | 组别 | 结果 | input / cacheRead / output | 工具 / 源 SELECT | 执行 ms |
+| --- | --- | --- | --- | --- | --- |
+| 单指标 1 | 完整 | 通过 | 14839 / 14720 / 245 | 2 / 1 | 19781 |
+| 单指标 2 | 完整 | HTTP 400 | 无用量回执 | 0 / 0 | 8072 |
+| 单指标 1 | 精简 | 通过 | 12606 / 6144 / 122 | 1 / 1 | 14811 |
+| 单指标 2 | 精简 | 通过 | 8509 / 10240 / 128 | 1 / 1 | 10785 |
+| 仪表板 | 完整 | 通过 | 11626 / 103168 / 1605 | 7 / 2 | 118827 |
+| 仪表板 | 精简 | HTTP 400 | 5306 / 21376 / 613（部分） | 4 / 0 | 40801 |
+
+可用回执的 cacheWrite 均为 0。首轮工具数 27→12，参数 JSON 22,784→6,234 B（减少 72.64%），含包装声明 32,342→10,287 B。只比较同一轮声明，后续工具集会变化。两组均有失败，不能把失败任务的低用量当作节省；SDK 未提供有效价格，不能把 0 解释为免费。样本不足以判断稳定性或生产成本。原始任务正文和请求不纳入版本库。
+
+复跑：指定 `--driver model --variant v2 --case single-metric --repeat 2 --thinking medium --max-output-tokens 4096 --pi-provider <provider> --pi-model <model> --output <独立文件>`，第二组追加 `--lean-tools`，另测 dashboard。只使用已授权的测试渠道。离线执行 `node --import tsx docs/architecture-v2/evaluate-v2.ts --driver reference --variant both --lean-tools` 不测真实 token。没有隔离 runner 时 v2 多数据集为跳过，不计入完成率。
+
+## 复核与工具精简对照
+
+- `node --import tsx --test tests/review-recovery.test.ts tests/grounded-clarification.test.ts`：回环模型捕获 Pi 声明、校验作用域与重复使用旧结果的拒绝路径。统计的是工具参数 JSON 的 UTF-8 大小，不含描述和提供商封装。
+- `node --import tsx docs/architecture-v2/browser-fixture.ts --recovery`：启动合成销售会话，观察第六问里的错行引用。检查两条来源、复核、取消/确认重算、修改口径草稿、侧栏定位及移动端预览。书签只标记当前打开的对话，不持久化。
+- `node --import tsx docs/architecture-v2/evaluate-v2.ts --driver reference --variant both --compact-tools`：只给 v2 开启精简。对比时另跑同版去掉该开关，指定不同的 `--output`。真实模型需授权渠道并用相同模型、数据、预算和 thinking；记录 SDK 报告的 cost（不等同供应商账单）。legacy 不启用 Python；v2 需显式授权评测账户 account/eval 并配置已验收的 runner。参考驱动加 --science 将运行两个独立查询、Python 本地关联、结果逐行核对和 CSV 回执检查，缺少 runner 时非零退出。多数据集任务缺少成功的 Python 执行不能通过验收。
+
 ## 可复跑的离线基线
 
 从项目根运行 `node --import tsx docs/architecture-v2/baseline.ts`。脚本用临时目录和两个回环端口启动 PGlite 与本地 provider，不加载项目环境文件、连接生产源库或调用外部模型。它记录真实 Pi 工具定义，执行结果存储、图表、复核和跨轮复用，验证每轮主结论的精确单元格及跨 owner 拒绝。执行与类型检查结果见 [progress.md](progress.md)。
@@ -98,7 +121,7 @@
 - `node --import tsx --test tests/security-phase6.test.ts` 覆盖跨账户、越权 Result ID、沙箱信封与 runner 参数、代码/输入/并发/输出/存储上限、取消、惰性数据、渲染器静态约束、部署文件、runner 故障下的健康。
 - `node --import tsx docs/architecture-v2/browser-fixture.ts` 启动脚本化回环模型、PGlite 和真实控制台（8791），控制端口 8792，用于浏览器验收。
 - `node --import tsx docs/architecture-v2/evaluate-v2.ts --plan-only` 打印 12 个场景、真值和可用变体，不连接模型。
-- `node --import tsx docs/architecture-v2/evaluate-v2.ts --driver reference --variant both` 用脚本化参考驱动跑完整矩阵。`--driver model [--pi-provider … --pi-model …]` 用已配置的真实模型做同样的对照，`--repeat` 多次采样，`--case` 选单个场景。
+- `node --import tsx docs/architecture-v2/evaluate-v2.ts --driver reference --variant both` 用脚本化参考驱动跑支持的场景。`--driver model [--pi-provider … --pi-model …]` 用已配置的真实模型做同样的对照，`--repeat` 多次采样，`--case` 选单个场景。
 
 ### 场景矩阵
 
@@ -106,7 +129,7 @@
 | --- | --- | --- | --- |
 | 单指标查询 | 一行一单的计数，不追问、不制图 | 支持 | 支持 |
 | 多表关联分析 | 三表关联，明细拆分不重复计入 | 支持 | 支持 |
-| 多数据集本地计算 | 两个来源取数后在本地关联 | 参考驱动在源端完成并记录 | 需要隔离 runner 或真实模型 |
+| 多数据集本地计算 | 两个来源取数后在本地关联 | 参考驱动在源端完成并记录 | 参考驱动加 --science 或真实模型；均需授权的科学计算 runner |
 | 描述性统计分析 | 订单数、中位数、P90 | 支持 | 支持 |
 | 留存与漏斗分析 | 去重阶段用户数与次日留存 | 支持 | 支持 |
 | 异常检测 | 均值加两倍总体标准差 | 支持 | 支持 |

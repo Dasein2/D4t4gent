@@ -1096,6 +1096,8 @@ import { createBusinessReports } from "/business-report.js";
 import { initAssets, sessionTitle } from "/assets.js";
 import { initComposerContext } from "/composer-context.js";
 import { initChatComposer } from "/chat-composer.js";
+import { initChatHistory } from "/chat-history.js";
+import { attachReviewRecovery } from "/review-recovery.js";
 const $ = (id) => document.getElementById(id);
 const state = {
   token: sessionStorage.getItem("data-agent-token") || "",
@@ -1273,6 +1275,7 @@ const composer = initChatComposer({ api, state, context: composerContext, applyS
     void loadHistory();
   },
 });
+initChatHistory($("messages"));
 $("btnResumeModel").onclick = () => composer.openModelPicker();
 
 function reportResumeModelError(error) {
@@ -2691,7 +2694,29 @@ function renderBlocks(source, inline) {
 }
 
 $("btnSend").onclick = async () => {
-  const goal = $("goal").value.trim();
+  return sendAnalysis($("goal").value.trim());
+};
+
+/** Use the normal task stream, without sending or clearing an unrelated draft or quote. */
+function recoverReview(task, mode) {
+  if (!state.sessionReady) return "请先点击会话顶部的「恢复分析」，再回来选择方案。";
+  if (pendingSessionId || submittingTask || state.taskId || $("btnSend").disabled) return "当前会话正忙，请等本轮结束后再试。";
+  if (task.session_id !== state.sessionId) return "请返回问题所在的会话。";
+  if (mode === "edit") {
+    if ($("goal").value.trim() || composerContext.request()?.reply_to) return "输入框中已有草稿或引用，请先处理后再修改口径。";
+    const focus = composer.draft([task.goal, "请按以下新口径重新分析："].filter(Boolean).join("\n"));
+    if (typeof focus !== "function") return focus;
+    composerContext.setQuote(task.id, task.answer);
+    focus();
+    return;
+  }
+  const goal = mode === "verify" ? "只核对这条回答的已存结果，逐项列出依据和无法确认的数值。"
+    : "请按原问题的统计口径重新计算，核对证据，并说明与原回答的差异。";
+  void sendAnalysis(goal, { mode, task });
+  $("messages").scrollTop = $("messages").scrollHeight;
+}
+
+async function sendAnalysis(goal, recovery) {
   const id = state.sessionId;
   if (!goal || !id || pendingSessionId || submittingTask || $("btnSend").disabled) return;
   if (state.pendingQuestion) {
@@ -2701,13 +2726,13 @@ $("btnSend").onclick = async () => {
     return;
   }
   if (!state.sessionReady || state.taskId) return;
-  const taskContext = composerContext.request();
-  const selections = composerContext.take();
+  const taskContext = recovery ? { reply_to: recovery.task.id, recovery: recovery.mode } : composerContext.request();
+  const selections = recovery ? { quote: { text: recovery.task.answer } } : composerContext.take();
   submittingTask = true;
   composer.setSubmitting(true);
   const userBody = addMessage("user", { text: goal });
   composer.showReplyLabel(userBody, selections.quote?.text);
-  composer.sent();
+  if (!recovery) composer.sent();
   state.assistantEl = null;
   state.textNode = null;
   state.segmentText = "";
@@ -2747,7 +2772,7 @@ $("btnSend").onclick = async () => {
     if (state.sessionId !== id || state.assistantEl !== submissionHost) return;
     $("btnCancel").disabled = true;
     userBody.closest(".msg").classList.add("send-failed");
-    if (!$("goal").value) { $("goal").value = goal; composerContext.restore(selections); composer.resize(); }
+    if (!recovery && !$("goal").value) { $("goal").value = goal; composerContext.restore(selections); composer.resize(); }
     state.progress?.failSubmission();
     state.assistantEl.append(statusNote("任务创建失败: " + (error.message || error), "error"));
     $("taskPill").textContent = "提交失败";
@@ -2755,7 +2780,7 @@ $("btnSend").onclick = async () => {
     submittingTask = false;
     composer.setSubmitting(false);
   }
-};
+}
 
 function streamTask(taskId) {
   state.streamAbort?.abort();
@@ -2922,6 +2947,10 @@ function handleClarificationAnswer(data, taskId) {
   composer.update();
 }
 
+function calculationDownload(sessionId) {
+  return file => downloadFile("/v1/sessions/" + encodeURIComponent(sessionId) + "/workspace/files/" + encodeURIComponent(file.id), file.filename);
+}
+
 function showAnswer(source, status = "succeeded", error, finalized = false) {
   if (!source?.trim()) return;
   ensureAssistant();
@@ -3066,6 +3095,7 @@ function handleEvent(event) {
       attachResultEvidence(state.assistantEl, data.results, openResult, {
         glossaryHits: data.glossary_hits ?? state.taskMeta?.glossary_hits, saveResult: evidence && (resultId => evidence({ resultId })),
         plan: data.analysis_plan, review: data.analysis_review,
+        files: data.calculation_files, download: data.calculation_files?.length && calculationDownload(state.sessionId),
       });
       if (data.surface_id) void showPresentation(state.assistantEl, { ...data, id: event.task_id || state.taskId }, null);
       else clearPresentation(state.assistantEl);
@@ -3074,7 +3104,8 @@ function handleEvent(event) {
         for (const artifactId of data.artifacts) void renderArtifactInto(state.assistantEl, artifactId);
       }
       for (const resultId of data.business_results ?? []) void renderBusinessReport(state.assistantEl, resultId);
-      if (data.error) state.assistantEl.appendChild(taskErrorNote(data.error));
+      if (data.error) state.assistantEl.appendChild(taskErrorNote(data.error, { ...state.taskMeta, ...data,
+        session_id: state.sessionId, id: event.task_id || state.taskId }));
       state.activity.finish(data, { answerOutside: Boolean(trailingAnswer) });
       state.finishedTaskId = event.task_id || state.taskId;
       state.taskId = null;
@@ -3122,7 +3153,7 @@ function statusNote(text, tone) {
 }
 
 /** Classified task error: a plain-language title and next step first, the raw code and message folded away. */
-function taskErrorNote(error) {
+function taskErrorNote(error, task) {
   const box = document.createElement("div");
   box.className = "task-error" + (["evidence", "interrupted"].includes(error.category) ? " warn" : "");
   box.setAttribute("role", "alert");
@@ -3137,7 +3168,9 @@ function taskErrorNote(error) {
   const summary = document.createElement("summary");
   summary.textContent = "技术详情";
   details.append(summary, statusNote(error.code + ": " + error.message));
-  box.append(title, hint, details);
+  box.append(title, hint);
+  if (error.code === "ANALYSIS_REVIEW_REQUIRED" && task) attachReviewRecovery(box, task, { openRef, recover: recoverReview });
+  box.append(details);
   return box;
 }
 
@@ -3853,10 +3886,11 @@ function showSession(session, tasks) {
     attachResultEvidence(body, task.results, openResult, {
       glossaryHits: task.glossary_hits, saveResult: resultId => evidence({ resultId }),
       plan: task.analysis_plan, review: task.analysis_review,
+      files: task.calculation_files, download: task.calculation_files?.length && calculationDownload(session.session_id),
     });
     if (task.surface_id) pendingFigures.push(showPresentation(body, task));
     diagrams.attachTask(body, task);
-    if (task.error) body.append(taskErrorNote(task.error));
+    if (task.error) body.append(taskErrorNote(task.error, task));
     for (const artifactId of task.artifacts || []) {
       pendingFigures.push(renderArtifactInto(body, artifactId, { followBottom: Boolean(session.current_task_id) }));
     }

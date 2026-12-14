@@ -32,7 +32,7 @@ export function renderAnswer(node, source, { renderMarkdown, renderView, status 
   node.className = "text final";
   if (status !== "succeeded") {
     const label = document.createElement("p"); label.className = "answer-partial";
-    label.textContent = error?.code === "ANALYSIS_REVIEW_REQUIRED" ? "未通过数值核对 · 以下数值引用未逐项核对，请谨慎使用" : "未完成的分析 · 以下内容可能不完整"; node.append(label);
+    label.textContent = error?.code === "ANALYSIS_REVIEW_REQUIRED" ? "以下数值尚未核实，请查看回答末尾的核对说明。" : "未完成的分析 · 以下内容可能不完整"; node.append(label);
   }
   if (parts.answer) {
     const prose = document.createElement("div"); prose.className = "answer-prose";
@@ -69,7 +69,23 @@ function saveSqlButton(action) {
   return button;
 }
 
-export function attachResultEvidence(host, resultIds, openResult, { glossaryHits, saveResult, plan, review } = {}) {
+export function attachResultEvidence(host, resultIds, openResult, { glossaryHits, saveResult, plan, review, files, download } = {}) {
+  if (files?.length && download && !host.querySelector(".calculation-files")) {
+    const group = document.createElement("div"); group.className = "calculation-files evidence-results";
+    for (const file of files) {
+      const button = document.createElement("button"); button.type = "button"; button.className = "evidence-action";
+      const label = (file.synthetic ? "下载模拟结果 · " : "下载计算结果 · ") + file.filename;
+      button.textContent = label;
+      button.onclick = async () => {
+        button.disabled = true;
+        try { await download(file); button.textContent = label; }
+        catch { button.textContent = "下载失败，请检查会话授权后重试 · " + file.filename; }
+        finally { button.disabled = false; }
+      };
+      group.append(button);
+    }
+    host.append(group);
+  }
   if ((!resultIds?.length && !glossaryHits?.length && !plan) || host.querySelector(".task-result-evidence")) return;
   const details = document.createElement("details"); details.className = "task-result-evidence";
   const summary = document.createElement("summary");

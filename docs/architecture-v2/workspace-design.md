@@ -2,6 +2,10 @@
 
 沿用 [ResultStore](../../src/results/store.ts) 的 Result ID、分页和历史读取，扩展 [SnapshotStore](../../src/analysis/snapshots.ts) 和 [ArtifactStore](../../src/artifacts/store.ts) 的注册视图。原 [DbSession](../../src/db/session.ts) 的数据库内 workspace 是受控源侧对象。本设计的 workspace 用于现有会话的分析结果。
 
+## 7A 计算附件
+
+执行批次 manifest 可选 files 仅含服务生成的 file_id、格式、文件名、synthetic 和本批 result_id。无额外原始数据副本；旧批次无此字段。环境版本与代码留在私有 execution.json。workspace_list(section=artifacts) 可发现，task_finished.calculation_files 与历史展示下载。GET /v1/sessions/:id/workspace/files/:file 经同会话授权、完整血缘、共享版本重检后返回 CSV（原公式防护）或 JSON（数值精度按存储保留）。下载体积上限 20 MiB；只以附件返回，不执行脚本，走原导出审计。清会话同步移除批次。关闭 Workspace 不再允许下载，回退前备份整个结果目录。
+
 ## 数据与版本
 
 | 对象 | 逻辑键与内容 | 生命周期 |

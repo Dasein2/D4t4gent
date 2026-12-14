@@ -8,6 +8,8 @@ import type { TaskRecord } from "./runtime.js";
 import type { TaskEvent } from "./events.js";
 import { AppError } from "../errors.js";
 import { describeTaskError } from "./task-errors.js";
+import { checkAnalysisAnswer } from "./analysis-workflow.js";
+import { reviewProblem } from "./review-recovery.js";
 
 export interface HistoricalSession {
   owner: string;
@@ -46,6 +48,11 @@ export class HistoryStore {
     this.load("tasks", (record) => {
       if (!record?.owner || !/^task_[a-z0-9]+$/.test(record.task?.id ?? "")) return;
       const task = record.task as TaskRecord;
+      // Upgrade old failed answers in memory using the same gate, not a parse of the English message.
+      if (task.error?.code === "ANALYSIS_REVIEW_REQUIRED" && !task.error.review && task.answer && task.analysis_plan) {
+        const check = checkAnalysisAnswer(task.analysis_plan, task.analysis_review, task.answer);
+        if (!check.ok && check.kind !== "scope") task.error = describeTaskError({ ...task.error, review: reviewProblem(check) });
+      }
       if (task.error && (!task.error.category || !task.error.title)) task.error = describeTaskError(task.error);
       this.tasks.set(task.id, record);
       const events = this.listEvents(task.id);
@@ -76,7 +83,7 @@ export class HistoryStore {
         const seq = (events.at(-1)?.seq ?? 0) + 1;
         this.appendEvent({ seq, id: `${task.id}:${seq}`, task_id: task.id, type: "task_finished", at: task.finished_at ?? new Date().toISOString(),
           data: { status: task.status, surface_id: task.surface_id, answer: task.answer ?? "", error: task.error ?? null, duration_ms: task.execution_ms,
-            waiting_ms: task.waiting_ms, clarifications: task.clarifications, glossary_hits: task.glossary_hits, results: task.results, business_results: task.business_results, operations: task.operations, source_requests: task.source_requests, source_recovery: task.source_recovery } });
+            waiting_ms: task.waiting_ms, clarifications: task.clarifications, glossary_hits: task.glossary_hits, results: task.results, calculation_files: task.calculation_files, business_results: task.business_results, operations: task.operations, source_requests: task.source_requests, source_recovery: task.source_recovery } });
       }
     });
     for (const [id, record] of this.sessions) {

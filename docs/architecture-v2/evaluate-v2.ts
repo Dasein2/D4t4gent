@@ -30,6 +30,9 @@ const driver = arg("--driver") ?? "model";
 const variantArg = arg("--variant") ?? "both";
 const caseArg = arg("--case");
 const repeat = Number(arg("--repeat") ?? 1);
+const outputBudget = Number(arg("--max-output-tokens") ?? 0);
+if (process.argv.includes("--max-output-tokens") && (!Number.isInteger(outputBudget) || outputBudget < 256 || outputBudget > 16384))
+  throw new Error("--max-output-tokens must be an integer between 256 and 16384");
 const output = arg("--output") ?? ".tmp/evaluate-v2.json";
 const planOnly = process.argv.includes("--plan-only");
 const piProvider = arg("--pi-provider"), piModel = arg("--pi-model"), thinking = arg("--thinking");
@@ -49,8 +52,8 @@ interface Scenario {
   oracle: string[];
   tolerance?: number;
   variants: Variant[];
-  /** Variants the scripted driver can run offline. */
-  referenceVariants?: Variant[];
+  /** Only the isolated science profile can execute the two-parent variant. */
+  requiresScience?: boolean;
   view?: "surface" | "artifacts" | "diagram" | "none";
   interaction?: { component: string; percent: number };
   /** `tool` is this turn's tool results; `ctx` carries the goal, this turn's tool arguments and the last committed result. */
@@ -97,9 +100,10 @@ INSERT INTO public.ad_spend VALUES ('2026-04-01',100.00,260.00),('2026-04-02',20
 
 const db = await PGlite.create();
 await db.exec(FIXTURE);
-const one = async (sql: string, ...names: string[]) => {
-  const row = (await db.query<Record<string, unknown>>(sql)).rows[0]!;
-  return names.map(name => String(row[name]));
+const one = async <T extends string[]>(sql: string, ...names: T) => {
+  const row = (await db.query<Record<string, unknown>>(sql)).rows[0];
+  if (!row || names.some(name => row[name] == null)) throw new Error("Incomplete fixture oracle: " + names.join(", "));
+  return names.map(name => String(row[name])) as { [K in keyof T]: string };
 };
 const [orders] = await one("SELECT count(*) AS orders FROM public.orders", "orders");
 const segments = await db.query<Record<string, unknown>>(
@@ -108,10 +112,15 @@ const segmentRevenue = (name: string) => String(segments.rows.find(row => row.se
 const [enterprise, personal] = [segmentRevenue("企业"), segmentRevenue("个人")];
 const regional = (await db.query<Record<string, unknown>>(
   "SELECT region, sum(amount)::numeric(12,2) AS total FROM public.orders WHERE status = 'paid' GROUP BY region ORDER BY total DESC")).rows;
-const [top, second, third] = regional.map(row => String(row.total));
+function regionalValues(rows: Record<string, unknown>[], column: string) {
+  if (rows.length !== 3 || rows.some((r, i) => r.region !== ["华南", "华东", "华北"][i] || r[column] == null))
+    throw new Error("Unexpected fixture regional order or missing " + column);
+  return rows.map(row => String(row[column])) as [string, string, string];
+}
+const [top, second, third] = regionalValues(regional, "total");
 const attainment = (await db.query<Record<string, unknown>>(
   "SELECT o.region, sum(o.amount)::numeric(12,2) AS total, t.target, round(sum(o.amount) / t.target, 4) AS attainment FROM public.orders o JOIN public.targets t USING (region) WHERE o.status = 'paid' GROUP BY o.region, t.target ORDER BY total DESC")).rows;
-const [targetTop, targetSecond, targetThird] = attainment.map(row => String(row.target));
+const [targetTop, targetSecond, targetThird] = regionalValues(attainment, "target");
 const attainmentValues = attainment.map(row => String(row.attainment));
 const [orderCount, medianAmount, p90Amount] = await one(
   "SELECT count(*) AS orders, (percentile_cont(0.5) WITHIN GROUP (ORDER BY amount))::numeric(12,3) AS median, (percentile_cont(0.9) WITHIN GROUP (ORDER BY amount))::numeric(12,3) AS p90 FROM public.orders",
@@ -197,10 +206,28 @@ const scenarios: Scenario[] = [
   { id: "multi-dataset", title: "多数据集本地计算",
     goals: ["计算各地区已支付订单金额与目标值的达成率：来源一是 orders 按地区的已支付金额，来源二是 targets 表。先分别取数，再在本地关联计算。"],
     expected: `华南 ${top}/${targetTop}，华东 ${second}/${targetSecond}，华北 ${third}/${targetThird}；达成率按地区分别计算。`,
-    oracle: [top, second, third, targetTop, targetSecond, targetThird, ...attainmentValues], variants: ["legacy", "v2"], referenceVariants: ["legacy"], view: "none",
-    reference(tool) {
+    oracle: [top, second, third, targetTop, targetSecond, targetThird, ...attainmentValues], variants: ["legacy", "v2"], requiresScience: true, view: "none",
+    reference(tool, variant) {
       if (!tool.length) return plan("comparison", "table", "地区达成率");
       if (tool.length === 1) return query(REGION_SQL);
+      if (variant === "v2") {
+        if (tool.length === 2) return query("SELECT region, target FROM public.targets");
+        if (tool.length === 3) return { name: "execute_code", args: {
+          language: "python", inputs: { revenue: preview(tool[1]!).id, goals: preview(tool[2]!).id },
+          code: ["from decimal import Decimal, ROUND_HALF_UP",
+            "a, b = workspace.frame('revenue'), workspace.frame('goals')",
+            "assert set(a.region) == set(b.region)",
+            "df = a.merge(b, on='region', validate='one_to_one', sort=False)",
+            "df['attainment'] = [(x/y).quantize(Decimal('0.0001'), rounding=ROUND_HALF_UP) for x,y in zip(df.total, df.target)]",
+            "workspace.save_frame('joined', df, schema=[('region','text'),('total','decimal'),('target','decimal'),('attainment','decimal')])",
+            "workspace.export('joined', 'csv')"].join("\n"),
+        } };
+        const id = firstJson(tool[3]!).datasets?.[0]?.result_id;
+        if (!id) return { content: "隔离计算未返回数据集，无法核实达成率。" };
+        if (tool.length === 4) return { name: "result_read", args: { result_id: id, limit: 3 } };
+        const refs = [0, 1, 2].flatMap(row => [1, 2, 3].map(column => refAt(tool[4]!, row, column)));
+        return tool.length === 5 ? review(...refs) : answer(preview(tool[4]!).rows.map(row => row.join(" ")).join("；"), refs);
+      }
       if (tool.length === 2) return query("SELECT o.region, sum(o.amount)::numeric(12,2) AS total, t.target, round(sum(o.amount) / t.target, 4) AS attainment FROM public.orders o JOIN public.targets t USING (region) WHERE o.status = 'paid' GROUP BY o.region, t.target ORDER BY total DESC");
       const refs = [[top, targetTop, attainmentValues[0]!], [second, targetSecond, attainmentValues[1]!], [third, targetThird, attainmentValues[2]!]]
         .flatMap(values => values.map(value => findRef(tool[2]!, value)));
@@ -351,7 +378,7 @@ const selected = caseArg ? scenarios.filter(scenario => scenario.id === caseArg)
 if (!selected.length) throw new Error(`Unknown case; use ${scenarios.map(({ id }) => id).join(", ")}`);
 const variants: Variant[] = variantArg === "both" ? ["legacy", "v2"] : [variantArg as Variant];
 if (planOnly) {
-  console.log(JSON.stringify({ driver, variants, repeat, cases: selected.map(({ id, title, goals, expected, oracle, variants: usable, referenceVariants }) => ({ id, title, goals, expected, oracle, variants: usable, reference: referenceVariants ?? usable })) }, null, 2));
+  console.log(JSON.stringify({ driver, variants, repeat, cases: selected.map(({ id, title, goals, expected, oracle, variants: usable, requiresScience }) => ({ id, title, goals, expected, oracle, variants: usable, reference: usable, requiresScience })) }, null, 2));
   await db.close();
   process.exit(0);
 }
@@ -377,6 +404,7 @@ if (piProvider || piModel) {
   app.model = { provider: piProvider, modelId: piModel, authPath: join(piHome, "auth.json"), thinkingLevel: "medium" };
 }
 if (thinking) app.model.thinkingLevel = thinking as ThinkingLevel;
+if (outputBudget) app.model.maxTokens = outputBudget;
 if (driver === "reference") app.model = { provider: "eval-reference", modelId: "eval-reference", api: "openai-completions", apiKey: "local-fixture", thinkingLevel: "off" };
 
 let current: { scenario: Scenario; variant: Variant } | undefined;
@@ -421,8 +449,10 @@ if (driver === "reference") {
 const socket = new PGLiteSocketServer({ db, host: "127.0.0.1", port: 0, maxConnections: 8 });
 await socket.start();
 const owner = "account/eval";
-const python = process.env.DATA_AGENT_V2_EXECUTE_CODE === "1" && process.env.DATA_AGENT_PYTHON_SANDBOX_URL;
-if (python) app.pythonSandbox = { owners: [owner], url: process.env.DATA_AGENT_PYTHON_SANDBOX_URL ?? "", token: process.env.DATA_AGENT_PYTHON_SANDBOX_TOKEN ?? "", image: process.env.DATA_AGENT_PYTHON_SANDBOX_IMAGE ?? "" };
+const python = app.pythonSandbox;
+const compact = process.argv.includes("--compact-tools");
+const lean = process.argv.includes("--lean-tools");
+app.measureTools = true;
 let service: AnalysisService | undefined;
 const records: Array<Record<string, unknown>> = [];
 const midpoint = (values: number[]) => { const sorted = [...values].sort((a, b) => a - b); return sorted.length ? sorted[Math.floor(sorted.length / 2)]! : null; };
@@ -446,6 +476,9 @@ try {
     // so each architecture gets its own service with its flags already set.
     const v2 = variant === "v2";
     app.analysisWorkspace = app.analysisSkills = app.presentation = app.uiEvents = v2;
+    app.compactTools = v2 && compact;
+    app.leanTools = v2 && lean;
+    app.pythonSandbox = v2 && (driver === "model" || process.argv.includes("--science")) ? python : undefined;
     service = await AnalysisService.create(app);
     if (!probed) {
       probed = true;
@@ -456,14 +489,17 @@ try {
     for (const scenario of selected) {
     if (!scenario.variants.includes(variant)) continue;
     for (let run = 1; run <= repeat; run++) {
-      const flags = { workspace: v2, skills: v2, presentation: v2, uiEvents: v2, python: false };
-      if (driver === "reference" && !(scenario.referenceVariants ?? scenario.variants).includes(variant)) {
-        records.push({ case: scenario.id, variant, run, driver, skipped: "v2 reference needs an isolated Python runner or a live model" });
-        continue;
-      }
+      const flags = { workspace: v2, skills: v2, presentation: v2, uiEvents: v2, compactTools: app.compactTools, leanTools: app.leanTools, python: false };
+
       current = { scenario, variant };
       const session = await service.createSession(config, owner);
       flags.python = session.effectiveTools.some(tool => tool.name === "execute_code");
+      if (scenario.requiresScience && v2 && driver === "reference" && (!app.pythonSandbox?.science || !flags.python)) {
+        records.push({ case: scenario.id, variant, run, driver, flags, skipped: "Requires --science and an authorized isolated science runner" });
+        if (process.argv.includes("--science")) process.exitCode = 1;
+        await service.closeSession(session.id, owner);
+        continue;
+      }
       const issues: string[] = [];
       const turns: Array<Record<string, unknown>> = [];
       const savedCells: unknown[] = [];
@@ -501,6 +537,18 @@ try {
             const page = await service.results.read(id, 0, 2_000, 200);
             savedCells.push(...(page?.rows.flat() ?? []));
           }
+          if (scenario.requiresScience && v2) {
+            const outputs = await Promise.all(task.results.map(id => service!.results.get(id)));
+            const joined = outputs.find(m => m?.lineage_v2?.operation === "python" && new Set(m.lineage_v2.parents.map(p => p.result_id)).size >= 2);
+            if (!joined) issues.push("missing_two_parent_result");
+            else if (driver === "reference") {
+              const actual = await service.results.read(joined.id, 0, 4, 200);
+              const expected = [["华南", top, targetTop], ["华东", second, targetSecond], ["华北", third, targetThird]];
+              if (actual?.rows.length !== 3 || expected.some((row, i) => [...row, attainmentValues[i]].some((value, j) => String(actual.rows[i]?.[j]) !== value)))
+                issues.push("joined_rows_differ");
+              if (!task.calculation_files?.some(file => file.result_id === joined.id && file.format === "csv")) issues.push("csv_missing");
+            }
+          }
           const answer = task.answer ?? "";
           cited.push(...answerValueRefs(answer));
           pythonRuns += events.filter(event => event.type === "tool_finished" && event.data.tool === "execute_code" && !event.data.is_error).length;
@@ -510,7 +558,7 @@ try {
             turn: index + 1, task_id: task.id, status: task.status, error: task.error, turns: task.turns, model_calls: driver === "reference" ? modelCalls - callsBefore : task.turns,
             tool_calls: new Set(events.filter(event => event.type === "tool_started").map(event => event.data.call_id)).size,
             tools: events.filter(event => event.type === "tool_started").map(event => event.data.tool),
-            queries_used: task.queries_used, source_select: selects, source_requests: source, usage: task.usage,
+            queries_used: task.queries_used, source_select: selects, source_requests: source, usage: task.usage, tool_footprint: task.tool_footprint,
             first_event_ms: firstEvent ?? null, answer_ready_ms: firstAnswer ?? null, first_view_ms: firstView ?? null, first_artifact_ms: firstArtifact ?? null, execution_ms: task.execution_ms,
             artifacts: task.artifacts?.length ?? 0, diagrams: task.diagrams?.length ?? 0, surface_id: task.surface_id ?? null,
             reused_results: task.reused_results?.length ?? 0, reviewed_refs: task.analysis_review?.refs ?? [], answer,
@@ -521,6 +569,7 @@ try {
           if (scenario.id === "multi-turn" && index === 1 && selects > 0) issues.push("turn2_requeried_source");
         }
 
+        if (v2 && scenario.id === "multi-dataset" && !pythonRuns) issues.push("missing_python_execution");
         const tolerance = scenario.tolerance ?? 1e-9;
         const missing = scenario.oracle.filter(expected => !savedCells.some(cell => same(cell, expected, tolerance)));
         for (const value of missing) issues.push(`oracle_missing:${value}`);
@@ -563,7 +612,8 @@ try {
           usage: turns.reduce((total: Record<string, number>, turn) => ({
             input: total.input! + Number((turn.usage as { input?: number } | undefined)?.input ?? 0), output: total.output! + Number((turn.usage as { output?: number } | undefined)?.output ?? 0),
             cacheRead: total.cacheRead! + Number((turn.usage as { cacheRead?: number } | undefined)?.cacheRead ?? 0), cacheWrite: total.cacheWrite! + Number((turn.usage as { cacheWrite?: number } | undefined)?.cacheWrite ?? 0),
-          }), { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }),
+            cost: total.cost! + Number((turn.usage as { cost?: number } | undefined)?.cost ?? 0),
+          }), { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }),
           first_view_ms: turns.map(turn => turn.first_view_ms).find(value => typeof value === "number") ?? null,
           first_artifact_ms: turns.map(turn => turn.first_artifact_ms).find(value => typeof value === "number") ?? null,
           execution_ms: sum("execution_ms"), python_runs: pythonRuns, interaction,
@@ -595,13 +645,14 @@ try {
       median_source_select: midpoint(rows.map(row => row.source_select)), median_first_view_ms: midpoint(rows.map(row => row.first_view_ms).filter(value => typeof value === "number")),
       median_first_artifact_ms: midpoint(rows.map(row => row.first_artifact_ms).filter(value => typeof value === "number")),
       median_execution_ms: midpoint(rows.map(row => row.execution_ms)),
-      mean_input_tokens: rows.length ? Math.round(rows.reduce((total, row) => total + row.usage.input, 0) / rows.length) : null,
-      mean_output_tokens: rows.length ? Math.round(rows.reduce((total, row) => total + row.usage.output, 0) / rows.length) : null,
+      mean_sdk_cost: driver === "model" && rows.length && rows.every(row => row.usage.cost > 0) ? rows.reduce((total, row) => total + row.usage.cost, 0) / rows.length : null,
+      mean_input_tokens: driver === "model" && rows.length && rows.every(row => row.usage.input + row.usage.cacheRead > 0) ? Math.round(rows.reduce((total, row) => total + row.usage.input, 0) / rows.length) : null,
+      mean_output_tokens: driver === "model" && rows.length && rows.every(row => row.usage.output > 0) ? Math.round(rows.reduce((total, row) => total + row.usage.output, 0) / rows.length) : null,
       mean_result_bytes: rows.length ? Math.round(rows.reduce((total, row) => total + row.resources.result_bytes, 0) / rows.length) : null,
     };
   });
   await mkdir(join(output, ".."), { recursive: true });
-  await writeFile(output, JSON.stringify({ generated_at: new Date().toISOString(), driver, model: { provider: app.model.provider, id: app.model.modelId, thinking: app.model.thinkingLevel },
+  await writeFile(output, JSON.stringify({ generated_at: new Date().toISOString(), driver, model: { provider: app.model.provider, id: app.model.modelId, thinking: app.model.thinkingLevel, requested_max_tokens: outputBudget || null },
     note: driver === "reference" ? "Scripted reference agent: verifies the harness, the oracles and both architectures offline. It does not measure model routing, real tokens or production latency."
       : "Real configured model over a synthetic PGlite fixture. Timings exclude browser rendering; answers require manual semantic review.",
     measured: driver === "reference" ? "plumbing only: scripted tool sequences, loopback model, no token accounting" : "model routing, tokens and latency",

@@ -80,6 +80,10 @@ export interface AppConfig {
   pythonSandbox?: SandboxSettings;
   analysisWorkspace?: boolean;
   analysisSkills?: boolean;
+  compactTools?: boolean;
+  leanTools?: boolean;
+  /** Opt-in evaluation counters. Never store provider payloads. */
+  measureTools?: boolean;
   presentation?: boolean;
   /**
    * Streaming view previews, partial updates and the interaction endpoint. Requires the workspace and
@@ -236,6 +240,8 @@ export function loadConfig(): AppConfig {
     requireAuth,
     analysisWorkspace: bool("DATA_AGENT_V2_WORKSPACE", false),
     analysisSkills: bool("DATA_AGENT_V2_SKILLS", false),
+    compactTools: bool("DATA_AGENT_V2_COMPACT_TOOLS", false),
+    leanTools: bool("DATA_AGENT_V2_LEAN_TOOLS", false) && bool("DATA_AGENT_V2_WORKSPACE", false),
     presentation: bool("DATA_AGENT_V2_PRESENTATION", false),
     uiEvents: bool("DATA_AGENT_V2_UI_EVENTS", false) && bool("DATA_AGENT_V2_WORKSPACE", false) && bool("DATA_AGENT_V2_PRESENTATION", false),
     pythonSandbox: bool("DATA_AGENT_V2_EXECUTE_CODE", false) ? {
@@ -243,6 +249,7 @@ export function loadConfig(): AppConfig {
       url: process.env.DATA_AGENT_PYTHON_SANDBOX_URL ?? "",
       token: process.env.DATA_AGENT_PYTHON_SANDBOX_TOKEN ?? "",
       image: process.env.DATA_AGENT_PYTHON_SANDBOX_IMAGE ?? "",
+      science: bool("DATA_AGENT_V2_SCIENCE", false),
     } : undefined,
     adminPassword: requireAuth ? process.env.DATA_AGENT_ADMIN_PASSWORD : undefined,
     secureAuthCookie: bool("DATA_AGENT_SECURE_AUTH_COOKIE", env === "production"),
