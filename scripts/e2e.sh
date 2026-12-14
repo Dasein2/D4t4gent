@@ -13,14 +13,18 @@ cd "$(dirname "$0")/.."
 
 ENGINE="${1:-postgres}"
 ENV_FILE="${2:-.env.e2e}"
-NODE="${NODE_BIN:-node.exe}"
-CURL=/mnt/c/Windows/System32/curl.exe
+NODE="${NODE_BIN:-node}"
+CURL="${CURL:-curl}"
 PGLITE_PORT="${PGLITE_PORT:-55445}"
 APP_PORT="${APP_PORT:-8801}"
 BASE="http://127.0.0.1:${APP_PORT}"
 tmp="${TMPDIR:-.tmp}/data-agent-e2e-run-${BASHPID}"
 mkdir -p "$tmp"
 DATA_DIR="./.tmp/data-agent-e2e-data-${BASHPID}"
+
+native_path() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -aw "$1"; else printf '%s' "$1"; fi
+}
 
 cleanup() {
   [ -n "${APP_PID:-}" ] && kill "$APP_PID" 2>/dev/null
@@ -87,7 +91,7 @@ cat > "$tmp/session.json" <<JSON
   }
 }
 JSON
-"$CURL" -fsS -m 60 -X POST "$BASE/v1/sessions" -H 'content-type: application/json' --data-binary @"$(wslpath -w "$tmp/session.json")" > "$tmp/session-res.json"
+"$CURL" -fsS -m 60 -X POST "$BASE/v1/sessions" -H 'content-type: application/json' --data-binary @"$(native_path "$tmp/session.json")" > "$tmp/session-res.json"
 cat "$tmp/session-res.json"; echo
 SID=$(python3 -c "import json;s=json.load(open('$tmp/session-res.json'))['session'];print(s.get('session_id') or s.get('id'))" 2>/dev/null)
 [ -n "$SID" ] || { echo "no session id"; exit 1; }
@@ -96,7 +100,7 @@ echo "== submit task =="
 cat > "$tmp/task.json" <<'JSON'
 { "goal": "请先查看 sales 表和字段，然后用 SQL 按 region 汇总订单数、订单金额总和及退款率。将汇总结果做成柱状图：x 轴为 region，数值为订单金额总和。请指出退款率最高的 region，并在结论中附上图表的最高数值引用（art_...#cell[...]）。不要创建视图或数据集。" }
 JSON
-"$CURL" -fsS -m 30 -X POST "$BASE/v1/sessions/$SID/tasks" -H 'content-type: application/json' --data-binary @"$(wslpath -w "$tmp/task.json")" > "$tmp/task-res.json"
+"$CURL" -fsS -m 30 -X POST "$BASE/v1/sessions/$SID/tasks" -H 'content-type: application/json' --data-binary @"$(native_path "$tmp/task.json")" > "$tmp/task-res.json"
 cat "$tmp/task-res.json"; echo
 TID=$(python3 -c "import json;t=json.load(open('$tmp/task-res.json'))['task'];print(t.get('id') or t.get('task_id'))" 2>/dev/null)
 [ -n "$TID" ] || { echo "no task id"; exit 1; }

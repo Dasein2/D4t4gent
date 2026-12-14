@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-CURL="${CURL:-/mnt/c/Windows/System32/curl.exe}"
+CURL="${CURL:-curl}"
 BASE="${DATA_AGENT_BASE:-http://127.0.0.1:8787}"
 CREDS=".secrets/remote-pg.env"
 [ -f "$CREDS" ] || { echo "missing $CREDS"; exit 1; }
@@ -31,7 +31,7 @@ cat > "$TMP/connection.json" <<JSON
   "label": "shared-pg"
 }
 JSON
-WIN_JSON="$(wslpath -w "$TMP/connection.json")"
+WIN_JSON="$(if command -v cygpath >/dev/null 2>&1; then cygpath -aw "$TMP/connection.json"; else printf '%s' "$TMP/connection.json"; fi)"
 
 echo "== healthz"
 "$CURL" -sS "$BASE/healthz"; echo
