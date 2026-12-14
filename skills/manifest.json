@@ -23,7 +23,7 @@
     },
     {
       "id": "business-analysis",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "Use business definitions, comparable baselines, and defensible driver analysis.",
       "when": "KPIs, diagnosis, attribution, opportunity sizing, and business decisions.",
       "resources": [
@@ -38,12 +38,30 @@
           "file": "references/driver-analysis.md",
           "description": "Decomposition and rate comparison checks.",
           "sha256": "a0093dab80725779550baea8eee86c59d46b853d4419c656864ccb14a175e73d"
+        },
+        {
+          "id": "retention",
+          "file": "references/retention.md",
+          "description": "Cohort retention and funnel",
+          "sha256": "de568387ba725a4a79a8b72d2e165844b8cecc1cc45a158e624209e3a3290c89"
+        },
+        {
+          "id": "segments",
+          "file": "references/segments.md",
+          "description": "RFM segmentation",
+          "sha256": "5c09b1301d2bcbcf7e865bb91b2156f2760772cec185bc87737dbf18d95573f0"
+        },
+        {
+          "id": "operations",
+          "file": "references/operations.md",
+          "description": "Commercial operating metrics",
+          "sha256": "227bf5fded5faab8a1c8e76bd25b638e177a7b1e9e5458b666fa574c77c63c41"
         }
       ]
     },
     {
       "id": "statistical-analysis",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Choose descriptive statistics, quantify uncertainty, and report model assumptions.",
       "when": "distributions, outliers, hypothesis tests, confidence intervals, and regression.",
       "resources": [
@@ -64,12 +82,30 @@
           "file": "examples/exact-percentile.md",
           "description": "Calculate exact saved-row percentiles and valid count with local SQL.",
           "sha256": "6b9773636327c44a75d08c009d1dd8105d9cc85f6293b97644c37116b0c70394"
+        },
+        {
+          "id": "ab-test",
+          "file": "references/ab-test.md",
+          "description": "A/B inference and sample size",
+          "sha256": "a242aa3f471ac1d98c1404d1c0160d264ceee686751b0f0f7968c0069bf8e8cc"
+        },
+        {
+          "id": "forecast",
+          "file": "references/forecast.md",
+          "description": "Time series and backtesting",
+          "sha256": "a52b92702f8e83bd1613fd62fa3ae646825e6ca74564208d3c175108086870e4"
+        },
+        {
+          "id": "anomaly",
+          "file": "references/anomaly.md",
+          "description": "Anomaly detection and contribution",
+          "sha256": "6aba5ad44c9cb55ce39589a1a47d1fea099ac26835859a63db17b82c075b1831"
         }
       ]
     },
     {
       "id": "data-validation",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "Validate coverage, joins, denominators, and whether evidence supports a claim.",
       "when": "reconciling numbers, checking data quality or reviewing a result.",
       "resources": [
@@ -84,12 +120,18 @@
           "file": "references/join-coverage.md",
           "description": "Check grain and fan-out before using joined totals.",
           "sha256": "292882424aa84bebadc1d6d5046560a0b01c8d6bcb7b53c5932e28cf420eb3d7"
+        },
+        {
+          "id": "quality",
+          "file": "references/quality.md",
+          "description": "Data quality and consistency",
+          "sha256": "0454c688e0473d0ce7a71ef22be2a49f5bc04f426c2ad2551b62b3df247fd4a5"
         }
       ]
     },
     {
       "id": "data-visualization",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "Design charts around the comparison and bind them to prepared evidence.",
       "when": "choosing a chart or presenting trends, distributions, and comparisons.",
       "resources": [
@@ -104,6 +146,12 @@
           "file": "examples/chart-preparation.md",
           "description": "Prepare data for a regional comparison with chart_create.",
           "sha256": "22970daaa43d53049e2188063439adc3e016b6e6221f6fc1cce53b13f2bf8bb5"
+        },
+        {
+          "id": "comparison",
+          "file": "references/comparison.md",
+          "description": "Comparison and uncertainty design",
+          "sha256": "6e6c784c955f683ebf155b7938ab5105d4dbce13af6d4431f28fbcd32700fef3"
         }
       ]
     },

@@ -234,16 +234,26 @@ export async function localSqlInProcess(
 
 let localTail: Promise<unknown> = Promise.resolve();
 let queued = 0;
+let restartAfter = 0;
+
+export function workerExit(code: number | null, signal: string | null, initialized: boolean, oom: boolean) {
+  // A SIGKILL alone cannot distinguish a container OOM from an external kill.
+  const reason = oom ? "out_of_memory" : !initialized ? "initialization" : signal ? "signal" : "exit";
+  return new AppError("RESULT_FAILED", "Local analysis worker stopped (" + (signal ?? code) + ", " + reason + ")",
+    { worker_reason: reason, exit_code: code, signal, initialized });
+}
 /** One killable isolated process at a time: WASM cannot block the HTTP event loop indefinitely. */
 export function localSql(
   store: ResultStore,
   meta: ResultMeta,
   sql: string,
   limits: AnalysisOptions,
-  options: { taskId?: string; allowPartial?: boolean; reuseKey?: string; authorize?: () => Promise<void> } = {},
+  options: { signal?: AbortSignal; taskId?: string; allowPartial?: boolean; reuseKey?: string; authorize?: () => Promise<void> } = {},
 ): Promise<ResultMeta> {
   validateLocalSql(sql);
   checkLocalSize(meta.rowCount, meta.bytes, limits);
+  const cancelled = () => new AppError("QUERY_CANCELLED", "Local analysis cancelled", { worker_reason: "cancelled" });
+  if (options.signal?.aborted) return Promise.reject(cancelled());
   if (queued >= 8)
     return Promise.reject(
       new AppError("TASK_QUEUE_FULL", "Local analysis queue is full; retry after current analyses finish"),
@@ -251,6 +261,10 @@ export function localSql(
   queued++;
   const run = () =>
     new Promise<ResultMeta>((resolve, reject) => {
+      if (options.signal?.aborted) return reject(cancelled());
+      if (Date.now() < restartAfter || process.availableMemory() < meta.bytes)
+        return reject(new AppError("RESULT_FAILED", "Worker resource pressure. Stop local retries and report incomplete work.",
+          { worker_reason: "resource_pressure" }));
       const js = new URL("./local-worker.js", import.meta.url);
       const source = !existsSync(fileURLToPath(js));
       const env = Object.fromEntries(
@@ -261,14 +275,18 @@ export function localSql(
       const child = fork(source ? new URL("./local-worker.ts", import.meta.url) : js, [], {
         env,
         execArgv: ["--max-old-space-size=256", ...(source ? ["--import", "tsx"] : [])],
-        stdio: ["ignore", "ignore", "ignore", "ipc"],
+        stdio: ["ignore", "ignore", "pipe", "ipc"],
       });
       const outputId = "res_" + randomUUID().replace(/-/g, "").slice(0, 20);
-      let settled = false;
+      let settled = false, initialized = false, oom = false;
+      // Drain stderr without logging SQL, values or stack traces.
+      child.stderr?.on("data", chunk => { oom ||= /heap out of memory|allocation failed|out of memory/i.test(String(chunk)); });
+      const abort = () => done(cancelled());
       const done = (error?: Error, result?: ResultMeta) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        options.signal?.removeEventListener("abort", abort);
         const exited =
           !child.pid || child.exitCode !== null || child.signalCode !== null
             ? Promise.resolve()
@@ -287,24 +305,29 @@ export function localSql(
           .catch(reject);
       };
       const timer = setTimeout(
-        () => done(new AppError("QUERY_TIMEOUT", "Local analysis process exceeded 20 seconds and was terminated")),
+        () => done(new AppError("QUERY_TIMEOUT", "Local analysis process exceeded 20 seconds and was terminated", { worker_reason: "timeout" })),
         20_000,
       );
-      child.on("error", (error) => done(error));
-      child.on("exit", (code) => {
-        if (!settled) done(new AppError("RESULT_FAILED", `Local analysis worker exited (${code})`));
+      options.signal?.addEventListener("abort", abort, { once: true });
+      child.on("error", () => done(workerExit(null, null, initialized, oom)));
+      child.on("exit", (code, signal) => {
+        if (settled) return;
+        restartAfter = Date.now() + 3000;
+        done(workerExit(code, signal, initialized, oom));
       });
       child.on("message", (raw: any) => {
+        if (raw.ready) { initialized = true; return; }
         if (raw.error) done(new AppError(raw.error.code ?? "RESULT_FAILED", raw.error.message, raw.error.details));
         else done(undefined, raw.result);
       });
       const { taskId, allowPartial, reuseKey } = options;
       child.send({ root: store.directory, meta, sql, limits, options: {
-        taskId, allowPartial, reuseKey, outputId, deferPublish: Boolean(options.authorize),
+        taskId, allowPartial, reuseKey, outputId, deferPublish: true,
       } });
     });
   const serialized = () =>
     store.serializeWrite(meta.sessionId, async () => {
+      if (options.signal?.aborted) throw cancelled();
       if (!(await store.get(meta.id)))
         throw new AppError("RESULT_NOT_FOUND", "Input result was removed while local analysis was queued");
       await options.authorize?.();
@@ -312,15 +335,16 @@ export function localSql(
         const cached = await store.findReusable(meta.sessionId, options.reuseKey, limits.resultCacheTtlMs);
         if (cached) {
           await options.authorize?.();
+          if (options.signal?.aborted) throw cancelled();
           return cached;
         }
       }
       const result = await run();
       try {
-        if (options.authorize) {
-          await options.authorize();
-          store.publishMeta(result);
-        }
+        if (options.signal?.aborted) throw cancelled();
+        await options.authorize?.();
+        if (options.signal?.aborted) throw cancelled();
+        store.publishMeta(result);
       } catch (error) {
         await Promise.all([rm(store.metaPath(result.id), { force: true }), rm(store.dataPath(result.id), { force: true })]);
         throw error;
@@ -330,6 +354,6 @@ export function localSql(
   const next = localTail.then(serialized, serialized).finally(() => {
     queued--;
   });
-  localTail = next.catch(() => undefined);
+  localTail = next.then(() => undefined, () => undefined);
   return next;
 }

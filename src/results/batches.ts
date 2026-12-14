@@ -16,6 +16,8 @@ export interface CalculationFile {
 
 export interface ExecutionBatch {
   environment?: ScienceEnvironment;
+  inputs?: { alias: string; result_id: string; version: string }[];
+  timeoutMs?: number;
   files?: CalculationFile[];
   id: string;
   sessionId: string;

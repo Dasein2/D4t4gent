@@ -13,6 +13,10 @@
 
 statistical-analysis 1.1.0 新增 [science](../../skills/statistical-analysis/examples/science.md)，展示 DataFrame 连接校验、缺失值处理、推断与回归。只有明确提供 Science SDK 的会话才能采用示例，按需读取不执行。注册表摘要改变时已有会话沿用原版本不匹配回退规则。
 
+## 7B 方法资源增补
+
+沿用六个主 Skill，新增八个按需参考：business-analysis 的 retention（含漏斗）、segments、operations，statistical-analysis 的 ab-test、forecast、anomaly，data-validation 的 quality，data-visualization 的 comparison。统计包版本 1.2.0，其余上述更新包 1.1.0。摘要校验、任务字节数和资源上限不变。
+
 ## 首批内容
 
 | Skill | 迁移范围与边界 |

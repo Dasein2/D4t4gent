@@ -1,8 +1,18 @@
 import { it } from "node:test";
 import assert from "node:assert/strict";
 import { harness, plan, queries } from "./support-phase6.js";
-import { projectTools, toolFootprint, type Projection } from "../src/agent/tool-profile.js";
+import { ToolLeases, projectTools, toolFootprint, type Projection } from "../src/agent/tool-profile.js";
 import { reusableReduction } from "../src/analysis/analytics-sdk.js";
+
+it("expires idle task groups, renews active ones and suppresses the unavailable worker", () => {
+  const leases = new ToolLeases();
+  leases.grant("management", 1); leases.grant("compute", 1);
+  leases.touch("snapshot_list", 4);
+  assert.deepEqual([...leases.active(5)], ["management"]);
+  assert.equal(leases.active(8).size, 0);
+  const t = [{name:"result_compute", parameters:{}, description:""}];
+  assert.deepEqual(projectTools(t, {lean:true, compact:false, saved:true, reviewed:false, groups:new Set(), workerUnavailable:true}), []);
+});
 
 it("exposes the dashboard shorthand before review and never mutates the full catalog", () => {
   const list = ["presentation_publish", "analysis_review", "execute_code", "query_execute", "ask_user"].map(name => ({ name, description: "full", parameters: { full: true } }));

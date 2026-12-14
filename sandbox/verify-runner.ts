@@ -59,10 +59,15 @@ if (science) {
     columns: fixture[0]!.columns.slice(1, 2), rows: [["9007199254740993"]] }];
   const run = (code: string) => manager.run(job(code, 40_000, inputs), AbortSignal.timeout(45_000)) as Promise<any>;
   const frame = await run(`
-import pandas, polars, pyarrow, duckdb
+import pandas, polars, pyarrow as pa, duckdb
 x = workspace.frame("sales")
 y = workspace.frame("targets")
 merged = x.merge(y, on="id", validate="one_to_one")
+with duckdb.connect(":memory:", config={"threads":"1", "enable_external_access":"false", "memory_limit":"96MB"}) as con:
+    con.register("a", pa.Table.from_pandas(x, preserve_index=False))
+    con.register("b", pa.Table.from_pandas(y, preserve_index=False))
+    actual = con.sql("select a.amount, a.id from a join b using(id)").fetchall()
+    assert actual == [(x.amount.iloc[0], x.id.iloc[0])]
 schema = [("amount", "decimal"), ("id", "integer"), ("as_of", "date")]
 workspace.save_frame("joined", merged, schema=schema)
 workspace.save_frame("polars", workspace.frame("sales", engine="polars"), schema=schema)
@@ -70,6 +75,7 @@ workspace.export("joined", "json")
 workspace.export("polars", "csv")
 `);
   assert.equal(frame.status, "succeeded", frame.stderr);
+  assert.equal(frame.outputs.length, 2);
   assert.deepEqual(frame.outputs.map((s: any) => s.rows), [fixture[0]!.rows, fixture[0]!.rows]);
   assert.deepEqual(frame.exports, [{ alias: "joined", format: "json" }, { alias: "polars", format: "csv" }]);
   const code = `
@@ -89,7 +95,16 @@ workspace.save("fit", [[float(slope), float(model.intercept_), float(t)]], schem
   const estimates = fit.outputs[0].rows[0];
   for (const [i, expected] of [2, 1, 0].entries()) assert.ok(Math.abs(estimates[i] - expected) < 1e-10);
   assert.deepEqual((await run(code)).outputs, fit.outputs);
-  console.log("Science profile: exact two-frame join, exports, inference and repeat regression passed");
+  const nullable = structuredClone(inputs);
+  nullable[0]!.rows.push([null, null, null]);
+  const nulls = await manager.run(job(`
+schema = [("amount", "decimal"), ("id", "integer"), ("as_of", "date")]
+for engine in ["pandas", "polars"]:
+    workspace.save_frame(engine, workspace.frame("sales", engine=engine), schema=schema)
+`, 40000, nullable), AbortSignal.timeout(45000)) as any;
+  assert.equal(nulls.status, "succeeded", nulls.stderr);
+  assert.deepEqual(nulls.outputs.map((s: any) => s.rows), [nullable[0]!.rows, nullable[0]!.rows]);
+  console.log("Science profile: exact and nullable frames, DuckDB / Arrow join, exports, inference and repeat regression passed");
 }
 
 const output = await manager.run(job(`

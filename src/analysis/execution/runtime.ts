@@ -24,6 +24,14 @@ export interface AuthorizedTask {
 export class AnalysisRuntime {
   private readonly adapter: DatasetAdapter;
   private readonly active = new Set<string>();
+  private readonly metrics = { completed: 0, reused: 0, rejected: 0, cancelled: 0, timed_out: 0, resource_limit: 0, elapsed_ms: 0 };
+
+  /** Process counters only. Owners, input IDs, job code and runner credentials are never reported. */
+  snapshot() {
+    return { profile: this.science ? "science" : "minimal", available: this.available, active: this.active.size,
+      max_concurrent: 2, max_per_owner: 1, checked_at: this.health.checkedAt || null, ...this.metrics };
+  }
+
   private readonly health = { available: false, checkedAt: 0 };
 
   constructor(
@@ -119,6 +127,7 @@ export class AnalysisRuntime {
       const durationMs = Date.now() - started;
       const batch: ExecutionBatch = {
         id: runId, sessionId: context.sessionId, taskId: context.taskId, requestHash, code, codeHash, image: this.image,
+        inputs: parents, timeoutMs: timeout,
         ...(environment && { environment }),
         startedAt: new Date(started).toISOString(), durationMs, stdout: reply.stdout, stderr: reply.stderr,
         results: reply.datasets.map((dataset, i) => {
@@ -168,7 +177,13 @@ export class AnalysisRuntime {
       clearTimeout(timer);
       clearInterval(revocation);
       if (acquired) this.active.delete(context.ownerKey);
-      await this.audit(context, runId, codeHash, Object.values(references), outcome, Date.now() - started);
+      const elapsed = Date.now() - started;
+      this.metrics.elapsed_ms += elapsed;
+      const counter = outcome === "succeeded" ? "completed" : outcome === "reused" ? "reused"
+        : outcome === "TASK_CANCELLED" ? "cancelled" : outcome === "SANDBOX_TIMEOUT" ? "timed_out"
+        : outcome === "SANDBOX_RESOURCE_LIMIT" ? "resource_limit" : "rejected";
+      this.metrics[counter]++;
+      await this.audit(context, runId, codeHash, Object.values(references), outcome, elapsed);
     }
   }
 

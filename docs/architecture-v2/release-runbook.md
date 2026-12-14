@@ -17,6 +17,10 @@
 
 全部默认关闭，定义在 `src/config.ts`。`DATA_AGENT_V2_UI_EVENTS` 只有在工作空间和展示同时开启时才生效。
 
+## 画布灰度与回退
+
+开启 DATA_AGENT_V2_CANVASES=1 还需要 WORKSPACE、PRESENTATION、UI_EVENTS 三个 v2 开关。构建新版展示包并重启，核对 healthz 的 features.canvases。关闭该开关并重启退回原任务视图，不删除数据。备份须包含数据目录下的 canvases/。本地使用 node --import tsx docs/architecture-v2/browser-fixture.ts --dashboard --canvases 验证。管理员运行指标接口仅账号模式管理员可访问。
+
 ## 资源配额
 
 | 层 | 上限 |

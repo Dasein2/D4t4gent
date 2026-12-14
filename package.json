@@ -15,6 +15,7 @@
     "build:presentation": "node web/presentation/build.mjs",
     "check": "tsc --noEmit -p tsconfig.json",
     "test": "node --import tsx --test \"tests/*.test.ts\"",
+    "accept:science": "node sandbox/accept-science.mjs",
     "test:integration": "node --import tsx --test \"tests/integration/*.test.ts\"",
     "smoke": "bash scripts/smoke-http.sh",
     "test:integration:local": "node scripts/test-integration-local.mjs",

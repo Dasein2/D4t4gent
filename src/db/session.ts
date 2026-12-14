@@ -843,17 +843,17 @@ export class DbSession {
     return summarizeSavedResult(this.results, await ownedResult(this.results, id, this.id), analysisOptions(this.app), this.localAuthorization(id));
   }
 
-  async resultSql(id: string, sql: string, allowPartial = false, taskId?: string, forceFresh = false) {
+  async resultSql(id: string, sql: string, allowPartial = false, taskId?: string, forceFresh = false, signal?: AbortSignal) {
     const meta = await ownedResult(this.results, id, this.id);
     return this.measure("local", () => transformSavedResult(this.results, meta, sql, analysisOptions(this.app), {
-      allowPartial, taskId, reuse: !forceFresh && this.app.leanTools && this.app.analysisWorkspace, authorize: this.localAuthorization(id),
+      allowPartial, taskId, signal, reuse: !forceFresh && this.app.leanTools && this.app.analysisWorkspace, authorize: this.localAuthorization(id),
     }));
   }
 
-  async resultCompute(id: string, operation: ResultOperation, taskId?: string, forceFresh = false) {
+  async resultCompute(id: string, operation: ResultOperation, taskId?: string, forceFresh = false, signal?: AbortSignal) {
     const meta = await ownedResult(this.results, id, this.id);
     return this.measure("local", () => computeSavedResult(this.results, meta, operation, analysisOptions(this.app), {
-      taskId, reuse: !forceFresh && this.app.analysisWorkspace, authorize: this.localAuthorization(id),
+      taskId, signal, reuse: !forceFresh && this.app.analysisWorkspace, authorize: this.localAuthorization(id),
     }));
   }
 
@@ -886,10 +886,10 @@ export class DbSession {
   async snapshotDrop(id: string) {
     return this.results.serializeWrite(this.id, () => this.snapshots.drop(this.id, id));
   }
-  async snapshotQuery(id: string, sql: string, taskId?: string, forceFresh = false) {
+  async snapshotQuery(id: string, sql: string, taskId?: string, forceFresh = false, signal?: AbortSignal) {
     const snapshot = (await this.snapshots.list(this.id)).find((s) => s.id === id);
     if (!snapshot) throw new AppError("NOT_FOUND", "Snapshot not found in this session");
-    return this.resultSql(snapshot.result_id, sql, false, taskId, forceFresh);
+    return this.resultSql(snapshot.result_id, sql, false, taskId, forceFresh, signal);
   }
 
   async listResults(): Promise<ResultMeta[]> {

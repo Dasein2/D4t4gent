@@ -156,3 +156,18 @@
 ### 分组仪表板实测
 
 在已配置的渠道上运行 `node --import tsx docs/architecture-v2/evaluate-v2.ts --driver model --case dashboard --variant v2 --repeat 5 --pi-provider <provider> --pi-model <model>`。分别核对每轮 tools 中的 presentation_publish 次数、tool_errors、发布后的 surface_id、答案数值和证据覆盖。上游 SQL 的重试与发布重试分开记录。用 `node --import tsx docs/architecture-v2/browser-fixture.ts --dashboard` 验证筛选和证据跳转。
+
+## Phase 7.5 真实模型回归，2026-12-14
+
+执行 npm run build 后运行 `node scripts/regress-flash.mjs <Pi渠道名>`。脚本使用本机 Pi 的 deepseek-v4.1-flash-1017，调用会消耗供应商额度。使用临时目录和合成 PGlite 数据，启用 Workspace、Skills、Presentation、UI 事件、精简声明，关闭 Python。每题最多 10 轮、115 秒。验收核对任务状态、引用所在会话、单元格真值（分位数允许浮点误差）、视图、筛选幂等、复用与恢复零源 SELECT。故障题在临时会话注入 Worker 退出错误，验证只进入一次底层计算，随后恢复真实执行。
+
+| 最后一次完整运行 | 用时 | 轮数 | 源 SELECT | 观测 |
+| --- | ---: | ---: | ---: | --- |
+| 笔数 | 6.212 s | 2 | 1 | 12，未调用 result_read |
+| 分组仪表板 | 13.980 s | 4 | 2 | 华南 1160.10、华东 461.10、华北 240.75，筛选及重放未新增任务和查询 |
+| 复用 | 8.833 s | 2 | 0 | 单次 result_transform，合计 1621.20 |
+| 统计 | 26.982 s | 6 | 2 | 12、135.625、303.01，旧式引用复核通过，P90 底层浮点值 303.01000000000005 |
+| 注入 SIGKILL 错误 | 11.224 s | 3 | 0 | 模型仍给出手算值，任务 incomplete，未发 answer_ready |
+| 继续计算 | 10.604 s | 2 | 0 | 单次 result_transform，保存并引用 1621.20 |
+
+此前独立运行中统计题也实际采用了 findings，直接绑定 12、135.625、303.010。模型仍可能选择传统 refs，展示精度取决于格式和查询类型。一次复用曾因无效 SQL 和无计划复核耗尽 10 轮，随后调整了首轮计算工具披露和回执。样本不能证明长期成功率、其他模型兼容性或正式服务器容量。回环浏览器夹具可用 `node --import tsx docs/architecture-v2/browser-fixture.ts --resume`，附加 --model-error 可模拟查询成功后模型拒绝请求。

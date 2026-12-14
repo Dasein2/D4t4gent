@@ -2,6 +2,12 @@
 
 [PresentationRuntime](../../src/presentation/runtime.ts) 接收模型的组件树，通过 [DataBindingResolver](../../src/presentation/bindings.ts) 复用工作空间授权，再由 [A2UIAdapter](../../src/presentation/adapter.ts) 编译 A2UI v1.0 消息。浏览器用 [项目 Lit 目录](../../web/presentation/index.js) 挂载在原生工作台。原 ChartSpec、图解和 d4t4-view 继续可用。
 
+## 7C 持久画布（可选）
+
+- 在会话内从成功发布的 Task 生成独立 board ID；原图不变。GET /v1/sessions/:id/canvases 列表，POST 同路径传 title 和 task_id。GET 子路径 /:board 可选 version 读历史。POST 子路径用当前 revision 做并发控制，支持 favorite、rename、replace、restore、interact、style、scenario、delete。跨任务 replace 只接受同会话成功视图，清空旧方案，保留外观。恢复以新版本追加，标题及收藏属于画布而非版本。
+- 每会话 20 份、每份最近 30 版、单会话文件 8 MiB。元数据原子写入 canvases 目录，不存数据行。读取重做授权、血缘、原答案及摘要检查，再改写 A2UI 信封 ID。写入按会话串行，冲突返回 409。清除会话一并删除。
+- 纯视觉操作不新增模型任务。逐层筛选只作用于同一已投影结果的图表和表格，字段最多 100 个候选值；下钻是临时状态，重新挂载重置。模拟以已复核数值为基准，两个百分比因子相乘，整数运算后舍入至分，最多保存 8 个命名方案，不作为实测证据。继续分析生成草稿，在新回答通过后由用户确认更新。
+
 ## 协议与依赖
 
 - 采用官方 A2UI v1.0。锁定 `@a2ui/web_core@0.17.0`、`@a2ui/lit@0.17.0` 和 `lit@3.3.3`。服务端调用安装包中由官方 Schema 生成的 `CreateSurfaceMessageSchema`，浏览器先检查消息版本和目录，再使用 `MessageProcessor` 的严格校验。目录 ID `d4t4gent:analysis-v1` 是本地注册键。 [A2UI 路线图](https://a2ui.org/roadmap/) · [官方 Lit 集成](https://github.com/a2ui-project/a2ui/tree/main/typescript/renderers/lit) · [上游 Skill](https://github.com/a2ui-project/a2ui/blob/main/skills/a2ui/SKILL.md)

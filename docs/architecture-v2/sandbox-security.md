@@ -6,6 +6,8 @@ Phase 1 用独立 [Linux runner](../../sandbox/runner.mjs) 通过 Docker `runsc`
 
 镜像和环境均须匹配。固定健康探针独立读取容器内 requirements.lock 和安装版本；应用验证锁哈希和精确依赖表。作业回复不能传环境信息、文件路径或可执行内容。可选 exports 仅声明当前输出别名和 csv/json；不允许重复，每次最多 4 个，并按任务计数。所有权及共享版本在下载时再次检查。完整步骤见 [运行手册](../../sandbox/README.md)。
 
+管理员 GET /api/admin/analysis-runtime 仅返回当前进程的活跃数、限额、健康时间、累计耗时及结果分类；不返回命令、连接、凭证或账号。workspace_list 的 runs 仅展示完整授权输出批次的字节、输出数和耗时。验收见 sandbox/README.md。
+
 ## 信任边界
 
 | 边界 | 运行时措施 |

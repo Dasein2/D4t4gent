@@ -51,6 +51,10 @@ Enable SANDBOX_SCIENCE=1 on the isolated test runner. With the exact pin and exi
 
 `workspace.frame(alias, engine="pandas")` preserves Python objects instead of inferring float for nullable integers. For Polars use engine="polars". Use `workspace.save_frame(alias, frame, schema=[...])` with explicit columns in order. Replace NaN deliberately; infinities and sub-microsecond datetimes are refused. `workspace.export(alias, "csv")` or `workspace.export(alias, "json")` references a saved output; this never reads a file from a container. See skills/statistical-analysis/examples/science.md.
 
+### Acceptance command
+
+Run `npm run accept:science` from the app checkout with the four application-side runner variables above, including a dedicated account/eval grant. Use a staging runner only: isolation tests exercise enforced process, memory and cancellation limits. The command never provisions a container host, never enables production, and fails on any missing prerequisite. The synthetic comparison writes .tmp/science-acceptance.json only after the earlier checks pass. Monitor aggregate runtime counters via the admin-only GET /api/admin/analysis-runtime endpoint.
+
 ## Python SDK
 
 ```python

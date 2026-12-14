@@ -1,5 +1,11 @@
-const palette = ["#14867d", "#cc7930", "#5879c5", "#ac568b", "#729637"];
-export function option(c, rows, ink) {
+const themes = {
+  default: ["#14867d", "#cc7930", "#5879c5", "#ac568b", "#729637"],
+  ocean: ["#087ea4", "#0d9488", "#6366f1", "#0284c7"],
+  forest: ["#15803d", "#65a30d", "#ca8a04", "#047857"],
+  sunset: ["#ea580c", "#b45309", "#db2777", "#9333ea"],
+};
+export function option(c, rows, ink, style = {}) {
+  const palette = themes[style.theme] ?? themes.default;
   const base = { animation: false, color: palette, textStyle: { color: ink },
     tooltip: { trigger: "axis", renderMode: "richText", confine: true } };
   if (c.kind === "sankey") {
@@ -39,6 +45,12 @@ export function option(c, rows, ink) {
       data: rows.map(r => Number(r[i + 1])), ...(c.kind === "distribution" && { barCategoryGap: 0 }),
     }));
   }
+  if (style.legend === false) chart.legend.show = false;
+  if (style.labels && ["bar","line","combo","distribution"].includes(c.kind)) for (const s of chart.series) s.label = { show:true, position:"top", color:ink };
+  if (style.zoom) {
+    chart.dataZoom = [{type:"inside", filterMode:"none"},{type:"slider", height:17, bottom:5,filterMode:"none"}];
+    chart.grid.bottom=38;
+  }
   return chart;
 }
 
@@ -61,7 +73,7 @@ export function draw(plot, c, points, state) {
         stage.style.height = width < 400 && rows.length <= 8 && ["bar", "line"].includes(c.kind) ? "208px" : "280px";
         const chart = lib.init(stage, null, { renderer: "canvas" });
         dispose = () => chart.dispose();
-        chart.setOption(option(c, rows, ink));
+        chart.setOption(option(c, rows, ink, state.actions.canvasStyle));
         chart.on("click", event => {
           if (event.componentType !== "series" || (c.kind === "sankey" && event.dataType !== "edge")) return;
           const data = state.tables.find(t => t.id === c.result_id);

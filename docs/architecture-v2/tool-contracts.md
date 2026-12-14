@@ -12,7 +12,7 @@
 ## 7B 工具声明与本地 SDK
 
 - `DATA_AGENT_V2_LEAN_TOOLS=1` 要求启用 Workspace，包含 COMPACT 的口径就绪限制。它只调整提供商收到的声明，不授予额外权限。关闭两项开关可恢复完整目录；verify 任务始终保持两项白名单。
-- Agent 通过现有 `session_info(tool_group="compute"|"visuals"|"management")` 按需请求工具，不带参数仍查会话。计算组也会在已有保存结果或计划就绪时出现。管理组含任务、图表及快照管理。组选择跨同一任务的澄清保留，新任务重置。源库暂停、账户权限和沙箱健康条件优先。
+- Agent 通过现有 `session_info(tool_group="compute"|"visuals"|"management")` 按需请求工具，不带参数仍查会话。计算组也会在已有保存结果或计划就绪时出现。管理组含任务、图表及快照管理。显式组租期为三轮，组内调用续期，下一任务重置。相同任务内最近 48 个成功调用指纹用于提示，不绕过现有授权、缓存或刷新。源库暂停、账户权限和沙箱健康条件优先。
 - 需要视图的就绪计划先提供 `presentation_publish.dashboard` 简写，复核后才展开自定义组件树。完整服务端校验和最终答案验证不变。无须规划的简单查数不必额外加载分组。
 - HTTP 和 Pi 共用 `summarizeSavedResult`、`computeSavedResult` 和 `transformSavedResult`。精简模式下只自动复用完整非业务结果上、单表 data 的简单 count/sum/min/max/avg 查询；按原始 SQL 和 Result ID 建键，走会话 TTL、权限复核及本地 SQL Guard。部分结果、显式重算或其他 SQL 不走该缓存；命中标记 cached 和 cache_age_ms，不等同于数据刷新。
 
@@ -91,3 +91,15 @@ interface SandboxManager {
 - `GET /v1/tasks/:id/presentation`：任务运行中返回暂存视图（`status: preview`），完成后返回已提交视图（`status: published`）。两者都重新鉴权并重新编译。
 - `POST /v1/tasks/:id/interaction`：`{surface_id, revision, idempotency_key, action, …}`，`action` 为 `filter`、`clear`、`simulate`、`restyle`。回复 `{status, revision, base_revision, mode, messages, review, view, change, replayed}`。版本冲突 409，任务或视图不存在 404，幂等键复用 400。
 - 交互只读已保存结果，不查询源库，不调用模型；每次被接受的交互 revision 加一。
+
+## Phase 7.5 兼容协议
+
+- 声明层为对象根及全部为对象的联合根补齐 object，移除无关元数据，保留同名业务字段。Google API 在无 anyOf 冲突时将 oneOf 投影成 anyOf。工具和参数描述分别限制到 1400 和 512 个字符。非对象根报错包含工具名。400 只提示可能原因，技术详情保留供应商错误。
+- analysis_review 仍接受 refs。数值摘要可传 findings，每项含 label、value_ref，可选 column 和 format（exact 或 currency）。示例见下方。服务端按会话读取单元格，同次复核复用同一行，拒绝越界、声明列不符、重复绑定及非十进制值。截断或模拟结果仍需 limited 和限制说明。currency 按十进制文本四舍五入至两位，不补猜币种，原始值保存在结果中。
+- 当模型单独输出 [[findings]] 时只展开当前复核授权的摘要。普通正文仍走原引用检查，计划或计算变化使旧绑定失效。evidence_status 的 bound 表示使用服务端数值摘要，reviewed 表示引用集合通过核对，limited 表示有明确限制，unverified 表示无完整复核或任务未完成。状态与 task.status 分开。复核不能证明指标名、因果解释和业务口径正确。
+- 计算失败或缺交付物时返回 incomplete 和 COMPUTATION_INCOMPLETE、COMPUTATION_UNCITED、VIEW_INCOMPLETE 或 QUERY_INCOMPLETE。deliveries 包含执行回执，recovery_results 只包含仍可用的结果 ID，results 保留历史失败尝试。单次任务内重复失败的相同计算参数受到拦截，Worker 故障时同时暂停本轮两种本地 SQL 工具，下一次任务重新判断。精确单值预览提示直接引用。
+- POST /v1/sessions/:id/tasks 支持 context 中的 reply_to 与 recovery="continue"。只接受同会话中有已存结果的 failed 或 incomplete 任务，拒绝外加库表范围和从 verify 任务直接进入。允许访问该会话授权的已存结果，保留就绪口径，禁止源库工具、管理操作。服务端同时限制声明和实际执行。新任务另计预算，旧任务不被覆盖。切换模型、查看表格、编辑原问题分别由用户触发，编辑不会自动发送。
+
+```json
+{"status":"supported","findings":[{"label":"金额中位数","column":"median","value_ref":"res_0123456789abcdef0123#row=0&col=1","format":"currency"}]}
+```

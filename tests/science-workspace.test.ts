@@ -40,7 +40,15 @@ it("authorizes file downloads against workspace lineage, preserves precision and
       await assert.rejects(runtime({ ...output, exports }).execute(context, req), { code: "SANDBOX_OUTPUT_INVALID" });
     }
     assert.equal((await h.service.results.batches.listBySession(h.session.id)).length, 0);
-    const receipt = await runtime(output).execute(context, req);
+    const executor = runtime(output);
+    const receipt = await executor.execute(context, req);
+    assert.equal(executor.snapshot().completed, 1);
+    assert.equal(executor.snapshot().active, 0);
+    assert.doesNotMatch(JSON.stringify(executor.snapshot()), /private|sess_|account|https|sha256/);
+    const record = await h.service.results.batches.get(receipt.execution_id);
+    assert.deepEqual(record?.inputs, receipt.datasets[0]!.lineage?.parents);
+    assert.ok(record!.timeoutMs! <= 20000);
+    assert.equal((await fetch(h.base + "/api/admin/analysis-runtime")).status, 403);
     assert.equal(receipt.artifacts.length, 2);
     assert.equal(receipt.datasets[0]!.lineage?.parents.length, 2);
     assert.deepEqual(receipt.environment, environment);
@@ -86,6 +94,11 @@ it("connects the existing Pi execution tool to file receipts and events without 
     const { task, events } = await h.run("计算并导出");
     assert.equal(task.status, "succeeded", JSON.stringify(task.error));
     assert.equal(task.calculation_files?.length, 2);
+    const runs = await h.service.listWorkspace(h.session.id, h.owner, { section: "runs" });
+    const runsMeta = runs.entries.find(e => e.id === task.id)?.executions as any[];
+    assert.equal(runsMeta[0].files, 2);
+    assert.equal(runsMeta[0].outputs, 1);
+    assert.doesNotMatch(JSON.stringify(runsMeta), /private|1234567890/);
     assert.deepEqual(events.at(-1)?.data.calculation_files, task.calculation_files);
     const ready = events.filter(e => e.type === "artifact_ready");
     assert.deepEqual(ready.map(e => e.data.artifact_id), task.calculation_files?.map(f => f.id));

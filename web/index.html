@@ -664,6 +664,7 @@
   }
 </style>
 <link rel="stylesheet" href="/workbench.css" />
+<link rel="stylesheet" href="/canvases.css" />
 <link rel="stylesheet" href="/diagrams.css" />
 </head>
 <body data-auth-locked>
@@ -902,6 +903,7 @@
           <button type="button" class="ghost" id="btnResumeModel" hidden>选择替代模型</button>
           <span id="analysisStatus" class="session-notice" role="status"></span>
         </div>
+        <button type="button" class="ghost" id="btnCanvases" hidden aria-haspopup="dialog">画布</button>
         <button class="ghost" id="btnTitle" title="根据当前对话生成会话标题" disabled>生成标题</button>
       </div>
     </div>
@@ -1096,8 +1098,9 @@ import { createBusinessReports } from "/business-report.js";
 import { initAssets, sessionTitle } from "/assets.js";
 import { initComposerContext } from "/composer-context.js";
 import { initChatComposer } from "/chat-composer.js";
+import { initCanvases } from "/canvases.js";
 import { initChatHistory } from "/chat-history.js";
-import { attachReviewRecovery } from "/review-recovery.js";
+import { attachReviewRecovery, attachTaskRecovery } from "/review-recovery.js";
 const $ = (id) => document.getElementById(id);
 const state = {
   token: sessionStorage.getItem("data-agent-token") || "",
@@ -1172,6 +1175,7 @@ async function showPresentation(host, task, payload = null) {
       apply: next => showPresentation(host, task, next),
       followUp: view => draftViewFollowUp(view),
     });
+    canvases.attach(holder, task);
   } catch {
     holder.processor?.dispose();
     holder.surfaceState = undefined;
@@ -1276,6 +1280,12 @@ const composer = initChatComposer({ api, state, context: composerContext, applyS
   },
 });
 initChatHistory($("messages"));
+const canvases = initCanvases({ api, state, openRef, draft: text => composer.draft(text),
+  render: async (host,id,snapshot,handlers) => {
+    const { mount } = await (presentationModule ??= import("/presentation/index.js"));
+    if(host.isConnected) await mount(host,id,snapshot,{ openRef,openResult,ensureEcharts,buildChartCard,...handlers });
+  },
+});
 $("btnResumeModel").onclick = () => composer.openModelPicker();
 
 function reportResumeModelError(error) {
@@ -2702,15 +2712,16 @@ function recoverReview(task, mode) {
   if (!state.sessionReady) return "请先点击会话顶部的「恢复分析」，再回来选择方案。";
   if (pendingSessionId || submittingTask || state.taskId || $("btnSend").disabled) return "当前会话正忙，请等本轮结束后再试。";
   if (task.session_id !== state.sessionId) return "请返回问题所在的会话。";
-  if (mode === "edit") {
+  if (mode === "edit" || mode === "draft") {
     if ($("goal").value.trim() || composerContext.request()?.reply_to) return "输入框中已有草稿或引用，请先处理后再修改口径。";
-    const focus = composer.draft([task.goal, "请按以下新口径重新分析："].filter(Boolean).join("\n"));
+    const focus = composer.draft(mode === "draft" ? task.original_goal ?? task.goal : [task.goal, "请按以下新口径重新分析："].filter(Boolean).join("\n"));
     if (typeof focus !== "function") return focus;
-    composerContext.setQuote(task.id, task.answer);
+    if (mode === "edit") composerContext.setQuote(task.id, task.answer);
     focus();
     return;
   }
-  const goal = mode === "verify" ? "只核对这条回答的已存结果，逐项列出依据和无法确认的数值。"
+  const goal = mode === "continue" ? "仅使用已保存的结果继续完成原问题，缺少数据时说明限制。"
+    : mode === "verify" ? "只核对这条回答的已存结果，逐项列出依据和无法确认的数值。"
     : "请按原问题的统计口径重新计算，核对证据，并说明与原回答的差异。";
   void sendAnalysis(goal, { mode, task });
   $("messages").scrollTop = $("messages").scrollHeight;
@@ -2757,6 +2768,7 @@ async function sendAnalysis(goal, recovery) {
     state.hasConversation = true;
     setTitleButtonSource(titleNamingSessionId === state.sessionId ? "naming" : "idle");
     state.taskId = data.task.id;
+    canvases.track(state.taskId);
     state.taskMeta = data.task;
     state.progress.bind(data.task);
     state.activity.root.hidden = false;
@@ -3170,6 +3182,10 @@ function taskErrorNote(error, task) {
   details.append(summary, statusNote(error.code + ": " + error.message));
   box.append(title, hint);
   if (error.code === "ANALYSIS_REVIEW_REQUIRED" && task) attachReviewRecovery(box, task, { openRef, recover: recoverReview });
+  else if (task?.goal) attachTaskRecovery(box, task, { openResult, recover: recoverReview, switchModel() {
+    if (state.sessionId !== task.session_id || $("btnModelChip").disabled) return "请先恢复原会话，再选择模型。";
+    $("btnModelChip").click();
+  } });
   box.append(details);
   return box;
 }
@@ -3326,7 +3342,7 @@ $("btnSteer").onclick = async () => {
 
 // The header badge was dropped with the modern shell; writing to it (or to any stale id) used to
 // throw "Cannot set properties of null" and mask the real panel status. Keep a liveness probe only.
-api("/healthz").catch(() => {});
+api("/healthz").then(h => { if(h.features?.canvases) canvases.enable(); }).catch(() => {});
 
 $("token").addEventListener("change", () => { saveToken(); void initProfiles(); void loadHistory(); void loadModel(); void loadTools(); });
 
@@ -3785,6 +3801,7 @@ function setAnalysisStatus(text, error = false) {
 }
 
 function clearTranscript() {
+  canvases.reset();
   cancelStreamRender();
   state.streamAbort?.abort();
   state.streamAbort = null;

@@ -80,7 +80,7 @@ export function recoveryEvidence(parent: TaskRecord) {
 
 export function usesParentEvidence(parent: TaskRecord, review: AnalysisReview) {
   const { results, artifacts } = recoveryEvidence(parent);
-  return review.refs.every(ref => {
+  return [...(review.refs ?? []), ...(review.findings ?? []).map(item => item.value_ref)].every(ref => {
     const cell = parseResultValueRef(ref), chart = parseRef(ref);
     return cell ? results.has(cell.id) : !!chart && artifacts.has(chart.artifactId);
   });

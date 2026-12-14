@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { PublishInput } from "../presentation/spec.js";
 import { TOOL_GROUPS, type ToolGroup } from "./tool-profile.js";
 import { Type } from "typebox";
@@ -38,12 +39,12 @@ export interface ToolRuntime {
   cancelActive(): Promise<boolean>;
   sourceBlocked?(): boolean;
   authorizeTaskTool?(name: string, input: unknown): void;
-  recoveryMode?(): "verify" | "recalculate" | undefined;
+  recoveryMode?(): "verify" | "recalculate" | "continue" | undefined;
   askUser?(question: z.infer<typeof ClarificationQuestion>): Pick<TaskClarification, "id">;
   analysisPlan?(): AnalysisPlan | undefined;
   analysisWaiting?(): boolean;
   setAnalysisPlan?(input: AnalysisPlanInput): AnalysisPlan;
-  setAnalysisReview?(review: AnalysisReview): void;
+  setAnalysisReview?(review: AnalysisReview, summary?: string): void;
   invalidateAnalysisReview?(): void;
   createDiagram?(request: DiagramRequest): Promise<DiagramArtifact>;
   science?: boolean;
@@ -162,6 +163,9 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
           "Query completion time is not source-data freshness or a cross-query snapshot.",
           "",
           preview,
+          meta.truncated === "none" && meta.rowCount === 1 && meta.columns.length === 1 &&
+            /^-?\d+(?:\.\d+)?$/.test(String(meta.preview[0]?.[0])) && String(meta.preview[0]?.[0]).length <= 100
+            ? "Complete scalar: " + meta.preview[0]![0] + " (" + meta.id + "#row=0&col=0). Cite directly; skip result_read." : "",
         ]
           .filter(Boolean)
           .join("\n");
@@ -234,7 +238,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
     promptSnippet: "Show engine, capabilities, schemas and budget for this session",
     parameters: Type.Object(runtime.revealGroup ? {
       tool_group: Type.Optional(Type.Union(TOOL_GROUPS.map(name => Type.Literal(name)), {
-        description: "Reveal tools until task end: compute (local), visuals (plots, diagrams), management (snapshots, charts, job actions).",
+        description: "Reveal tools for three idle turns: compute (local), visuals (plots, diagrams), management (snapshots, charts, job actions).",
       })),
     } : {}),
     executionMode: "sequential",
@@ -244,7 +248,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
         const group = (params as { tool_group?: ToolGroup }).tool_group;
         if (runtime.revealGroup && group && TOOL_GROUPS.includes(group)) {
           runtime.revealGroup(group);
-          return textOutput("Enabled the available " + group + " declarations for this task.", { group });
+          return textOutput("Enabled the available " + group + " declarations for three idle turns.", { group });
         }
         const snapshot = db.snapshot();
         const capabilities = snapshot.capabilities;
@@ -813,6 +817,10 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
   }
   const parallel = new Set(["session_info", "catalog_search", "result_read", "job_get", "job_cancel"]);
   let retryTask: string | undefined, sqlErrors = 0;
+  const successful = new Map<string, string>();
+  const tracked = new Set(["query_execute", "result_compute", "result_transform", "result_read", "object_describe", "catalog_search", "catalog_overview"]);
+  const failedLocal = new Set<string>();
+  let workerStopped = false;
   const failedPlans = new Set<string>();
   return tools.map(tool => {
     const execute = tool.execute;
@@ -820,9 +828,16 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
       execute: async (...args: Parameters<typeof execute>) => {
         let result;
         const taskId = runtime.currentTaskId();
-        if (retryTask !== taskId) { retryTask = taskId; sqlErrors = 0; failedPlans.clear(); }
+        if (retryTask !== taskId) { retryTask = taskId; sqlErrors = 0; failedPlans.clear(); failedLocal.clear(); successful.clear(); workerStopped = false; }
         const input = args[1] as { sql?: string; analyze?: boolean; dry_run?: boolean } | undefined;
         const key = tool.name === "query_execute" && typeof input?.sql === "string" && taskId ? input.sql.trim().replace(/;$/, "").trimEnd() : undefined;
+        const localKey = taskId && ["result_compute", "result_transform", "execute_code"].includes(tool.name)
+          ? tool.name + createHash("sha256").update(JSON.stringify(input, (_key, value) =>
+            value && typeof value === "object" && !Array.isArray(value)
+              ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value)).digest("hex") : undefined;
+        const fingerprint = runtime.revealGroup && taskId && tracked.has(tool.name) && !input?.dry_run
+          ? tool.name + createHash("sha256").update(JSON.stringify([runtime.targetScope?.(), input])).digest("hex") : undefined;
+        const previous = fingerprint && successful.get(fingerprint);
         const runsAnalysis = ANALYSIS_EXECUTION_TOOLS.has(tool.name) || (tool.name === "query_explain" && input?.analyze === true);
         try {
           runtime.authorizeTaskTool?.(tool.name, input);
@@ -835,9 +850,19 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
             throw new AppError("ANALYSIS_SCOPE_REQUIRED", "Record the analysis scope with analysis_plan before Python execution.");
           if (key && (failedPlans.has(key) || sqlErrors >= 2))
             throw new AppError("INVALID_INPUT", "Failed exploration cannot be repeated; stop or request clarification", { source_blocked: true });
+          if (localKey && (failedLocal.has(localKey) || (workerStopped && tool.name !== "execute_code")))
+            throw new AppError("RESULT_FAILED", "Do not repeat failed local work. Use an available independent method within scope or report incomplete.", { retry_blocked: true });
           result = await execute(...args);
         } catch (error) { result = errorOutput(error); }
         const code = (result.details as { code?: string })?.code;
+        if (fingerprint && !code && !result.isError && retryTask === taskId) {
+          if (successful.size >= 48) successful.delete(successful.keys().next().value!);
+          successful.set(fingerprint, (result.details as {result_id?:string})?.result_id ?? "metadata");
+        }
+        if (localKey && code && code !== "ANALYSIS_SCOPE_REQUIRED") {
+          failedLocal.add(localKey);
+          if ((result.details as { worker_reason?: string }).worker_reason) workerStopped = true;
+        }
         if (!code && runsAnalysis && !input?.dry_run) runtime.invalidateAnalysisReview?.();
         if (key && code && code !== "ANALYSIS_SCOPE_REQUIRED") {
           failedPlans.add(key);
@@ -846,8 +871,10 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
         let budget: Record<string, unknown> = {};
         try { const snap = db.snapshot(); const task = runtime.taskStatus(); budget = { queries_remaining: Math.max(0, snap.queries.limit - snap.queries.used), turns_remaining: Math.max(0, Number(task.max_turns ?? budgets.maxTurns) - Number(task.turns ?? 0)) }; } catch { /* metadata-only catalog */ }
         const warning = typeof budget.queries_remaining === "number" && budget.queries_remaining <= Math.ceil(budgets.maxQueries * .2) ? "Budget low: converge on findings using stored evidence." : "";
-        const content = [...result.content, { type: "text" as const, text: `budget=${JSON.stringify(budget)}${warning ? " " + warning : ""}` }];
-        return { ...result, content, details: { ...(result.details as object ?? {}), budget } };
+        const hint = workerStopped && localKey && code ? "Local SQL worker unavailable. Prefer enabled isolated Python over authorized results, otherwise disclose the gap. Do not silently requery."
+          : previous && !code ? "Repeated successful call. Reuse the latest evidence unless scope or freshness changed." : "";
+        const content = [...result.content, ...(hint ? [{type:"text" as const, text:hint}] : []), { type: "text" as const, text: `budget=${JSON.stringify(budget)}${warning ? " " + warning : ""}` }];
+        return { ...result, content, details: { ...(result.details as object ?? {}), ...(previous && !code ? { repeated: true } : {}), budget } };
       },
     } as ToolDefinition;
   });

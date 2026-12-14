@@ -151,7 +151,7 @@ class Panel extends A2uiLitElement {
       return field ? [predicate(control, field, data, chosen)] : [];
     });
     const indexes = c.fields.map(f => data.fields.indexOf(f));
-    const rows = data.rows.flatMap((row, i) => filters.every(filter => filter(row))
+    const rows = data.rows.flatMap((row, i) => this.state.actions.matchesRow?.(data.id, row) !== false && filters.every(filter => filter(row))
       ? [{ cells: indexes.map(j => row[j]), i }] : []);
     this.points = rows;
     if (!rows.length) return html`<p role="status">当前筛选没有匹配数据</p>`;
@@ -175,6 +175,8 @@ class Panel extends A2uiLitElement {
   render() {
     if (!this.controller?.props || !this.state) return nothing;
     const c = this.definition;
+    this.hidden = Boolean(this.state.actions.canvasStyle?.hidden.includes(c.id));
+    if (this.hidden) return nothing;
     const title = c.label && !["Text", "Metric", "EvidenceLink", "WhatIf", ...controls].includes(c.component);
     return html`${title ? html`<h4>${c.label}</h4>` : nothing}${this.body(c, this.state.tables.find(t => t.id === c.result_id))}`;
   }
@@ -211,7 +213,7 @@ const catalog = new Catalog("d4t4gent:analysis-v1", "1.0", [...layouts, ...leave
 }));
 
 customElements.define("d4-analysis", class extends HTMLElement {
-  disconnectedCallback() { this.processor?.dispose(); }
+  disconnectedCallback() { clearTimeout(contexts.get(this.surfaceState?.root)?.timer); this.processor?.dispose(); }
 });
 
 function dispose(host) {

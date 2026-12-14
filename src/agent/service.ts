@@ -5,6 +5,7 @@ import { AnalysisRuntime } from "../analysis/execution/runtime.js";
 import { HttpsSandboxManager, type SandboxManager } from "../analysis/execution/sandbox-manager.js";
 import { ownedResult } from "../analysis/results.js";
 import { computeSavedResult, summarizeSavedResult, transformSavedResult } from "../analysis/analytics-sdk.js";
+import { CanvasStore } from "../presentation/canvases.js";
 import { PresentationRuntime } from "../presentation/runtime.js";
 import { InteractionRequest } from "../presentation/interaction.js";
 import { DataBindingResolver } from "../presentation/bindings.js";
@@ -169,6 +170,12 @@ export class AnalysisService {
   readonly history: HistoryStore;
   private readonly workspace?: AnalysisWorkspace;
   private readonly presentation?: PresentationRuntime;
+  private readonly canvasStore?: CanvasStore;
+  get canvases() {
+    if (!this.canvasStore) throw new AppError("FEATURE_UNSUPPORTED", "未开启持久画布");
+    return this.canvasStore;
+  }
+  get canvasesEnabled() { return Boolean(this.canvasStore); }
   readonly diagrams: DiagramService;
   readonly profiles: ProfileStore;
   readonly businessContext: BusinessContextStore;
@@ -222,6 +229,9 @@ export class AnalysisService {
       this.workspace = new AnalysisWorkspace(this.history, results, new SnapshotStore(join(app.dataDir, "snapshots")),
         artifacts, this.diagrams.renderer, this.sharedAssets);
       if (app.presentation) this.presentation = new PresentationRuntime(new DataBindingResolver(this.workspace, results, artifacts));
+      if (this.presentation && app.uiEvents && app.persistentCanvases) {
+        this.canvasStore = new CanvasStore(join(app.dataDir, "canvases"), this.history, this.presentation, id => this.sessionTransitions.has(id));
+      }
     }
     this.glossary = new GlossaryStore(join(app.dataDir, "glossary"));
     this.sqlLibrary = new SqlLibraryStore(join(app.dataDir, "sql-library"));
@@ -307,6 +317,8 @@ export class AnalysisService {
   }
 
   /** Runner state for health reporting only; an unavailable runner never makes the service unready. */
+  get sandboxMetrics() { return this.python?.snapshot() ?? { available: false, profile: "disabled" }; }
+
   get sandboxStatus(): "disabled" | "available" | "unavailable" {
     return !this.python ? "disabled" : this.python.available ? "available" : "unavailable";
   }
@@ -1367,6 +1379,8 @@ export class AnalysisService {
       this.sessions.delete(sessionId);
       await live.close();
     }
+    if (this.canvasStore) await this.canvasStore.purge(sessionId);
+    else await rm(join(this.app.dataDir, "canvases", sessionId + ".json"), { force: true });
     await this.artifacts.store.deleteSession(sessionId);
     await this.diagrams.deleteSession(sessionId);
     await this.results.serializeWrite(sessionId, async () => {

@@ -24,7 +24,9 @@ import { TaskSkills, type SkillRegistry } from "../skills/registry.js";
 import type { ArtifactService } from "../artifacts/service.js";
 import type { DiagramArtifact, DiagramRequest } from "../artifacts/diagram-types.js";
 import { buildSystemPrompt } from "./prompts.js";
-import { LEAN_GUIDANCE, projectTools, toolFootprint, type ToolFootprint, type ToolGroup } from "./tool-profile.js";
+import { localTools, missingDelivery, type Deliveries } from "./completion.js";
+import { modelTool } from "./model-schema.js";
+import { LEAN_GUIDANCE, projectTools, toolFootprint, ToolLeases, type ToolFootprint, type ToolGroup } from "./tool-profile.js";
 import { createDatabaseTools, selectTools, toolCatalog, SOURCE_TOOLS, type ToolInfo, type ToolRuntime } from "./tools.js";
 import { EventBroker, type TaskEvent } from "./events.js";
 import type { ModelHandle } from "./model.js";
@@ -74,6 +76,10 @@ export interface TaskRecord {
   clarifications?: TaskClarification[];
   analysis_plan?: AnalysisPlan;
   analysis_review?: AnalysisReview;
+  deliveries?: Deliveries;
+  original_goal?: string;
+  recovery_results?: string[];
+  evidence_status?: "bound" | "reviewed" | "limited" | "unverified";
   surface_id?: string;
   results: string[];
   reused_results?: string[];
@@ -158,8 +164,9 @@ export class AnalysisSession {
   private finalMessage?: FinalAssistantMessage;
   private answerBeforeCitationRepair?: string;
   private reviewFailure?: ReviewFailure;
+  private readonly summaries = new WeakMap<AnalysisReview, string>();
   private readonly freshResults = new Set<string>();
-  private readonly requestedGroups = new Set<ToolGroup>();
+  private readonly requestedGroups = new ToolLeases();
   private savedAvailable = false;
   private readonly sourceInFlight = new Set<string>();
   private readonly sourceRequestsInFlight = new Set<number>();
@@ -217,7 +224,7 @@ export class AnalysisSession {
         analysisPlan: () => sessionRef.current?.analysis_plan,
         analysisWaiting: () => Boolean(analysis.stagedQuestion),
         setAnalysisPlan: (input) => analysis.setAnalysisPlan(input),
-        setAnalysisReview: (review) => analysis.setAnalysisReview(review),
+        setAnalysisReview: (review, summary) => analysis.setAnalysisReview(review, summary),
         invalidateAnalysisReview: () => {
           const task = sessionRef.current;
           if (task?.analysis_review) {
@@ -230,6 +237,10 @@ export class AnalysisSession {
         recoveryMode: () => sessionRef.current?.context?.recovery,
         authorizeTaskTool: (name, input) => {
           const task = sessionRef.current;
+          if (task?.context?.recovery === "continue") {
+            db.assertAssetAccess?.();
+            if (!CONTINUE_TOOLS.has(name)) throw new AppError("FORBIDDEN", "继续分析只允许使用已存结果。");
+          }
           if (task?.context?.recovery !== "verify") return;
           db.assertAssetAccess?.();
           const parent = analysis.getTask(task.context.reply_to!);
@@ -288,7 +299,7 @@ export class AnalysisSession {
         science: python?.science,
         revealGroup: app.leanTools && options.workspaceList ? group => {
           if (sessionRef.current?.status !== "running") throw new AppError("NO_ACTIVE_TASK", "Missing active task");
-          analysis.requestedGroups.add(group);
+          analysis.requestedGroups.grant(group, analysis.turns);
         } : undefined,
         executeCode: python ? (toolCallId, input, signal) => {
           const task = sessionRef.current;
@@ -339,17 +350,17 @@ export class AnalysisSession {
             const task = sessionRef.current;
             const activeSkills = task?.status === "running" && taskSkills?.task.taskId === task.id ? taskSkills : undefined;
             const lean = Boolean(toolRuntime.revealGroup && task);
-            const project = lean || app.compactTools;
             const verify = task?.context?.recovery === "verify";
-            if (!sourceBlocked && !pythonBlocked && !activeSkills && !project && !verify) return;
             return { messages: messages.map(message => {
-              if (message.role === "system" && message.toolsAdded && (sourceBlocked || pythonBlocked || project || verify)) {
+              if (message.role === "system" && message.toolsAdded) {
                 const allowed = message.toolsAdded.filter(tool => !(sourceBlocked && SOURCE_TOOLS.has(tool.name))
+                  && (task?.context?.recovery !== "continue" || CONTINUE_TOOLS.has(tool.name))
                   && !(pythonBlocked && tool.name === "execute_code") && (!verify || VERIFY_TOOLS.has(tool.name)));
                 return { ...message, toolsAdded: projectTools(allowed, {
                   lean, compact: Boolean(app.compactTools), plan: task?.analysis_plan, reviewed: !!task?.analysis_review,
-                  saved: lean && analysis.savedAvailable, groups: lean ? analysis.requestedGroups : new Set<ToolGroup>(),
-                }) };
+                  saved: lean && analysis.savedAvailable, groups: lean ? analysis.requestedGroups.active(analysis.turns) : new Set<ToolGroup>(),
+                  workerUnavailable: !!task?.deliveries?.worker_reason,
+                }).map(tool => modelTool(tool, session?.model?.api ?? options.model.model.api)) };
               }
               if (activeSkills && message.role === "toolResult" && message.toolName === "skill_load"
                   && (message.details as { task_id?: string } | undefined)?.task_id === task?.id) {
@@ -445,6 +456,7 @@ export class AnalysisSession {
   get effectiveTools() {
     const blocked = this.db.snapshot().status === "unavailable" || Boolean(this.current?.source_recovery);
     return this.tools.filter(t => (this.current?.context?.recovery !== "verify" || VERIFY_TOOLS.has(t.name))
+      && (this.current?.context?.recovery !== "continue" || CONTINUE_TOOLS.has(t.name))
       && !(blocked && SOURCE_TOOLS.has(t.name)) && (t.name !== "execute_code" || this.python?.available));
   }
 
@@ -621,19 +633,26 @@ export class AnalysisSession {
     if (context?.recovery) {
       if (!context.reply_to || context.target_scope || context.tables?.length) throw new AppError("INVALID_INPUT", "请选择原会话中未通过核对的回答。");
       const parent = this.getTask(context.reply_to);
-      inheritedPlan = recoveryPlan(parent);
-      if (!inheritedPlan) throw new AppError("INVALID_INPUT", "只能对未通过数值核对的回答发起复核或重算。");
+      if (context.recovery === "continue") {
+        if (!["failed", "incomplete"].includes(parent.status) || !(parent.recovery_results ?? parent.results).length || parent.context?.recovery === "verify")
+          throw new AppError("INVALID_INPUT", "仅可从未完成任务的已存结果继续。");
+        if (parent.analysis_plan?.scope_status === "ready") inheritedPlan = { ...parent.analysis_plan, answered_at_lock: 0 };
+      } else {
+        inheritedPlan = recoveryPlan(parent);
+        if (!inheritedPlan) throw new AppError("INVALID_INPUT", "只能对未通过数值核对的回答发起复核或重算。");
+      }
       context = { ...context, target_scope: parent.context?.target_scope, tables: parent.context?.tables };
     }
     if (context?.reply_to) {
       const parent = this.getTask(context.reply_to);
-      if (!parent.answer?.trim() || ["queued", "running", "waiting_for_user"].includes(parent.status))
+      if ((!parent.answer?.trim() && context.recovery !== "continue") || ["queued", "running", "waiting_for_user"].includes(parent.status))
         throw new AppError("INVALID_INPUT", "请选择当前会话中已有最终回答的消息");
     }
     const hits = this.glossary?.match(this.businessContextScope, context?.recovery ? this.getTask(context.reply_to!).goal : goal);
     const record: TaskRecord = {
       ...(hits?.length && { glossary_hits: hits }),
       ...(context && { context }),
+      ...(context?.recovery === "continue" && { original_goal: this.getTask(context.reply_to!).original_goal ?? this.getTask(context.reply_to!).goal }),
       ...(inheritedPlan && { analysis_plan: inheritedPlan }),
       id: TASK_ID(),
       session_id: this.id,
@@ -673,7 +692,7 @@ export class AnalysisSession {
     return plan;
   }
 
-  private setAnalysisReview(review: AnalysisReview): void {
+  private setAnalysisReview(review: AnalysisReview, summary?: string): void {
     const task = this.current;
     if (!task || task.status !== "running" || this.stagedQuestion || this.abortRequested || this.timedOut)
       throw new AppError("NO_ACTIVE_TASK", "No running analysis can record evidence");
@@ -685,6 +704,7 @@ export class AnalysisSession {
     // A new review supersedes the one that authorized any staged view.
     this.withdrawPresentation("REVIEW_INVALIDATED");
     this.reviewFailure = undefined;
+    if (summary) this.summaries.set(review, summary);
     task.analysis_review = review;
     this.saveTask(task);
   }
@@ -811,7 +831,7 @@ export class AnalysisSession {
     if (!resumed) {
       this.freshResults.clear();
       this.requestedGroups.clear();
-      this.savedAvailable = Boolean(task.context?.reply_to);
+      this.savedAvailable = Boolean(task.context?.reply_to) || /已保存|已存结果|上一轮|本地计算|saved result/i.test(task.goal);
     }
     let repairFailure: RepairFailure | undefined;
     this.agent.setActiveToolsByName(this.effectiveTools.map(t => t.name));
@@ -931,6 +951,15 @@ export class AnalysisSession {
       results = await this.db.listResults();
       task.results = [...new Set([...results.filter((result) => result.taskId === task.id).map((result) => result.id),
         ...(task.reused_results ?? [])])];
+      const input = task.deliveries?.input;
+      if (input && task.deliveries?.failed && results.some(m => m.id === input && !m.error) && !task.results.includes(input))
+        task.results.unshift(input);
+      if (task.deliveries) delete task.deliveries.input;
+      if (task.context?.recovery === "continue" && !task.results.length) {
+        const prior = new Set(this.getTask(task.context.reply_to!).results);
+        task.results = results.filter(item => prior.has(item.id) && !item.error).map(item => item.id);
+      }
+      task.recovery_results = task.results.filter(id => results.some(m => m.id === id && !m.error));
       task.business_results = results.filter(result => result.taskId === task.id && result.business && !result.error).map(result => result.id);
       const entries = await this.artifacts.listBySession(this.id);
       task.artifacts = [...new Set([
@@ -944,6 +973,8 @@ export class AnalysisSession {
     // Event callbacks update this field while prompt() is awaited.
     const finalMessage = this.finalMessage as FinalAssistantMessage | undefined;
     const answerCheck = checkAnalysisAnswer(task.analysis_plan, task.analysis_review, finalMessage?.text ?? "");
+    const objective = task.original_goal ?? task.goal;
+    const missing = missingDelivery(task, results, this.staged?.task === task && this.staged.review === task.analysis_review, answerCheck.text, objective);
     this.stagedQuestion = undefined;
     if (this.abortRequested) {
       task.status = "cancelled";
@@ -992,6 +1023,10 @@ export class AnalysisSession {
     } else if (this.turns === 0 || !finalMessage?.text || finalMessage.hasTools || finalMessage.stopReason !== "stop") {
       task.status = "incomplete";
       task.error = { code: "TASK_INCOMPLETE", message: "The agent did not produce a complete final answer" };
+    } else if (missing && answerCheck.kind !== "scope" && (answerCheck.ok || missing.code === "COMPUTATION_INCOMPLETE")) {
+      task.status = "incomplete";
+      task.error = missing;
+      task.answer = answerCheck.text;
     } else if (!answerCheck.ok) {
       task.status = "incomplete";
       if (answerCheck.kind === "scope") {
@@ -1008,6 +1043,10 @@ export class AnalysisSession {
     } else {
       task.status = "succeeded";
     }
+
+    task.evidence_status = task.status !== "succeeded" || !task.analysis_review ? "unverified"
+      : task.analysis_review.status === "limited" ? "limited"
+      : this.summaries.get(task.analysis_review) === task.answer ? "bound" : "reviewed";
 
     // Stamped last: `finished_at` is what a polling client watches, so it must not be visible while
     // status is still "running".
@@ -1071,7 +1110,17 @@ export class AnalysisSession {
   }
 
   private finishTask(task: TaskRecord, durationMs?: number): void {
-    if (task.error) task.error = describeTaskError(task.error);
+    if (task.error) {
+      task.error = describeTaskError(task.error);
+      const reason = task.deliveries?.worker_reason;
+      if (reason && task.error.code === "COMPUTATION_INCOMPLETE") {
+        const causes: Record<string, string> = { out_of_memory: "内存不足", initialization: "进程初始化失败",
+          signal: "进程被外部信号终止", exit: "进程意外退出", timeout: "计算超时", resource_pressure: "计算资源暂时不足" };
+        task.error.title = "本地计算未完成 · " + (causes[reason] ?? "进程中断");
+      }
+      if (task.error.code === "MODEL_ERROR" && task.recovery_results?.length && !/400/.test(task.error.message))
+        task.error.hint = "可以切换模型后继续分析，或先查看结果表。";
+    }
     task.activity = taskActivity(task, this.history?.listEvents(task.id) ?? this.broker.list(task.id)).summary;
     const staged = this.staged?.task === task ? this.staged.staged : undefined;
     this.saveTask(task);
@@ -1102,11 +1151,14 @@ export class AnalysisSession {
       glossary_hits: task.glossary_hits,
       analysis_plan: task.analysis_plan,
       analysis_review: task.analysis_review,
+      evidence_status: task.evidence_status,
+      deliveries: task.deliveries,
       activity: task.activity,
       turns: task.turns,
       usage: task.usage,
       context_usage: safeContextUsage(this.agent),
       results: task.results,
+      recovery_results: task.recovery_results,
       business_results: task.business_results,
       operations: task.operations,
       source_requests: task.source_requests,
@@ -1228,6 +1280,12 @@ export class AnalysisSession {
         break;
       }
       case "tool_execution_start": {
+        this.requestedGroups.touch(event.toolName, this.turns);
+        if (event.toolName === "result_transform" || event.toolName === "result_compute") {
+          const id = event.args?.result_id ?? event.args?.source?.id;
+          if (typeof id === "string" && /^res_[a-z0-9]{8,40}$/.test(id))
+            (task.deliveries ??= { local: [] }).input = id;
+        }
         if (SOURCE_TOOLS.has(event.toolName)) this.sourceInFlight.add(event.toolCallId);
         this.broker.publish(task.id, "tool_started", {
           call_id: event.toolCallId,
@@ -1274,7 +1332,25 @@ export class AnalysisSession {
           this.saveTask(task);
         }
         const python = event.toolName === "execute_code";
+        const failed = Boolean(event.isError || details?.code);
         const pythonDetails = result?.details as { execution_id?: unknown; datasets?: unknown; artifacts?: CalculationFile[] } | undefined;
+        const delivery = task.deliveries ??= { local: [] };
+        if (localTools.has(event.toolName)) {
+          const outputs = failed ? [] : datasetsOf(event.toolName, details, pythonDetails);
+          if (!outputs.length) {
+            delivery.failed = details?.code ?? "NO_SAVED_OUTPUT";
+            if (details?.worker_reason) delivery.worker_reason = details.worker_reason;
+          } else {
+            delete delivery.worker_reason;
+            delete delivery.failed;
+            delivery.local.push(...outputs.map(item => item.result_id));
+          }
+        } else if (event.toolName === "query_execute") {
+          if (failed && details?.code) delivery.queryFailed = details.code;
+          else if (details?.result_id) delete delivery.queryFailed;
+        } else if (["presentation_publish", "chart_create", "chart_revise"].includes(event.toolName)) {
+          delivery.viewFailed = failed;
+        }
         if (python && !event.isError && !details?.code && pythonDetails?.artifacts?.length) {
           const files = task.calculation_files ??= [];
           for (const file of pythonDetails.artifacts) {
@@ -1343,13 +1419,14 @@ export class AnalysisSession {
           // silently replace a model's own claims or scope notes with the template.
           const summary = this.staged?.task === task && this.staged.review === task.analysis_review
             ? this.staged.staged.summary : undefined;
-          const text = summary && !hasTools && message.stopReason === "stop" && rawText === "[[dashboard]]"
-            ? summary : rawText;
+          const findings = task.analysis_review && this.summaries.get(task.analysis_review);
+          const replacement = rawText === "[[dashboard]]" ? summary : rawText === "[[findings]]" ? findings : undefined;
+          const text = !hasTools && message.stopReason === "stop" ? replacement ?? rawText : rawText;
           const check = checkAnalysisAnswer(task.analysis_plan, task.analysis_review, text);
           const ready = text && !hasTools && message.stopReason === "stop" && !this.stagedQuestion && !this.abortRequested && !this.timedOut &&
             !this.turnBudgetExceeded && !citationRepairIssue(this.answerBeforeCitationRepair, check, task.analysis_review);
           if (text && (!task.analysis_plan || ready)) task.answer = check.text;
-          if (ready) {
+          if (ready && !task.deliveries?.failed && !task.deliveries?.viewFailed && !task.deliveries?.queryFailed) {
             // Completed model response, not an intermediate query preview. Final task status
             // still arrives after result/artifact bookkeeping and can supersede this view.
             this.broker.publish(task.id, "answer_ready", { answer: check.text });
@@ -1369,6 +1446,7 @@ export class AnalysisSession {
 }
 
 interface ToolDetails {
+  worker_reason?: string;
   review_reason?: ReviewFailure;
   code?: string;
   chart_id?: unknown;
@@ -1381,6 +1459,8 @@ interface ToolDetails {
   truncated?: unknown;
 }
 
+const CONTINUE_TOOLS = new Set(["session_info", "workspace_list", "analysis_plan", "analysis_review", "result_read",
+  ...localTools, "ask_user", "chart_create", "presentation_publish", "skill_load"]);
 const DATASET_TOOLS = new Set(["query_execute", "query_explain", "result_compute", "result_transform"]);
 
 /** Committed datasets a finished tool call produced, as identifiers and counts. */

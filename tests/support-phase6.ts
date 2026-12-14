@@ -41,13 +41,14 @@ export const CHART_SLOT = 10;
 
 /** One service, one loopback model and one HTTP app over a synthetic PGlite source. */
 export async function harness(script: (turn: number, ids: string[], phase: number) => Step | Promise<Step>,
-  flags: { leanTools?: boolean; compactTools?: boolean; uiEvents?: boolean; sandbox?: { manager: SandboxManager; owners?: string[]; science?: boolean }; owner?: string } = {}) {
+  flags: { canvases?: boolean; leanTools?: boolean; compactTools?: boolean; uiEvents?: boolean; sandbox?: { manager: SandboxManager; owners?: string[]; science?: boolean }; owner?: string } = {}) {
   const app = await testConfig();
   app.analysisWorkspace = app.presentation = true;
   app.uiEvents = flags.uiEvents ?? true;
   app.compactTools = flags.compactTools;
   app.leanTools = flags.leanTools;
   app.measureTools = true;
+  app.persistentCanvases = flags.canvases;
   const declarations: Array<{ names: string[]; bytes: number }> = [];
   if (flags.sandbox) {
     app.pythonSandbox = { science: flags.sandbox.science, owners: flags.sandbox.owners ?? [callerKey(app.apiToken)], url: "https://runner.fixture",

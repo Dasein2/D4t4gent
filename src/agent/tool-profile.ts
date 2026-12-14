@@ -11,12 +11,28 @@ const management = new Set(["job_get", "job_cancel", "chart_list", "chart_archiv
 const readyOnly = new Set(["analysis_review", "presentation_publish", "execute_code"]);
 const dashboard = z.toJSONSchema(z.strictObject({ dashboard: Dashboard }), { io: "input" });
 
+/** Explicit groups expire after three idle model turns; implicit capabilities depend on state. */
+export class ToolLeases {
+  private until = new Map<ToolGroup, number>();
+  grant(group: ToolGroup, turn: number) { this.until.set(group, turn + 3); }
+  touch(name: string, turn: number) {
+    const group = compute.has(name) ? "compute" : management.has(name) ? "management" : visuals.has(name) ? "visuals" : undefined;
+    if (group && this.until.has(group)) this.grant(group, turn);
+  }
+  active(turn: number) {
+    for (const [group, end] of this.until) if (turn > end) this.until.delete(group);
+    return new Set(this.until.keys());
+  }
+  clear() { this.until.clear(); }
+}
+
 export interface Projection {
   compact: boolean;
   lean: boolean;
   plan?: AnalysisPlan;
   reviewed: boolean;
   saved: boolean;
+  workerUnavailable?: boolean;
   groups: ReadonlySet<ToolGroup>;
 }
 
@@ -27,6 +43,7 @@ export function projectTools<T extends { name: string; parameters: unknown; desc
   return tools.filter(({ name }) => {
     if ((state.compact || state.lean) && !ready && readyOnly.has(name)) return false;
     if (!state.lean) return true;
+    if (state.workerUnavailable && compute.has(name)) return false;
     if (management.has(name)) return state.groups.has("management");
     if (compute.has(name)) return state.saved || ready || state.groups.has("compute");
     if (visuals.has(name)) return state.groups.has("visuals") || visual || (state.saved && name === "chart_create");
@@ -42,7 +59,7 @@ export function projectTools<T extends { name: string; parameters: unknown; desc
 }
 
 export const LEAN_GUIDANCE = [
-  "Task-scoped declarations: call only currently offered tools. session_info(tool_group=compute|visuals|management) reveals that group for this task. Re-fetching the same group is unnecessary.",
+  "Task-scoped declarations: call only currently offered tools. session_info(tool_group=compute|visuals|management) reveals that group for three idle turns. Request it again only after expiry.",
   "Saved result or ready plan reveals local compute. For plots use chart_create after saving rows; for diagrams request visuals. A ready chart/report plan reveals dashboard; analysis_review reveals components. An enabled Python runner requires a ready plan. Never add a plan for a simple lookup just to unlock tools.",
   "Use workspace_list for saved datasets, snapshots, artifacts and runs. Budget is included in tool replies. Request management only for snapshot edits, chart history/edits or explicit job actions."
 ].join("\n");

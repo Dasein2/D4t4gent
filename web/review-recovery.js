@@ -30,6 +30,32 @@ function action(label, css, run) {
   return button;
 }
 
+export function attachTaskRecovery(box, task, { openResult, recover, switchModel }) {
+  const { error } = task;
+  const results = task.recovery_results ?? task.results ?? [];
+  if (error.retryable === false || !["incomplete", "failed"].includes(task.status)) return;
+  const choices = el("div", "review-choices");
+  const note = el("div", "review-feedback");
+  note.setAttribute("role", "status");
+  function add(label, run) {
+    choices.append(action(label, "ghost", async event => {
+      if (run === switchModel) event.stopPropagation();
+      try { note.textContent = await run() || ""; }
+      catch { note.textContent = "操作未完成，请检查会话和数据是否仍然可用。"; }
+    }));
+  }
+  if (results.length && task.context?.recovery !== "verify") {
+    const label = error.code === "VIEW_INCOMPLETE" ? "重新生成图表"
+      : error.code === "COMPUTATION_INCOMPLETE" ? "重试计算" : "从已存结果继续";
+    add(label, () => recover(task, "continue"));
+    add("查看结果表", async () => { await openResult(results.at(-1)); });
+    box.append(el("div", "review-scope", "已保存 " + results.length + " 份结果。继续时会调用模型，仅使用会话中已存的数据。"));
+  }
+  if (error.category === "model") add("切换模型", switchModel);
+  add(error.category === "source" ? "修改查询条件" : "编辑原问题", () => recover(task, "draft"));
+  box.append(choices, note);
+}
+
 export function attachReviewRecovery(box, task, { openRef, recover }) {
   const problem = task.error.review;
   const plan = task.analysis_plan;

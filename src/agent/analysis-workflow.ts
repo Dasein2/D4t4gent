@@ -21,9 +21,29 @@ export const AnalysisPlanInput = z.strictObject({
 export type AnalysisPlanInput = z.infer<typeof AnalysisPlanInput>;
 export type AnalysisPlan = AnalysisPlanInput & { answered_at_lock: number };
 
+const Finding = z.strictObject({
+  label: z.string().trim().min(1).max(64).regex(/^[\p{L}\p{N} _（）()%.·-]+$/u),
+  value_ref: z.string().max(400),
+  column: z.string().min(1).max(256).optional(),
+  format: z.enum(["exact", "currency", "percent"]).optional(),
+});
+
+// Format decimal text without converting it to a binary float. Never infer a currency unit.
+export function findingValue(raw: unknown, format?: string) {
+  const value = String(raw);
+  if (!["string", "number", "bigint"].includes(typeof raw) || value.length > 256 || !/^-?\d+(?:\.\d+)?$/.test(value))
+    throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Findings require an exact numeric cell.");
+  if (format !== "currency" && format !== "percent") return value;
+  const [whole, fraction = ""] = value.replace(/^-/, "").split(".");
+  const digits = format === "percent" ? 4 : 2;
+  const cents = BigInt(whole + fraction.padEnd(digits, "0").slice(0, digits)) + BigInt(Number(fraction[digits] ?? 0) >= 5);
+  return (value.startsWith("-") && cents ? "-" : "") + String(cents / 100n) + "." + String(cents % 100n).padStart(2, "0") + (format === "percent" ? "%" : "");
+}
+
 const ReviewInput = z.strictObject({
   status: z.enum(["supported", "limited"]),
-  refs: z.array(z.string().trim().min(1).max(400)).max(16),
+  refs: z.array(z.string().trim().min(1).max(400)).max(16).default([]),
+  findings: z.array(Finding).min(1).max(16).optional(),
   limitations: z.array(note).max(6).default([]),
 });
 export type AnalysisReview = z.infer<typeof ReviewInput>;
@@ -66,7 +86,7 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
       name: "analysis_review",
       label: "Check evidence before answering",
       description: (runtime.publishPresentation ? "Skip this separate call for a complete grouped dashboard: presentation_publish.dashboard includes the review. " : "")
-        + "For planned analyses, review comparability, grain, joins, denominators and any material gaps before answering. Submit the exact saved result or chart cell for each main finding you will report, matching the metric column and row (for example, cite the share column for a share). Include main findings presented in Markdown tables. Use supported when the evidence covers the stated scope. Use limited with limitations for incomplete evidence or causal hypotheses. The service checks the cited cells and session scope. In the final response write each reviewed ref in full, including #row=…&col=…, next to its value. A result id alone is not a citation.",
+        + "For numeric answers prefer findings [{label,value_ref,column,format}] with exact column name and no refs. Use percent only on fractional ratios, currency for two decimal places. Reply [[findings]] alone. Otherwise use refs. For planned analyses, review comparability, grain, joins, denominators and any material gaps before answering. Submit the exact saved result or chart cell for each main finding you will report, matching the metric column and row (for example, cite the share column for a share). Include main findings presented in Markdown tables. Use supported when the evidence covers the stated scope. Use limited with limitations for incomplete evidence or causal hypotheses. The service checks the cited cells and session scope. For refs mode only, in the final response write each reviewed ref in full, including #row=…&col=…, next to its value. A result id alone is not a citation.",
       parameters: Type.Unsafe<AnalysisReview>(z.toJSONSchema(ReviewInput, { io: "input" })),
       executionMode: "sequential",
       execute: async (_id, params) => {
@@ -74,7 +94,13 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
         if (!parsed.success) throw new AppError("INVALID_INPUT", "Provide a review status and value refs. Include limitations for a limited finding.");
         if (!runtime.setAnalysisReview) throw new AppError("NO_ACTIVE_TASK", "No running analysis can record evidence");
         const { status, limitations } = parsed.data;
-        const refs = [...new Set(parsed.data.refs)];
+        const findings = parsed.data.findings;
+        if (findings && parsed.data.refs.some(ref => !findings.some(item => item.value_ref === ref)))
+          throw new AppError("INVALID_INPUT", "When using findings do not add other refs.");
+        const refs = [...new Set(findings?.map(item => item.value_ref) ?? parsed.data.refs)];
+        const lines: string[] = [];
+        if (findings && findings.length !== refs.length)
+          throw new AppError("INVALID_INPUT", "Each finding must use a distinct cell.");
         if (status === "supported" && limitations.length)
           throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Supported findings take no limitations. For a material gap use status limited and retain the limitations.");
         if (status === "supported" && !refs.length)
@@ -82,10 +108,13 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
         if (status === "limited" && !limitations.length)
           throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Explain the material limitation for a limited finding.");
 
+        const pages = new Map<string, Awaited<ReturnType<typeof runtime.db.readResult>>>();
         for (const ref of refs) {
           const result = parseResultValueRef(ref);
           if (result) {
-            const page = await runtime.db.readResult(result.id, result.row, 1);
+            const key = result.id + ":" + result.row;
+            const page = pages.get(key) ?? await runtime.db.readResult(result.id, result.row, 1);
+            pages.set(key, page);
             if (page.offset !== result.row || !page.rows[0] || result.column >= page.columns.length ||
                 result.column >= page.rows[0].length)
               throw new AppError("ANALYSIS_REVIEW_REQUIRED", `Result cell is unavailable: ${ref}`, { review_reason: "cell_missing" });
@@ -93,8 +122,16 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
               throw new AppError("ANALYSIS_REVIEW_REQUIRED", "A cropped result can only support a limited finding about its retained rows.", { review_reason: "truncated" });
             if (status === "supported" && page.synthetic)
               throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Synthetic results require a limited finding that discloses the simulation.", { review_reason: "synthetic" });
+            const item = findings?.[lines.length];
+            if (item) {
+              if (item.column && page.columns[result.column]?.name !== item.column)
+                throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Finding column does not match the reviewed cell.");
+              const value = findingValue(page.rows[0][result.column], item.format);
+              lines.push("- " + item.label + " **" + value + "**（" + ref + "）");
+            }
             continue;
           }
+          if (findings) throw new AppError("INVALID_INPUT", "Findings require saved result cells.");
           const target = parseArtifactRef(ref);
           if (!target) throw new AppError("ANALYSIS_REVIEW_REQUIRED", `Use an exact saved value ref: ${ref}`, { review_reason: "invalid_ref" });
           const artifact = await runtime.artifacts.ownedBy(target.artifactId, runtime.db.id);
@@ -104,9 +141,11 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
           if (!cell || (cell.row_index === null && status !== "limited"))
             throw new AppError("ANALYSIS_REVIEW_REQUIRED", `Chart cell is missing: ${ref}`, { review_reason: "cell_missing" });
         }
+        runtime.db.assertAssetAccess?.();
         const review = { status, refs, limitations };
-        runtime.setAnalysisReview(review);
-        return reply(review);
+        if (findings && limitations.length) lines.push("", "适用范围与限制", ...limitations.map(note => "- " + note));
+        runtime.setAnalysisReview(review, findings ? lines.join("\n") : undefined);
+        return findings ? reply({ ...review, instruction: "Reply exactly [[findings]] alone. The server supplies values and citations." }) : reply(review);
       },
     }),
   ];

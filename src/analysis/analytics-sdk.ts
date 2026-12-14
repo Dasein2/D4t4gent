@@ -7,6 +7,7 @@ import { reusableSql } from "./reuse.js";
 import { AppError } from "../errors.js";
 
 interface SavedOptions {
+  signal?: AbortSignal;
   taskId?: string;
   reuse?: boolean;
   authorize?: () => Promise<void>;
@@ -32,7 +33,7 @@ export function transformSavedResult(store: ResultStore, meta: ResultMeta, sql: 
   if (meta.error) throw new AppError("RESULT_FAILED", "Cannot transform a failed result");
   const reuse = options.reuse && !options.allowPartial && !meta.business && meta.truncated === "none" && reusableReduction(sql);
   const reuseKey = reuse ? workspaceCacheKey("reduction", [1, meta.id, sql]) : undefined;
-  return localSql(store, meta, sql, limits, { taskId: options.taskId, allowPartial: options.allowPartial, reuseKey, authorize: options.authorize });
+  return localSql(store, meta, sql, limits, { taskId: options.taskId, allowPartial: options.allowPartial, reuseKey, signal: options.signal, authorize: options.authorize });
 }
 
 export function workspaceCacheKey(scope: "source" | "structured" | "reduction", data: unknown): string {
@@ -46,5 +47,5 @@ export function computeSavedResult(
 ) {
   const sql = compileResultOperation(meta, operation);
   const reuseKey = options.reuse ? workspaceCacheKey("structured", [1, meta.id, sql]) : undefined;
-  return localSql(store, meta, sql, limits, { taskId: options.taskId, reuseKey, authorize: options.authorize });
+  return localSql(store, meta, sql, limits, { taskId: options.taskId, reuseKey, signal: options.signal, authorize: options.authorize });
 }

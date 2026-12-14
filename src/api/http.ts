@@ -142,6 +142,7 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
         skills: Boolean(config.analysisSkills),
         presentation: Boolean(config.presentation),
         ui_events: Boolean(config.uiEvents),
+        ...(service.canvasesEnabled && { canvases: true }),
         python_sandbox: service.sandboxStatus,
       },
     });
@@ -167,6 +168,10 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
     if (expected !== undefined && expected !== account.username) throw new AppError("UNAUTHORIZED", "Account has changed; reload the console");
     next();
   };
+  app.get("/api/admin/analysis-runtime", requireAdmin, (_req, res) => {
+    res.setHeader("cache-control", "private, no-store");
+    res.json(service.sandboxMetrics);
+  });
   app.use("/api/admin", requireAdmin, express.json({ limit: "2mb" }), accountManagement, adminAssetsRouter(service, auth));
   app.use("/api/account", requireAdmin, express.json({ limit: "4kb" }), accountManagement);
   app.use((req, _res, next) => {
@@ -494,6 +499,21 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
       limit: req.query.limit === undefined ? undefined : intParam(req.query.limit, 6, 1, 20, "limit"),
     });
     res.json(await service.listWorkspace(req.params.id, ownerOf(req), request));
+  });
+
+  const boards = "/v1/sessions/:id/canvases";
+  app.get(boards, async (req, res) => {
+    res.set("Cache-Control", "private, no-store").json({ items: await service.canvases.list(req.params.id, ownerOf(req)) });
+  });
+  app.post(boards, async (req, res) => {
+    res.set("Cache-Control", "private, no-store").status(201).json(await service.canvases.add(req.params.id, ownerOf(req), req.body));
+  });
+  app.get("/v1/sessions/:id/canvases/:board", async (req, res) => {
+    const version = req.query.version === undefined ? undefined : intParam(req.query.version, 1, 1, 1000000, "version");
+    res.set("Cache-Control", "private, no-store").json(await service.canvases.read(req.params.id, ownerOf(req), req.params.board, version));
+  });
+  app.post("/v1/sessions/:id/canvases/:board", async (req, res) => {
+    res.set("Cache-Control", "private, no-store").json(await service.canvases.change(req.params.id, ownerOf(req), req.params.board, req.body));
   });
 
   app.post("/v1/sessions/:id/tasks", async (req, res) => {
@@ -920,7 +940,7 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
       () => res.status(404).end(),
     );
   });
-  for (const file of ["composer-context.js", "chat-composer.js", "chat-history.js", "review-recovery.js", "explore.js", "charts.js", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "glossary.js", "sql-library.js", "library-ui.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "answer-views.js", "business-report.js", "diagrams.js", "diagrams.css", "admin-console.js", "admin-console.css"]) {
+  for (const file of ["composer-context.js", "chat-composer.js", "chat-history.js", "review-recovery.js", "canvases.js", "canvases.css", "explore.js", "charts.js", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "glossary.js", "sql-library.js", "library-ui.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "answer-views.js", "business-report.js", "diagrams.js", "diagrams.css", "admin-console.js", "admin-console.css"]) {
     app.get("/" + file, (_req, res) => { void readFile(new URL(file, webRoot), "utf8").then(code => res.type(file.endsWith("css") ? "text/css" : "application/javascript").send(code), () => res.status(404).end()); });
   }
   app.get("/presentation/:file", (req, res) => {

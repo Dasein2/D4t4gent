@@ -41,8 +41,8 @@ export function analysisTools(runtime: ToolRuntime): ToolDefinition[] {
       parameters: Type.Object({ result_id: id, operation: Type.Unsafe<ResultOperation>(z.toJSONSchema(ResultOperation, { io: "input" })) }, { additionalProperties: false }),
       executionMode: "sequential",
       annotations: { ...annotations, readOnlyHint: false },
-      execute: async (_id, p) => {
-        const m = await db.resultCompute(p.result_id, p.operation, runtime.currentTaskId(), runtime.recoveryMode?.() === "recalculate");
+      execute: async (_id, p, signal) => {
+        const m = await db.resultCompute(p.result_id, p.operation, runtime.currentTaskId(), runtime.recoveryMode?.() === "recalculate", signal);
         return output({ result_id: m.id, rows: m.rowCount, preview: m.preview.slice(0, 5), columns: m.columns, lineage: m.lineage, executed_at: m.createdAt, warnings: m.warnings,
           ...(m.cached ? { cached: true, cache_age_ms: m.cacheAgeMs } : {}) });
       },
@@ -69,7 +69,7 @@ export function analysisTools(runtime: ToolRuntime): ToolDefinition[] {
       label: "Analyze stored rows with SQL",
       description:
         "Run PostgreSQL SELECT on a stored result or named snapshot, exposed as the local table named data (for example SELECT count(*) FROM data). This does not query the source. " +
-        "Use for aggregation, filtering, sorting or TopN+Other. Returns a new result_id with parent lineage and preserves decimal precision. Snapshots must be complete.",
+        "Use for aggregation, filtering or sorting. For a top-N sum use SELECT sum(metric) AS total FROM (SELECT metric FROM data ORDER BY metric DESC LIMIT N) AS ranked (substitute actual field and N). Avoid array_agg, string_agg and other unsupported functions. Returns a new result_id with parent lineage and preserves decimal precision. Snapshots must be complete.",
       parameters: Type.Object({
         source: Type.Object({
           kind: Type.Union([Type.Literal("result"), Type.Literal("snapshot")]),
@@ -80,17 +80,20 @@ export function analysisTools(runtime: ToolRuntime): ToolDefinition[] {
       }, { additionalProperties: false }),
       executionMode: "sequential",
       annotations: { ...annotations, readOnlyHint: false },
-      execute: async (_id, p) => {
+      execute: async (_id, p, signal) => {
         if (p.source.kind === "snapshot" && p.allow_partial) {
           throw new AppError("INVALID_INPUT", "allow_partial is only supported for a result source; snapshots must be complete");
         }
         const taskId = runtime.currentTaskId();
-        const fresh: [] | [true] = runtime.recoveryMode?.() === "recalculate" ? [true] : [];
+        const recalculate = runtime.recoveryMode?.() === "recalculate";
+        const fresh: [boolean?, AbortSignal?] = signal || recalculate ? [recalculate, signal] : [];
         const m = p.source.kind === "snapshot"
           ? await db.snapshotQuery(p.source.id, p.sql, taskId, ...fresh)
           : await db.resultSql(p.source.id, p.sql, p.allow_partial ?? false, taskId, ...fresh);
         return output({
           result_id: m.id,
+          ...(m.rowCount === 1 && m.columns.length === 1 && m.truncated === "none" && !runtime.analysisPlan?.()
+            ? { citation: m.id + "#row=0&col=0", next: "Complete scalar. Cite this value directly and finish. No analysis_review without a plan." } : {}),
           rows: m.rowCount,
           truncated: m.truncated,
           ...(m.cached ? { cached: true, cache_age_ms: m.cacheAgeMs, executed_at: m.createdAt } : {}),
@@ -189,6 +192,8 @@ export function analysisTools(runtime: ToolRuntime): ToolDefinition[] {
 export function recoveryHint(error: unknown): string {
   if (!(error instanceof AppError))
     return "Narrow the request and inspect session capabilities; do not repeat the same failing call.";
+  if (error.details?.worker_reason)
+    return "Worker unavailable. Do not retry result_compute or result_transform. Use isolated Python only if available and permitted, otherwise report incomplete.";
   switch (error.code) {
     case "QUERY_TIMEOUT":
       return "The connection SQL time limit was reached. Do not widen/repeat the scan. Check session_info; if unavailable, stop and request reconnect. Otherwise inspect partition filters/plan or summarize saved evidence. Timeout changes require connection settings, not SQL.";

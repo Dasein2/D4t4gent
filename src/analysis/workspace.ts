@@ -172,6 +172,10 @@ export class AnalysisWorkspace {
         return {
           id: task.id, created_at: task.created_at, status: task.status, started_at: task.started_at,
           finished_at: task.finished_at, result_count: outputs.length, result_ids: outputs.slice(0, 12),
+          executions: batches.filter(b => b.results.length && b.results.every(item => visible(item.meta.id)))
+            .slice(0, 8).map(b => ({ id: b.id, duration_ms: b.results[0]!.meta.durationMs,
+              outputs: b.results.length, files: b.files?.length ?? 0,
+              bytes: b.results.reduce((sum, item) => sum + item.meta.bytes, 0) })),
           execution_ids: batches.filter(batch => batch.results.length
             && batch.results.every(item => visible(item.meta.id))).map(batch => batch.id).slice(0, 8),
           error_code: task.error?.code,

@@ -19,6 +19,10 @@ type Entry = { category: TaskErrorCategory; title: string; hint: string; retryab
 const entry = (category: TaskErrorCategory, title: string, hint: string, retryable = true): Entry => ({ category, title, hint, retryable });
 
 const TABLE: Record<string, Entry> = {
+  COMPUTATION_INCOMPLETE: entry("evidence", "计算未完成", "缺少成功保存的计算结果。回答中的推算尚未核实，请基于已存数据重试计算。"),
+  COMPUTATION_UNCITED: entry("evidence", "已保存结果，回答缺少对应依据", "请查看结果表或继续核对引用。"),
+  VIEW_INCOMPLETE: entry("evidence", "图表未生成", "可继续生成图表，或先查看已保存的表格。"),
+  QUERY_INCOMPLETE: entry("source", "未取得查询结果", "请检查字段、筛选条件和数据范围。"),
   ANALYSIS_REVIEW_REQUIRED: entry("evidence", "答案里的数值引用没有通过核对", "这份答案尚未通过证据核对。请先查看原始依据，缺少必要数据时再按原口径重算。"),
   ANALYSIS_SCOPE_REQUIRED: entry("scope", "统计口径还没有确认", "这个问题有多种合理口径。请先回答追问，或在问题里写明口径后重试。"),
   TASK_BUDGET_EXCEEDED: entry("budget", "分析步骤已用完", "问题涉及的内容较多，在步数上限内没有写出结论。可以缩小范围，或拆成几个小问题。"),
@@ -53,6 +57,8 @@ const PREFIXES: Array<[RegExp, Entry]> = [
 
 /** Attach the category, a plain-language title and a next step to a raw task error. */
 export function describeTaskError(error: TaskErrorInfo): TaskErrorInfo {
+  if (error.code === "MODEL_ERROR" && /\b400\b|bad request/i.test(error.message))
+    return { code: error.code, message: error.message, ...entry("model", "模型拒绝了请求（400）", "可能与工具参数格式或上下文限制有关。可切换模型继续，已有结果仍可查看。") };
   const exact = Object.hasOwn(TABLE, error.code) ? TABLE[error.code] : undefined;
   const known = exact ?? PREFIXES.find(([pattern]) => pattern.test(error.code))?.[1] ?? FALLBACK;
   const review = error.code === "ANALYSIS_REVIEW_REQUIRED" && error.review;
