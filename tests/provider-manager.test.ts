@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { AnalysisService } from "../src/agent/service.js";
-import { ProviderWrite, ProviderStore } from "../src/agent/provider-store.js";
+import { ManagedModel, ProviderWrite, ProviderStore } from "../src/agent/provider-store.js";
 import { createHttpApp } from "../src/api/http.js";
 import { cleanup, testConfig } from "./support.js";
 
@@ -47,10 +47,14 @@ test("project providers work without pi, isolate credentials, test drafts and su
       const res = await fetch(origin + path, { method, headers: { "content-type": "application/json", ...(auth ? { authorization: "Bearer test-token" } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
       return { status: res.status, body: await res.json() as any };
     };
-    const config = { name: "Independent", api: "openai-completions", baseUrl, models: [{ id: "alpha", reasoning: true }, { id: "beta" }], apiKey: "project-secret", headers: { "X-Org": "private-org" } };
+    const config = { name: "Independent", api: "openai-completions", baseUrl, models: [
+      { id: "alpha", reasoning: true, thinkingLevelMap: { xhigh: "xhigh", max: "max" } },
+      { id: "beta", reasoning: true, thinkingLevelMap: { minimal: null, max: "high" } },
+    ], apiKey: "project-secret", headers: { "X-Org": "private-org" } };
     assert.equal((await call("/v1/model/providers", "GET", undefined, false)).status, 401);
     assert.equal((await call("/v1/model/providers/gw", "PUT", config)).status, 200);
     let listing = (await call("/v1/model/providers")).body;
+    assert.deepEqual(listing.providers[0].models.map((m: any) => m.thinkingLevelMap), config.models.map((m) => m.thinkingLevelMap));
     assert.equal(listing.providers[0].has_api_key, true);
     assert.deepEqual(listing.providers[0].header_names, ["X-Org"]);
     assert.equal(JSON.stringify(listing).includes("project-secret"), false);
@@ -87,6 +91,7 @@ test("project providers work without pi, isolate credentials, test drafts and su
     await service.shutdown(); const fresh = { ...app, model: { provider: "openai", modelId: "gpt-5.2", thinkingLevel: "off" as const } };
     service = await AnalysisService.create(fresh);
     assert.equal(service.modelView().provider, "gw"); assert.equal(service.modelView().ready, true);
+    assert.deepEqual(service.providerCatalog().providers[0]!.models.map((m) => m.thinkingLevelMap), config.models.map((m) => m.thinkingLevelMap));
     assert.equal((await service.testModel()).ok, true);
     assert.equal(requests.at(-1)?.auth, "Bearer project-secret");
     // A second channel never borrows the first one's credential.
@@ -111,26 +116,39 @@ test("project providers work without pi, isolate credentials, test drafts and su
   } finally { await close(http); await close(upstream); await service?.shutdown(); await cleanup(app); }
 });
 
-test("copies a pi channel once and then runs without either source file", async () => {
+test("read-only pi channels cannot be copied into project providers through HTTP", async () => {
   const app = await testConfig(); app.allowModelEdit = true;
   const modelsPath = join(app.dataDir, "source-models.json"), settingsPath = join(app.dataDir, "source-settings.json");
-  let service: AnalysisService | undefined;
+  let service: AnalysisService | undefined, http: Server | undefined;
   try {
     await writeFile(modelsPath, JSON.stringify({ providers: { "pi-source": { api: "openai-completions", baseUrl: "https://example.com/v1", apiKey: "import-secret", models: [{ id: "alpha", reasoning: true }] } } }));
     await writeFile(settingsPath, JSON.stringify({ enabledModels: ["pi-source/*"] }));
     const original = await readFile(modelsPath, "utf8");
     app.piModelsPath = modelsPath; app.piSettingsPath = settingsPath;
     service = await AnalysisService.create(app);
-    await service.importPiProvider("pi-source", "independent");
-    await assert.rejects(service.importPiProvider("pi-source", "independent"), /already exists/);
+    assert.ok(service.channels().channels.some((channel) => channel.id === "pi-source"));
+    const origin = await listen(http = createServer(await createHttpApp(service)));
+    const res = await fetch(origin + "/v1/model/import-pi", {
+      method: "POST", headers: { authorization: "Bearer test-token", "content-type": "application/json" },
+      body: JSON.stringify({ sourceId: "pi-source", targetId: "independent" }),
+    });
+    assert.equal(res.status, 404);
+    assert.deepEqual(service.providerCatalog().providers, []);
+    assert.equal("pi_available" in service.providerCatalog(), false);
     assert.equal(await readFile(modelsPath, "utf8"), original);
-    await service.selectChannel("independent", "alpha"); await service.shutdown();
-    app.piModelsPath = app.piSettingsPath = undefined;
-    service = await AnalysisService.create(app);
-    assert.equal(service.modelView().provider, "independent");
-    assert.equal(service.modelView().ready, true);
-    assert.equal(service.modelView().api_key_source, "managed");
-  } finally { await service?.shutdown(); await cleanup(app); }
+  } finally { await close(http); await service?.shutdown(); await cleanup(app); }
+});
+
+test("thinking mappings accept individual overrides and reject unknown levels or invalid values", () => {
+  const parse = (thinkingLevelMap: unknown) => ManagedModel.safeParse({ id: "alpha", reasoning: true, thinkingLevelMap });
+  for (const map of [{ xhigh: "xhigh" }, { max: "max" }, { low: null }]) {
+    const result = parse(map);
+    assert.ok(result.success);
+    assert.deepEqual(result.data.thinkingLevelMap, map);
+  }
+  for (const map of [{ turbo: "high" }, { max: 3 }, { xhigh: "x".repeat(41) }]) {
+    assert.equal(parse(map).success, false);
+  }
 });
 
 test("replacing the default model happens in one save instead of two refusals", async () => {
@@ -210,7 +228,7 @@ test("replacing the default model happens in one save instead of two refusals", 
     await rename(cataloguePath, cataloguePath + ".backup");
     await mkdir(cataloguePath);
     try {
-      await assert.rejects(service.saveProvider("other", ProviderWrite.parse({ ...config, apiKey: "wrong-key" }), false, { modelId: "alpha" }));
+      await assert.rejects(service.saveProvider("other", ProviderWrite.parse({ ...config, apiKey: "wrong-key" }), { modelId: "alpha" }));
       assert.equal(service.modelView().model_id, "beta");
       assert.equal((await service.testModel()).ok, true);
       assert.equal(auths.at(-1), "Bearer swap-secret");

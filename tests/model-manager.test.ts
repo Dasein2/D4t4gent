@@ -23,7 +23,7 @@ async function manager(activeProvider = "gw", editable = true) {
   };
   let catalog: any = { providers: [{ id: "gw", name: "Gateway", api: "openai-completions", baseUrl: "https://example.test/v1",
     models: [{ id: "alpha" }], authMode: "key" }], active: { provider: activeProvider, modelId: "alpha", thinkingLevel: "high" },
-    editable, storage: { protection: "aes-256-gcm" }, api_options: [], thinking_levels: ["off", "high"] };
+    editable, storage: { protection: "aes-256-gcm" }, api_options: [], thinking_levels: ["off", "high", "xhigh", "max"] };
   node("mmDiscovered").querySelectorAll = () => discoveredChecks.filter((n) => n.checked);
   node("mmModels").insertAdjacentHTML = (_where: string, html: string) => {
     const fields: Record<string, any> = {};
@@ -40,7 +40,6 @@ async function manager(activeProvider = "gw", editable = true) {
     document: { getElementById: () => root }, window: { confirm: () => true },
     api: async (path: string, options?: any) => {
       calls.push({ path, ...options });
-      if (path === "/v1/model/channels") return { channels: [] };
       if (path.endsWith("/discover")) return { models: [{ id: "beta" }, { id: "vision", name: "Vision", contextWindow: 8192, maxTokens: 2048, reasoning: true, input: ["text", "image"] }] };
       if (options?.method === "PUT") {
         const { selectModel, selectThinkingLevel, ...body } = options.body;
@@ -59,15 +58,23 @@ async function manager(activeProvider = "gw", editable = true) {
     if (touched) handlers.input!({ target: { id: "", closest: (s: string) => s === ".mm-model" ? rows.at(-1) : s === "#mmFields" ? node("mmFields") : null, matches: () => false } });
     return rows.at(-1);
   };
-  return { node, rows, calls, click, addRow, discoveredChecks };
+  return { root, node, rows, calls, click, addRow, discoveredChecks };
 }
+
+test("model management loads only project providers and retains JSON backup controls", async () => {
+  const m = await manager();
+  assert.deepEqual(m.calls.map((c) => c.path), ["/v1/model/providers"]);
+  assert.doesNotMatch(m.root.innerHTML, /mmMigrate|从 pi 迁移/);
+  assert.match(m.root.innerHTML, /id="mmExport"/);
+  assert.match(m.root.innerHTML, /id="mmImport"/);
+});
 
 test("read-only model management keeps its explanation and removes creation and import actions", async () => {
   const m = await manager("gw", false);
   assert.equal(m.node("mmReadOnly").hidden, false);
   assert.match(m.node("mmStatus").textContent, /只读/);
   assert.match(m.node("mmEditor").innerHTML, /渠道详情/);
-  for (const id of ["mmNew", "mmMigrate", "mmImportLabel"]) assert.equal(m.node(id).hidden, true);
+  for (const id of ["mmNew", "mmImportLabel"]) assert.equal(m.node(id).hidden, true);
   const before = m.calls.length;
   await m.click("mmNew");
   await m.click("mmSave");
@@ -135,7 +142,7 @@ test("duplicate IDs are rejected locally with a readable message", async () => {
 test("thinking map renders default / disabled / custom controls per level over a hidden JSON source", async () => {
   const m = await manager();
   const html = String(m.node("mmEditor").innerHTML);
-  for (const level of ["off", "high"]) assert.match(html, new RegExp('data-level="' + level + '" data-mode="default"'));
+  for (const level of ["off", "high", "xhigh", "max"]) assert.match(html, new RegExp('data-level="' + level + '" data-mode="default"'));
   assert.match(html, /data-tl-mode="off"[^>]*>已禁用/);
   assert.match(html, /<textarea data-field="thinkingLevelMap" hidden>/);
 });

@@ -554,16 +554,16 @@ session keeps the model handle it was created with. **测试模型** (`POST /v1/
 16-token completion, because a saved protocol or base URL can be well-formed and still wrong — that
 only shows up on a real request.
 
-### Channels imported from the pi config
+### Read-only pi channels
 
 The console can list and switch between every channel pi itself knows, without copying any secret
 into this service. It reads, and never writes, `~/.pi/agent/models.json`, `settings.json` and
 `auth.json` (`DATA_AGENT_PI_HOME`, `DATA_AGENT_PI_MODELS_PATH`, `DATA_AGENT_PI_SETTINGS_PATH`,
 `DATA_AGENT_MODEL_AUTH_PATH` override the locations):
 
-Production disables external pi imports by default; `DATA_AGENT_PI_IMPORT=0` also disables them
-explicitly in development. Project-owned channels always remain available. The model manager can
-copy a custom pi channel into a new project-owned channel once, without writing to the source.
+Production disables external pi configuration by default. Set `DATA_AGENT_PI_IMPORT=0` to disable
+it in development. The model manager edits only project-owned channels, which remain available
+independently of the pi configuration.
 
 - `GET /v1/model/channels` returns the channels, their models, why each one is ready
   (`key_source`: `channel` from a `models.json` key, `pi-auth` from an `auth.json` credential, or

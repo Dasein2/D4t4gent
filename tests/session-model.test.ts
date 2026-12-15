@@ -57,7 +57,9 @@ it("switches only the owned idle session, isolates credentials, hot-adds channel
     service = await AnalysisService.create(app);
     const provider = (key: string, org: string) => ProviderWrite.parse({ name: "Channel " + key.split("-")[0], api: "openai-completions", baseUrl,
       apiKey: key, headers: { "X-Org": org }, models: [{ id: "same-name", reasoning: true, contextWindow: 128000, maxTokens: 16000 }, { id: "small", contextWindow: 16000, maxTokens: 4096 }] });
-    await service.saveProvider("first", provider("first-key", "first-org"));
+    const firstProvider = provider("first-key", "first-org");
+    firstProvider.models[0]!.thinkingLevelMap = { minimal: null, xhigh: "xhigh", max: "max" };
+    await service.saveProvider("first", firstProvider);
     await service.selectChannel("first", "same-name", "low");
     const profile = service.profiles.save("alice", "fixture", connection, true);
     const a = await service.createSession(connection, "alice", undefined, profile.id);
@@ -119,6 +121,12 @@ it("switches only the owned idle session, isolates credentials, hot-adds channel
     // `max`/`xhigh` only exist when the model declares a mapping, so a plain reasoning model lands on high.
     assert.equal((await think("max")).session.agent.thinking_level, "high");
     assert.equal((await run(a, "think harder")).body.reasoning_effort, "high");
+    // B uses the mapped model. Unspecified levels remain available and disabled ones stay hidden.
+    assert.deepEqual(b.snapshot().agent.thinking_levels, ["off", "low", "medium", "high", "xhigh", "max"]);
+    for (const level of ["xhigh", "max"]) {
+      await request(b.id, "/thinking", 200, { method: "POST", body: JSON.stringify({ level }) });
+      assert.equal((await run(b, "use " + level)).body.reasoning_effort, level);
+    }
     release = undefined;
     const running = a.submit("hold"); await until(() => !!release);
     assert.equal((await think("low", 409)).error.code, "SESSION_BUSY");
@@ -149,7 +157,7 @@ it("switches only the owned idle session, isolates credentials, hot-adds channel
     const before = service.history.getSession(resumed.id, "alice");
     const savedTasks = service.history.listTasks(resumed.id, "alice");
     app.allowModelEdit = true;
-    await service.saveProvider("first", { ...provider("first-key", "first-org"), models: [{ ...provider("first-key", "first-org").models[1]! }] }, false, { modelId: "small" });
+    await service.saveProvider("first", { ...provider("first-key", "first-org"), models: [{ ...provider("first-key", "first-org").models[1]! }] }, { modelId: "small" });
     app.allowModelEdit = false;
     base = await listen(http = createServer(await createHttpApp(service)));
     const count = databaseOpens;

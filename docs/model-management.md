@@ -35,13 +35,15 @@ D4t4gent 使用 pi SDK 调用模型，但**不依赖 pi CLI 的个人配置目�
 
 ### 高级兼容性
 
-渠道和模型可配置 `compat` JSON（目前支持标量配置项，如 `supportsDeveloperRole`、`supportsReasoningEffort`、`maxTokensField`、`thinkingFormat`）。模型的「模型兼容性与思考映射」里，每个思考档位（off 到 max）都可以单独设为「默认 / 已禁用 / 自定义」：默认表示不写入该档位，沿用 pi 内置规则；已禁用写入 `null`，该档位不可选；自定义写入上游参数值，留空则与档位同名。底层仍是 `thinkingLevelMap` JSON，例如：
+渠道和模型可配置 `compat` JSON（目前支持标量配置项，如 `supportsDeveloperRole`、`supportsReasoningEffort`、`maxTokensField`、`thinkingFormat`）。在「模型兼容性与思考映射」中，可以单独调整任意档位。选「默认」沿用 SDK 内置规则，选「已禁用」写入 `null` 并从会话菜单隐藏该档位。选「自定义」可填写上游参数值，留空时使用档位名。
+
+当上游支持 `xhigh` 和 `max` 时，勾选「支持思考」，将这两档设为「自定义」后点击「保存渠道」。其他档位可保持默认。此时 `thinkingLevelMap` 只包含两项。
 
 ```json
-{"minimal": null, "low": "low", "high": "high", "xhigh": "xhigh", "max": "max"}
+{"xhigh": "xhigh", "max": "max"}
 ```
 
-`xhigh` 和 `max` 默认不启用，必须选「自定义」才会开启，且只有上游真的支持时才这样做。会话里的思考菜单只列出当前模型可用的档位。SDK 会把不支持的档位限制到模型的可用范围。这里只描述已验证的兼容差异，不自动推测。
+也可以只启用其中一档。会话里的思考菜单只列出当前模型配置允许的档位，SDK 会把不支持的档位限制到可用范围。保存渠道不会探测上游能力。
 
 ## 持久化与迁移
 
@@ -63,12 +65,9 @@ D4t4gent 使用 pi SDK 调用模型，但**不依赖 pi CLI 的个人配置目�
 
 存储文件损坏时不会静默覆盖为空。请先恢复文件或加密主密钥。
 
-## 可选 pi 导入
+## 可选的 pi 只读配置
 
-- 开发环境保留原来的 pi 只读集成。
-- 「从 pi 迁移渠道」把某个自定义渠道复制到一个新项目标识，包含可读取的字面量 key。导入后保存为项目自己的配置，不再依赖 pi 文件；不会写回 `~/.pi/agent/`。
-- `!command` / `$ENV` 形式的凭证表达式不会通过网页执行；导入此类配置后需要自行输入字面量凭证。OAuth 凭证不复制。
-- `DATA_AGENT_PI_IMPORT=0` 完全关闭外部 pi models/settings/auth 的读取。生产环境默认关闭，开发环境默认开启。
+开发环境默认允许从外部 pi 配置读取渠道、默认模型和凭证，供运行时使用。设置 `DATA_AGENT_PI_IMPORT=0` 可关闭此功能，生产环境默认关闭。网页模型管理只编辑项目渠道，不会从 pi 复制渠道或凭证。
 
 独立渠道定义优先于同名 pi 渠道。它不会借用同名 pi/.env 的 key；项目渠道仅使用它自己保存的凭证。
 
@@ -94,7 +93,7 @@ Docker Compose 已挂载 `/data`，无需挂载任何个人 pi 目录。请在 `
 
 ## HTTP API
 
-以下路由均需服务认证；写入、测试草稿、模型发现、pi 导入需要 `DATA_AGENT_ALLOW_MODEL_EDIT=1`。读取不回显任何凭证。
+以下路由均需服务认证。全局模型配置写入、测试草稿和模型发现需要 `DATA_AGENT_ALLOW_MODEL_EDIT=1`。读取不回显任何凭证。
 
 | Method | Path | 用途 |
 | --- | --- | --- |
@@ -103,7 +102,6 @@ Docker Compose 已挂载 `/data`，无需挂载任何个人 pi 目录。请在 `
 | DELETE | `/v1/model/providers/:id` | 删除非默认渠道及凭证 |
 | POST | `/v1/model/providers/:id/test` | `{config, modelId}` 测试草稿，不保存 |
 | POST | `/v1/model/providers/:id/discover` | 用草稿配置读取模型列表 |
-| POST | `/v1/model/import-pi` | `{sourceId, targetId}` 一次性复制自定义 pi 渠道 |
 | POST | `/v1/model/select` | `{provider, modelId, thinkingLevel?}` 设置默认模型并持久化 |
 | GET | `/v1/sessions/:id/models` | 会话所有者可见的模型目录，支持在线会话和历史会话 |
 | POST | `/v1/sessions/:id/model` | `{provider, modelId, thinkingLevel?}` 切换在线会话模型或保存历史会话下次恢复时使用的模型。会话忙碌时返回 409 |

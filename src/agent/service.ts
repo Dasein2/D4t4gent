@@ -38,7 +38,6 @@ import { createModelHandle, type ModelHandle } from "./model.js";
 import { buildChannelCatalog, type ChannelCatalog, type ChannelSelectionRequest } from "./channels.js";
 import { readPiConfig } from "./pi-config.js";
 import { ProviderStore, ProviderConfig, ProviderWrite, ProviderId } from "./provider-store.js";
-import { ManagedModel } from "./provider-store.js";
 import { discoverModels } from "./model-discovery.js";
 import { AnalysisSession, type TaskRecord } from "./runtime.js";
 import { buildTitleTranscriptFromTasks, generateTitleFromModel, type GeneratedSessionTitle } from "./session-title.js";
@@ -627,7 +626,6 @@ export class AnalysisService {
       editable: this.app.allowModelEdit,
       storage: { path: this.providers.path, status: this.providers.status, protection: this.providerKeys.protection,
         secrets_status: this.providerKeys.state().status },
-      pi_available: Boolean(this.app.piModelsPath),
       api_options: SELECTABLE_MODEL_APIS,
       thinking_levels: THINKING_LEVELS,
     };
@@ -636,7 +634,6 @@ export class AnalysisService {
   async saveProvider(
     id: string,
     body: ProviderWrite,
-    createOnly = false,
     /** Optionally save and select a model in this channel in the same operation. */
     selection: { modelId?: string; thinkingLevel?: ThinkingLevel } = {},
   ) {
@@ -646,7 +643,6 @@ export class AnalysisService {
       const { apiKey, headers, ...raw } = ProviderWrite.parse(body);
       const config = ProviderConfig.parse(raw);
       const previous = this.providers.get(id);
-      if (createOnly && previous) throw new AppError("INVALID_INPUT", "Target channel already exists; choose a new ID");
       if (this.providerKeys.state().status === "invalid") throw new AppError("INVALID_INPUT", "Project credential store is unreadable; restore its encryption key or repair it before saving");
       const oldSecret = AnalysisService.providerSecret(this.providerKeys, id);
       // Reusing a key after changing its destination must be an explicit act (re-enter or clear).
@@ -742,29 +738,6 @@ export class AnalysisService {
     const saved = sameEndpoint ? AnalysisService.providerSecret(this.providerKeys, id) : {};
     return { models: await discoverModels(config.api, config.baseUrl,
       config.authMode === "none" || apiKey === null ? undefined : apiKey ?? saved.key, headers ?? saved.headers) };
-  }
-
-  async importPiProvider(sourceId: string, targetId: string) {
-    this.assertModelEditable();
-    ProviderId.parse(targetId);
-    if (this.providers.get(targetId)) throw new AppError("INVALID_INPUT", "Target channel already exists; choose a new ID");
-    const pi = readPiConfig(this.app.piModelsPath, this.app.piSettingsPath);
-    const source = pi.providers[sourceId];
-    if (!source) throw new AppError("NOT_FOUND", "pi channel not found");
-    // Only import literal HTTP configuration; never import executable credential expressions.
-    const importedModels = Array.isArray(source.models) ? source.models as Record<string, unknown>[] : [];
-    const models = importedModels.map((m) => ManagedModel.parse({
-      id: m.id, name: m.name, reasoning: m.reasoning, input: m.input,
-      contextWindow: m.contextWindow, maxTokens: m.maxTokens,
-      thinkingLevelMap: (m as any).thinkingLevelMap, compat: (m as any).compat,
-    }));
-    return this.saveProvider(targetId, ProviderWrite.parse({
-      name: source.name || sourceId, baseUrl: source.baseUrl, api: source.api,
-      models, compat: source.compat, apiKey: pi.apiKeys[sourceId],
-      headers: source.headers && typeof source.headers === "object" ? Object.fromEntries(
-        Object.entries(source.headers).filter(([, value]) => typeof value === "string" && !value.trim().startsWith("!") && !value.includes("$")),
-      ) : undefined,
-    }), true);
   }
 
   private assertModelEditable(): void {

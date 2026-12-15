@@ -326,7 +326,7 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
     // ProviderWrite is strict: the selection travels beside the channel body, not inside it.
     const { selectModel: _model, selectThinkingLevel: _thinking, ...channel } = req.body ?? {};
     res.json(await service.saveProvider(ProviderId.parse(req.params.id), ProviderWrite.parse(channel),
-      false, { modelId: raw.selectModel, thinkingLevel: raw.selectThinkingLevel }));
+      { modelId: raw.selectModel, thinkingLevel: raw.selectThinkingLevel }));
   });
   app.delete("/v1/model/providers/:id", async (req, res) => {
     res.json(await service.deleteProvider(ProviderId.parse(req.params.id)));
@@ -337,10 +337,6 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
   });
   app.post("/v1/model/providers/:id/discover", async (req, res) => {
     res.json(await service.discoverProvider(ProviderId.parse(req.params.id), ProviderWrite.parse(req.body)));
-  });
-  app.post("/v1/model/import-pi", async (req, res) => {
-    const body = z.object({ sourceId: ProviderId, targetId: ProviderId }).parse(req.body);
-    res.json(await service.importPiProvider(body.sourceId, body.targetId));
   });
 
   app.post("/v1/model/select", async (req, res) => {

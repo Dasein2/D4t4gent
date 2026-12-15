@@ -19,7 +19,8 @@ export const ManagedModel = z.object({
   input: z.array(z.enum(["text", "image"])).min(1).default(["text"]),
   contextWindow: z.number().int().min(1024).max(4_000_000).default(128_000),
   maxTokens: z.number().int().min(64).max(1_048_576).default(16_384),
-  thinkingLevelMap: z.record(z.enum(THINKING_LEVELS), z.string().max(40).nullable()).optional(),
+  // Omitted levels keep the SDK defaults. An explicit null disables a level.
+  thinkingLevelMap: z.partialRecord(z.enum(THINKING_LEVELS), z.string().max(40).nullable()).optional(),
   compat: jsonOptions.optional(),
 }).strict().refine((m) => m.maxTokens <= m.contextWindow, "maxTokens cannot exceed contextWindow");
 export const ProviderConfig = z.object({
