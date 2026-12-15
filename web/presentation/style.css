@@ -19,19 +19,22 @@ d4-analysis {
   & .Grid { grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr)) }
   & .Row, & .dates, & .foot, & .choices { display:flex;flex-wrap:wrap;align-items:center;gap:8px }
   & .Row > * { flex:1 1 155px }
-  & h4 { margin:0 0 6px;font:inherit;font-weight:600 }
+  .msg.assistant .body & :is(h3,h4,h5,h6) { margin:0 0 6px;font:inherit;font-weight:600 }
+  & .filter-note { display:block;margin-top:4px }
   & :is(input,button) { color:inherit;font:inherit;max-width:100%;box-sizing:border-box;border-radius:7px;padding:5px 9px;border:1px solid var(--edge);background:transparent;min-height:34px;accent-color:var(--accent) }
   & input { display:block;width:100%;margin-top:3px }
+  & input[type=range] { margin-inline:0 }
   & button { cursor:pointer;text-align:left;border-color:transparent;color:var(--link);box-shadow:none;white-space:normal }
   & button:disabled { opacity:.5;cursor:default }
   & button:active, & button[aria-pressed=true] { background:var(--soft);border-color:var(--edge) }
   & :focus-visible { outline:2px solid var(--accent);outline-offset:-2px }
   & .choices { margin-bottom:10px;border-bottom:1px solid var(--edge);padding-bottom:6px }
-  & .Metric { display:grid;gap:4px;width:100%;background:var(--soft);padding:12px;color:inherit }
+  & .Metric { display:grid;grid-template-columns:minmax(0,1fr);gap:4px;width:100%;background:var(--soft);padding:12px;color:inherit }
   & .Row:has(> d4-metric) > d4-metric { flex:1 1 120px }
   & .Metric small { color:var(--link) }
   & .Metric b { font-size:clamp(20px,3vw,28px);font-variant-numeric:tabular-nums;line-height:1.25 }
-  & .EvidenceLink b { margin-inline:8px }
+  & .EvidenceLink { display:flex;flex-wrap:wrap;justify-content:flex-start;gap:4px 10px;width:100% }
+  & .EvidenceLink > * { flex:none;max-width:100% }
   & .scroll, & .plot { overflow:auto;max-width:100% }
   & table { border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums }
   & th, & td { border-bottom:1px solid var(--edge);text-align:left;padding:3px 6px;white-space:nowrap }
@@ -42,7 +45,7 @@ d4-analysis {
   & .plot { min-height:140px }
   & .choices, & .dates, & .foot { overflow-wrap:anywhere }
   & .grouped-view { display:grid;grid-template-columns:minmax(0,1fr);gap:16px }
-  & .grouped-view > h4 { font-size:17px;line-height:1.45;margin:0;font-weight:650 }
+  .msg.assistant .body & .grouped-view > h3 { font-size:17px;line-height:1.45;margin:0;font-weight:650 }
   & :is(.picker,.finder-head,.view-head,.view-hint,.original,.readout) { display:flex;align-items:center;flex-wrap:wrap;gap:8px }
   & .picker-title { font-size:13px;color:var(--quiet);margin-right:4px }
   & .options { display:flex;flex-wrap:wrap;gap:5px }
@@ -100,6 +103,7 @@ d4-analysis {
     & :is(.choice,.bar button,.modes button,.matches button,.picker-trigger,.original button,.readout button,.scroll button) { min-height:44px }
   }
   @media (hover:hover) and (pointer:fine) {
+    & :is(.Metric,.EvidenceLink):hover small, & .EvidenceLink:hover { color:var(--accent-hover) }
     & button:not(:disabled):hover, & .choice:not(:has(:checked)):hover { background:var(--surface-hover);border-color:transparent }
     & .choice:not(:has(:checked)):hover { border-color:var(--border-strong) }
     & .grouped-view :is(.scroll,.original) button:hover { color:var(--link);text-decoration:underline }

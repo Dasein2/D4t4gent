@@ -35,6 +35,55 @@ it("all eagerly imported console modules are served over HTTP, including progres
   }
 });
 
+it("evidence, command and result names share turn numbers and use only matching published labels", async () => {
+  const source = await readFile(new URL("../web/answer-evidence.js", import.meta.url), "utf8");
+  const ctx = createContext({});
+  runInContext(source.replaceAll("export function", "function"), ctx);
+  const turns = [{ id: "a", goal: "地区\n销售" }, { id: "b", goal: "地区 销售" }];
+  const labels = new Map([["a", new Map([["1", "地区销售额"], ["2", "次选"], ["3", "其他轮次"]])]]);
+  const { names, groups } = ctx.resultCatalog([
+    { id: "1", taskId: "a", columns: [{ name: "region" }] },
+    { id: "2", taskId: "a", label: "原始明细" },
+    { id: "3", taskId: "b", columns: [{ name: "门店" }, { name: "销售额" }] },
+    { id: "4" },
+  ], turns, labels);
+  assert.deepEqual([...groups.keys()], ["第 1 问 · 地区 销售", "第 2 问 · 地区 销售", "其他查询"]);
+  assert.deepEqual([...names.values()].map(entry => entry.name), ["1 · 地区销售额", "2 · 原始明细", "1 · 门店、销售额", "1 · 查询结果"]);
+});
+
+it("sending follows the new turn until the reader scrolls away, including a late failure after a partial answer", async () => {
+  const source = await readFile(new URL("../web/chat-history.js", import.meta.url), "utf8");
+  let resize!: () => void, scroll!: () => void, top = 180, height = 1200;
+  const ctx = createContext({ ResizeObserver: class {
+    constructor(callback: () => void) { resize = callback; }
+    observe() {}
+    disconnect() {}
+  } });
+  runInContext(source.replaceAll("export function", "function"), ctx);
+  const messages = {
+    clientHeight: 400, get scrollHeight() { return height; },
+    get scrollTop() { return top; }, set scrollTop(y: number) { top = Math.max(0, Math.min(y, height - 400)); },
+    addEventListener(_name: string, listener: () => void) { scroll = listener; },
+    getBoundingClientRect: () => ({ top: 40 }),
+  };
+  const jump = { hidden: false, textContent: "", onclick() {} };
+  const body = {
+    isConnected: true, closest: () => null,
+    querySelector: (s: string) => ({ getBoundingClientRect: () => ({ top: s === ".task-error" ? 654 : 454 }) }),
+  };
+  const live = ctx.followLatest(messages, jump);
+  live.start(body);
+  assert.equal(top, 800);
+  height = 1500; resize(); assert.equal(top, 1100);
+  messages.scrollTop = 300; scroll(); height = 1800; resize();
+  assert.equal(live.following(), false); assert.equal(top, 300); assert.equal(jump.hidden, false);
+  live.finish("分析失败，查看原因");
+  assert.equal(top, 300); assert.equal(jump.textContent, "分析失败，查看原因");
+  jump.onclick(); assert.equal(top, 900); assert.equal(jump.hidden, true);
+  live.start(body); assert.equal(top, 1400);
+  live.reset(); height = 2400; resize(); assert.equal(top, 1400); assert.equal(jump.hidden, true);
+});
+
 it("library requests become stale after a session switch or reconnect", async () => {
   const source = await readFile(new URL("../web/library-ui.js", import.meta.url), "utf8");
   const context = createContext({ state: { sessionReady: true, sessionId: "sess_first", session: { created_at: "one" } } });
@@ -88,7 +137,14 @@ it("the command palette exposes model configuration only to administrators and l
   runInContext(source.slice(start, end), context);
   const labels = () => elements.get("command-list").children.map((item: any) => item.textContent) as string[];
   trigger.click();
-  assert.deepEqual(labels(), ["聚焦提问", "打开图表工作台", "刷新数据目录"]);
+  assert.deepEqual(labels(), ["聚焦提问", "打开图表工作台", "刷新数据目录", "连接数据库后可刷新数据目录。"]);
+  assert.equal(elements.get("command-list").children[2].disabled, true);
+  const search = elements.get("command-dialog").children[1];
+  search.value = "no-such-command";
+  search.oninput();
+  assert.match(labels()[0]!, /没有匹配/);
+  elements.get("command-list").children[0].click();
+  assert.equal(search.value, "");
   let prevented = false;
   elements.get("command-dialog").close();
   keyboardHandlers[0]!({ ctrlKey: true, key: "k", preventDefault() { prevented = true; } });

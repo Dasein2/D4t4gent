@@ -42,6 +42,12 @@ export function renderAnswer(node, source, { renderMarkdown, renderView, status 
     if (lead) lead.classList.add("answer-lead");
     node.append(prose);
   }
+  const skip = document.createElement("button");
+  skip.type = "button";
+  skip.className = "skip-compose";
+  skip.textContent = "跳到追问";
+  skip.onclick = () => document.getElementById("goal").focus();
+  node.append(skip);
   if (status === "succeeded" && parts.view && renderView) {
     const view = renderView(parts.view, parts.answer);
     if (view) node.append(view);
@@ -67,6 +73,35 @@ function saveSqlButton(action) {
   const button = document.createElement("button"); button.type = "button"; button.className = "ghost";
   button.textContent = "保存到 SQL 库"; button.onclick = action;
   return button;
+}
+
+/** Use the same display name in the answer, evidence list and command palette. */
+export function resultCatalog(results, turns, viewLabels = new Map()) {
+  const byTask = new Map(turns.map(({ id, goal }, index) => [id, "第 " + (index + 1) + " 问 · " + goal.trim().replace(/\s+/g, " ").slice(0, 60)]));
+  const groups = new Map(), names = new Map();
+  for (const result of results) {
+    const group = byTask.get(result.taskId) || "其他查询";
+    if (!groups.has(group)) groups.set(group, []);
+    const list = groups.get(group);
+    const fields = result.columns?.slice(0, 3).map(column => column.name).join("、");
+    const name = result.label?.trim() || viewLabels.get(result.taskId)?.get(result.id) || fields || "查询结果";
+    list.push(result);
+    names.set(result.id, { group, name: list.length + " · " + name });
+  }
+  return { groups, names };
+}
+
+export function labelEvidence(root, names) {
+  for (const row of root.querySelectorAll(".evidence-result[data-result-id]")) {
+    const entry = names.get(row.dataset.resultId);
+    if (!entry) continue;
+    const caption = row.querySelector(".evidence-result-name");
+    caption.textContent = entry.name;
+    caption.title = entry.group + " · " + entry.name;
+    for (const button of row.querySelectorAll("button")) {
+      button.setAttribute("aria-label", button.textContent + " · " + entry.name);
+    }
+  }
 }
 
 export function attachResultEvidence(host, resultIds, openResult, { glossaryHits, saveResult, plan, review, files, download } = {}) {
@@ -115,6 +150,7 @@ export function attachResultEvidence(host, resultIds, openResult, { glossaryHits
   const list = document.createElement("div"); list.className = "evidence-results";
   [...new Set(resultIds ?? [])].forEach((id, index) => {
     const row = document.createElement("div"); row.className = "evidence-result";
+    row.setAttribute("data-result-id", id);
     const name = document.createElement("span"); name.className = "evidence-result-name"; name.textContent = "结果 " + (index + 1); name.title = id;
     const open = document.createElement("button"); open.type = "button"; open.className = "evidence-action"; open.textContent = "查看数据";
     open.setAttribute("aria-label", "查看结果 " + (index + 1) + " 的数据"); open.onclick = () => openResult(id);

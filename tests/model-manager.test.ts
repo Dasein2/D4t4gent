@@ -6,7 +6,7 @@ import { test } from "node:test";
 const source = (await readFile(new URL("../web/model-manager.js", import.meta.url), "utf8")).replace("export function", "function");
 
 // Simulate the DOM boundary only: run the real delegated handlers and payload construction.
-async function manager(activeProvider = "gw") {
+async function manager(activeProvider = "gw", editable = true) {
   const nodes = new Map<string, any>();
   const rows: any[] = [], discoveredChecks: any[] = [], calls: any[] = [];
   const handlers: Record<string, (event: any) => any> = {};
@@ -23,7 +23,7 @@ async function manager(activeProvider = "gw") {
   };
   let catalog: any = { providers: [{ id: "gw", name: "Gateway", api: "openai-completions", baseUrl: "https://example.test/v1",
     models: [{ id: "alpha" }], authMode: "key" }], active: { provider: activeProvider, modelId: "alpha", thinkingLevel: "high" },
-    editable: true, storage: { protection: "aes-256-gcm" }, api_options: [], thinking_levels: ["off", "high"] };
+    editable, storage: { protection: "aes-256-gcm" }, api_options: [], thinking_levels: ["off", "high"] };
   node("mmDiscovered").querySelectorAll = () => discoveredChecks.filter((n) => n.checked);
   node("mmModels").insertAdjacentHTML = (_where: string, html: string) => {
     const fields: Record<string, any> = {};
@@ -61,6 +61,18 @@ async function manager(activeProvider = "gw") {
   };
   return { node, rows, calls, click, addRow, discoveredChecks };
 }
+
+test("read-only model management keeps its explanation and removes creation and import actions", async () => {
+  const m = await manager("gw", false);
+  assert.equal(m.node("mmReadOnly").hidden, false);
+  assert.match(m.node("mmStatus").textContent, /只读/);
+  assert.match(m.node("mmEditor").innerHTML, /渠道详情/);
+  for (const id of ["mmNew", "mmMigrate", "mmImportLabel"]) assert.equal(m.node(id).hidden, true);
+  const before = m.calls.length;
+  await m.click("mmNew");
+  await m.click("mmSave");
+  assert.equal(m.calls.length, before);
+});
 
 test("selected discovered models fill the form and replace untouched blank placeholders", async () => {
   const m = await manager("other");

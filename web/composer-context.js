@@ -11,7 +11,7 @@ export function initComposerContext({ api, state }) {
   const quoteBar = byId("replyPreview"), excerpt = byId("replyExcerpt");
   const drafts = new Map(), pages = new Map();
   const PAGE_TTL_MS = 60_000, MAX_CACHED_PAGES = 64;
-  let identity, session, scope, quote, tables = [], scopes = [], blocked = true, serial = 0, timer;
+  let identity, owner, session, scope, quote, tables = [], scopes = [], blocked = true, serial = 0, timer;
   const pageKey = (p, offset) => JSON.stringify([p.schema, p.query, offset]);
   function cachedPage(key) {
     const cached = pages.get(key);
@@ -34,14 +34,21 @@ export function initComposerContext({ api, state }) {
     byId("scopeName").textContent = currentScope() || (pg() ? "选择 Schema" : "选择数据库");
     toggle.title = pg() ? "选择当前连接的目标 Schema" : "选择当前连接的目标数据库";
     quoteBar.hidden = !quote || Boolean(state.clarificationInput);
+    byId("replyKind").textContent = quote?.revision ? "追问视图" : "正在回复";
     excerpt.textContent = quote?.text || ""; excerpt.title = excerpt.textContent;
   }
-  function setQuote(id, text) {
-    quote = id ? { id, text: text.trim().replace(/\s+/g, " ").slice(0, 180) } : undefined;
+  function setQuote(id, text, revision) {
+    quote = id ? { id, text: text.trim().replace(/\s+/g, " ").slice(0, 180), revision } : undefined;
     label(); goal.focus();
   }
   byId("clearReply").onclick = () => setQuote();
   function update(disabled) {
+    if (owner !== state.account?.username) {
+      owner = state.account?.username;
+      drafts.clear();
+      session = scope = quote = undefined;
+      tables = [];
+    }
     if (session !== state.sessionId) {
       if (session) drafts.set(session, { scope, quote, tables });
       session = state.sessionId;
@@ -87,7 +94,7 @@ export function initComposerContext({ api, state }) {
   search.oninput = renderScopes;
   picker.onkeydown = event => {
     if (event.isComposing || event.keyCode === 229) return;
-    if (event.key === "Escape") { closeMenus(); toggle.focus(); return; }
+    if (event.key === "Escape") { event.preventDefault(); closeMenus(); toggle.focus(); return; }
     const rows = [...choices.querySelectorAll("button")];
     if (event.key === "Enter" && document.activeElement === search) { event.preventDefault(); rows[0]?.click(); }
     if (rows.length && ["ArrowDown", "ArrowUp"].includes(event.key)) {
@@ -113,12 +120,30 @@ export function initComposerContext({ api, state }) {
     }
     goal.setRangeText(token + " ", at.start, at.end, "end"); closeMenus(); goal.focus(); goal.dispatchEvent(new Event("input"));
   }
+  function fitMention() {
+    if (mention.hidden || !mention.offsetParent) return;
+    const top = Math.max(goal.closest("#chat").getBoundingClientRect().top, window.visualViewport?.offsetTop || 0);
+    const room = mention.offsetParent.getBoundingClientRect().top - top - 10;
+    mention.style.setProperty("--picker-room", Math.max(46, Math.floor(room)) + "px");
+  }
+  if (typeof ResizeObserver !== "undefined") {
+    const observer = new ResizeObserver(() => {
+      if (!mention.hidden) { fitMention(); markActive(); }
+    });
+    observer.observe(goal.closest("#chat"));
+    observer.observe(byId("composer"));
+    window.visualViewport?.addEventListener("resize", fitMention);
+  }
   function markActive({ scroll = true } = {}) {
     mention.querySelectorAll("button").forEach((node, i) => node.setAttribute("aria-selected", String(i === highlighted)));
     const target = byId(`tableOption${highlighted}`);
     if (target) {
       goal.setAttribute("aria-activedescendant", target.id);
-      if (scroll) target.scrollIntoView({ block: "nearest" });
+      if (scroll) {
+        if (target.offsetTop < mention.scrollTop) mention.scrollTop = target.offsetTop;
+        else if (target.offsetTop + target.offsetHeight > mention.scrollTop + mention.clientHeight)
+          mention.scrollTop = target.offsetTop + target.offsetHeight - mention.clientHeight;
+      }
     } else goal.removeAttribute("aria-activedescendant");
   }
   function activePage(p) {
@@ -202,6 +227,7 @@ export function initComposerContext({ api, state }) {
     if (blocked || goal.selectionStart !== goal.selectionEnd) return;
     match = mentionAtCursor(goal.value, goal.selectionStart); if (!match) return;
     mention.hidden = false; mention.scrollTop = 0;
+    fitMention();
     const schema = currentScope();
     if (!schema) { status(mention, "请先选择目标库或 Schema"); return; }
     status(mention, "正在查找数据表…");
@@ -228,6 +254,11 @@ export function initComposerContext({ api, state }) {
     }
     if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
       e.preventDefault();
+      const active = byId(`tableOption${highlighted}`);
+      if (active && (active.offsetTop < mention.scrollTop || active.offsetTop + active.offsetHeight > mention.scrollTop + mention.clientHeight)) {
+        markActive();
+        return;
+      }
       if (hits[highlighted]) pick(hits[highlighted]);
       else if (page?.footer) void loadMentionPage(page, true);
     }
@@ -236,10 +267,24 @@ export function initComposerContext({ api, state }) {
   return { update, setQuote,
     request() {
       const selected = tables.filter(t => goal.value.includes(t.token)).map(({ schema, name }) => ({ schema, name }));
-      const value = { ...(quote && { reply_to: quote.id }), ...(currentScope() && { target_scope: currentScope() }), ...(selected.length && { tables: selected }) };
+      const value = { ...(quote && { reply_to: quote.id }), ...(quote?.revision && { view_revision: quote.revision }),
+        ...(currentScope() && { target_scope: currentScope() }), ...(selected.length && { tables: selected }) };
       return Object.keys(value).length ? value : undefined;
     },
-    take() { const saved = { quote, tables }; quote = undefined; tables = []; closeMenus(); label(); return saved; },
-    restore(saved) { quote = saved.quote; tables = saved.tables; label(); },
+    take() {
+      const saved = { quote, tables: tables.filter(t => goal.value.includes(t.token)) };
+      quote = undefined; tables = []; closeMenus(); label();
+      return saved;
+    },
+    restore(saved) {
+      if (quote && saved.quote && (quote.id !== saved.quote.id || quote.revision !== saved.quote.revision)) return false;
+      const current = tables.filter(t => goal.value.includes(t.token));
+      const added = saved.tables.filter(t => !current.some(other => other.token === t.token));
+      if (current.length + added.length > 20) return false;
+      quote ??= saved.quote;
+      tables = current.concat(added);
+      label();
+      return true;
+    },
   };
 }

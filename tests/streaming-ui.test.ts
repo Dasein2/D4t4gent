@@ -4,6 +4,8 @@ import { Catalog, MessageProcessor, STRICT_VALIDATION } from "@a2ui/web_core";
 import { ChildListSchema, CreateSurfaceMessageSchema, UpdateDataModelMessageSchema } from "@a2ui/web_core/v1_0";
 import { z } from "zod3";
 import { parseSpec } from "../src/presentation/spec.js";
+import { promptWithContext } from "../src/agent/task-context.js";
+import { until } from "./support.js";
 import { project } from "../web/presentation/whatif.js";
 import { applies, controlValues, predicate } from "../web/presentation/state.js";
 import { CHART_SLOT, defer, harness, plan, queries, readEvents, view } from "./support-phase6.js";
@@ -260,6 +262,28 @@ it("applies deterministic interactions with revision, idempotency and identity c
     processor.processMessages(switched.messages);
     assert.deepEqual(model.dataModel.get("/nodes"), after.messages[0].createSurface.dataModel.nodes);
     processor.dispose();
+
+    const ask = (context: object, auth = h.auth) => fetch(`${h.base}/v1/sessions/${h.session.id}/tasks`, {
+      method: "POST", headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ goal: "解释这个选区", context }),
+    });
+    const selection = { reply_to: task.id, view_revision: revision };
+    assert.equal((await ask({ ...selection, view_revision: revision - 1 })).status, 400);
+    assert.equal((await ask({ ...selection, selected_view: { filters: ["伪造"] } })).status, 400);
+    assert.equal((await ask({ ...selection, recovery: "verify" })).status, 400);
+    assert.equal((await ask({ view_revision: revision })).status, 400);
+    assert.equal((await ask(selection, Object.assign({}, h.auth, { "x-caller-id": "other" }))).status, 404);
+    const posted = await ask(selection);
+    assert.equal(posted.status, 202, await posted.clone().text());
+    const followUp = h.session.getTask((await posted.json() as any).task.id);
+    assert.equal(followUp.goal, "解释这个选区");
+    const chosen = followUp.context?.selected_view;
+    assert.deepEqual(chosen?.filters.map(f => f.value), ["华东", 100, { start: "2026-12-01" }]);
+    assert.equal(chosen?.scenarios[0]?.percent, 10);
+    const prompt = promptWithContext(followUp.goal, followUp.context, task);
+    assert.match(prompt, /"selected_view"/);
+    assert.doesNotMatch(prompt, /"rows":\[|98\.1200/);
+    await until(() => Boolean(followUp.finished_at), 15_000);
 
     h.app.uiEvents = false;
     await h.restart();

@@ -40,7 +40,7 @@ export function attachTaskRecovery(box, task, { openResult, recover, switchModel
   function add(label, run) {
     choices.append(action(label, "ghost", async event => {
       if (run === switchModel) event.stopPropagation();
-      try { note.textContent = await run() || ""; }
+      try { note.textContent = await run(event.currentTarget) || ""; }
       catch { note.textContent = "操作未完成，请检查会话和数据是否仍然可用。"; }
     }));
   }

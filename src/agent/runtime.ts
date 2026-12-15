@@ -38,7 +38,7 @@ import type { GlossaryHit } from "../glossary/types.js";
 import { withGlossaryPrompt } from "../glossary/match.js";
 import { businessContextPrompt, contextSummary } from "../business-context/store.js";
 import type { BusinessContextFile } from "../business-context/types.js";
-import { promptWithContext, type TaskContext } from "./task-context.js";
+import { promptWithContext, viewSelection, type TaskContext, type TaskContextInput } from "./task-context.js";
 import { ASK_USER, CLARIFICATION_WAIT_MS, MAX_CLARIFICATIONS, clarificationPrompt, isFreeTextOption, type ClarificationAnswer, type TaskClarification } from "./clarification.js";
 import { answerRepairPrompt, checkAnalysisAnswer, citationRepairIssue, type AnalysisPlan, type AnalysisPlanInput, type AnalysisReview } from "./analysis-workflow.js";
 import { describeTaskError, type TaskErrorInfo } from "./task-errors.js";
@@ -621,7 +621,7 @@ export class AnalysisSession {
 
   // ------------------------------------------------------------------- tasks
 
-  submit(goal: string, options: { maxTurns?: number; context?: TaskContext } = {}): TaskRecord {
+  submit(goal: string, options: { maxTurns?: number; context?: TaskContextInput } = {}): TaskRecord {
     this.db.assertAssetAccess?.();
     if (this.closed) throw new AppError("SESSION_CLOSED", "Session is closed");
     if (this.changingModel) throw new AppError("SESSION_BUSY", "正在切换模型，请稍后发送。");
@@ -634,7 +634,15 @@ export class AnalysisSession {
     if (!Number.isInteger(maxTurns) || maxTurns < 1)
       throw new AppError("INVALID_INPUT", "max_turns must be a positive integer");
     if (this.queue.length >= 8) throw new AppError("TASK_QUEUE_FULL", "Too many queued tasks for this session");
-    let context = options.context;
+    let context: TaskContext | undefined = options.context;
+    if (context?.view_revision !== undefined) {
+      if (!context.reply_to || context.recovery) throw new AppError("INVALID_INPUT", "请选择当前会话中已发布的视图。");
+      const parent = this.getTask(context.reply_to);
+      const saved = this.history?.presentation(parent.id, this.ownerKey);
+      if (parent.status !== "succeeded" || !saved || parent.surface_id !== saved.surface_id || saved.revision !== context.view_revision)
+        throw new AppError("INVALID_INPUT", "视图已变化，请重新选择「追问此视图」或取消引用。");
+      context = { ...context, selected_view: viewSelection(saved, parent.goal) };
+    }
     let inheritedPlan: AnalysisPlan | undefined;
     if (context?.recovery) {
       if (!context.reply_to || context.target_scope || context.tables?.length) throw new AppError("INVALID_INPUT", "请选择原会话中未通过核对的回答。");

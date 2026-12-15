@@ -17,10 +17,10 @@
     --bg: #f6f8fa; --panel: #ffffff; --panel-2: #f0f3f7;
     --surface-hover: #eaeef4; --surface-subtle: #f8fafc;
     --border: #e2e8f0; --border-strong: #cbd5e1;
-    --text: #0f172a; --text-secondary: #334155; --muted: #64748b;
+    --text: #0f172a; --text-secondary: #334155; --muted: #52637a;
     --accent: #2563eb; --accent-hover: #1d4ed8; --accent-soft: #eff6ff; --accent-border: #bfdbfe;
     --ok: #059669; --ok-bg: #ecfdf5; --ok-border: #a7f3d0;
-    --warn: #d97706; --warn-bg: #fffbeb; --warn-border: #fde68a;
+    --warn: #92400e; --warn-bg: #fffbeb; --warn-border: #fde68a;
     --err: #dc2626; --err-bg: #fef2f2; --err-border: #fecaca;
     --info: #0284c7; --focus: #2563eb;
     --shadow-sm: 0 1px 2px rgba(15, 23, 42, .04);
@@ -139,7 +139,7 @@
     font: inherit; font-size: 13px; line-height: 1.5;
     transition: border-color .15s, box-shadow .15s, background .15s;
   }
-  input::placeholder, textarea::placeholder { color: var(--muted); opacity: .85; }
+  input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
   input:hover:not(:disabled), select:hover:not(:disabled), textarea:hover:not(:disabled) { border-color: var(--border-strong); }
   input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
   input[type=checkbox] { appearance: auto; width: 14px; height: 14px; min-height: 0; flex: none; accent-color: var(--accent); }
@@ -221,7 +221,7 @@
   .status.err { background: var(--err-bg); color: var(--err); }
   .status.info { color: var(--muted); }
   #weakReadOnlyWrap { background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: var(--radius-sm); padding: 0 10px 10px; margin-top: 12px; }
-  #weakReadOnlyWrap .hint { color: var(--warn); font-size: 11px; }
+  #weakReadOnlyWrap .hint { color: var(--warn); font-size: 13px; }
   .session-panel .panel-heading { margin-bottom: 12px; }
   .session-panel .buttons { margin-top: 12px; }
   .kv { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 7px 10px; font: 12px/1.6 var(--mono); }
@@ -685,7 +685,7 @@
     <h1><img class="brand-lockup on-light" src="/brand/lockup-bar.svg" alt="D4t4gent" width="184" height="34" /><img class="brand-lockup on-dark" src="/brand/lockup-bar-dark.svg" alt="D4t4gent" width="184" height="34" /></h1>
   </div>
   <div class="header-actions">
-  <span class="connection-badge" id="connBadge" data-ready="false" role="status"><span class="connection-badge-text" id="connBadgeText">未连接</span><span class="connection-badge-text" id="connBadgeCompact">未连接</span></span>
+  <button type="button" class="connection-badge" id="connBadge" data-ready="false" aria-live="polite"><span class="connection-badge-text" id="connBadgeText">未连接</span><span class="connection-badge-text" id="connBadgeCompact">未连接</span></button>
   <button class="tab" id="tabModel" data-panel="panelModel" aria-controls="panelModel" aria-expanded="false" title="模型渠道与当前生效设置">
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6m8 4v6" /></svg>
     模型配置
@@ -714,9 +714,9 @@
 
 <main>
   <nav class="mobile-panels" aria-label="工作台面板">
-    <button type="button" class="ghost" id="mobileConversation" aria-controls="chat" aria-current="true">对话</button>
-    <button type="button" class="ghost" data-mobile-panel="assets" aria-controls="assetsRail" aria-expanded="false">会话</button>
-    <button type="button" class="ghost" data-mobile-panel="context" aria-controls="analysisContext" aria-expanded="false">证据</button>
+    <button type="button" class="ghost" id="mobileConversation" aria-controls="chat" aria-current="true">分析</button>
+    <button type="button" class="ghost" data-mobile-panel="assets" aria-controls="assetsRail" aria-expanded="false">连接与历史</button>
+    <button type="button" class="ghost" data-mobile-panel="context" aria-controls="analysisContext" aria-expanded="false">分析资料</button>
   </nav>
   <div class="sidebar" id="assetsRail">
     <section class="panel asset-panel" aria-labelledby="assetTitle">
@@ -734,6 +734,7 @@
         <h2 id="connectionTitle">数据库连接</h2>
         <button type="button" class="ghost" id="btnConnectionDismiss">关闭</button>
       </header>
+      <p class="hint">没有数据库账号？请联系管理员开通共享连接，再从<span class="wide-asset-name">「数据库资产」</span><span class="narrow-asset-name">「连接与历史」</span>中选择。</p>
       <div id="resumeProfileField" hidden>
         <label for="resumeProfile">使用已保存连接</label>
         <select id="resumeProfile"></select>
@@ -750,34 +751,35 @@
         </div>
         <div>
           <label for="environment">环境</label>
-          <select id="environment">
+          <select id="environment" aria-describedby="environmentHint">
             <option value="production" title="生产环境，只允许创建视图">生产 · 仅视图</option>
             <option value="non_production">非生产 · 可建表</option>
           </select>
         </div>
       </div>
+      <p id="environmentHint" class="hint">源库只读。建视图或建表仅适用于已配置且获授权的分析工作区。主机、数据库名称和只读账号必填。</p>
       <div class="row host-row">
-        <div><label for="host">主机</label><input id="host" placeholder="127.0.0.1" /></div>
+        <div><label for="host">主机</label><input id="host" required placeholder="127.0.0.1" /></div>
         <div><label for="port">端口</label><input id="port" value="5432" inputmode="numeric" /></div>
       </div>
-      <label for="database">数据库名称</label><input id="database" placeholder="app" />
+      <label for="database">数据库名称</label><input id="database" required placeholder="app" />
       <div class="row">
-        <div><label for="user">只读账号</label><input id="user" placeholder="ro_analyst" autocomplete="off" /></div>
+        <div><label for="user">只读账号</label><input id="user" required placeholder="ro_analyst" autocomplete="off" /></div>
         <div><label for="password">密码</label><input id="password" type="password" autocomplete="new-password" /></div>
       </div>
       <div id="weakReadOnlyWrap" style="display:none">
         <label class="checkbox-label">
-          <input id="allowWeakReadOnly" type="checkbox" />
+          <input id="allowWeakReadOnly" type="checkbox" aria-describedby="weakReadOnlyHint" />
           接受弱只读模式
         </label>
-        <div class="hint">
-          <span id="weakReadOnlyEngines">此引擎</span>没有只读事务，只能靠 `SHOW GRANTS` 证明账号只读。
-          勾选后不再要求该证明，仅由 SQL guard 拦截写入；仅在信任该账号且可接受风险时使用。
+        <div class="hint" id="weakReadOnlyHint">
+          <span id="weakReadOnlyEngines">此引擎</span>没有只读事务，默认会核验账号权限。
+          勾选后将跳过只读权限证明，仅由服务端 SQL 检查拦截写入。请仅在信任该账号且能接受风险时勾选。
         </div>
       </div>
       <div class="row field-divider">
         <div><label for="profileName">连接名称</label><input id="profileName" maxlength="60" placeholder="例如 analytics" /></div>
-        <div><label for="profileGroup">分组</label><select id="profileGroup" aria-describedby="profileGroupHint"></select><div class="hint" id="profileGroupHint">选择已有分组；分组可在左侧资产栏新建</div></div>
+        <div><label for="profileGroup">分组</label><select id="profileGroup" aria-describedby="profileGroupHint"></select><div class="hint" id="profileGroupHint">在「数据库资产」中新建分组，手机请先打开「连接与历史」</div></div>
       </div>
       <details class="connection-options">
         <summary>会话选项与凭据保存</summary>
@@ -907,6 +909,7 @@
         <button class="ghost" id="btnTitle" title="根据当前对话生成会话标题" disabled>生成标题</button>
       </div>
     </div>
+    <div id="titleError" role="alert" hidden><span></span> <button type="button">重试生成标题</button></div>
     <div id="messages">
       <div class="empty-state" id="welcome">
         <div class="empty-mark" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M4 19V9m8 10V4m8 15v-7M2 22h20" /><path d="m16 5 2-3 2 3m-2-3v6" /></svg></div>
@@ -933,13 +936,24 @@
       </div>
     </div>
     <div id="composer">
-      <div id="taskbar"><span class="taskbar-label">分析任务</span><span class="pill" id="taskPill">idle</span><span id="taskId"></span><span id="turnInfo"></span><span id="taskActivity" role="status" aria-live="polite"></span></div>
+      <button type="button" id="jumpLatest" hidden aria-live="polite">查看本轮进度</button>
+      <div id="taskbar"><span class="pill" id="taskPill">待连接</span><span id="taskActivity" role="status" aria-live="polite"></span></div>
       <div class="composer-notice" id="composerNotice" hidden>
         <span class="composer-notice-text" id="composerNoticeText"></span>
         <button type="button" id="composerNoticeAction"></button>
       </div>
+      <button type="button" id="restoreDraft" hidden>追加连接前写好的问题</button>
+      <div class="composer-notice" id="sessionFailure" role="alert" hidden>
+        <span class="composer-notice-text" id="sessionFailureText"></span>
+        <button type="button" id="retrySession">重试</button>
+        <button type="button" id="keepSession">留在此处</button>
+      </div>
+      <div class="composer-notice" id="submissionRecovery" role="status" hidden>
+        <span class="composer-notice-text" id="submissionMessage"></span>
+        <button type="button" id="appendSubmission">追加原问题</button>
+      </div>
       <div class="reply-preview" id="replyPreview" hidden>
-        <span aria-hidden="true">↩</span><strong>正在回复</strong><span id="replyExcerpt"></span>
+        <span aria-hidden="true">↩</span><strong id="replyKind">正在回复</strong><span id="replyExcerpt"></span>
         <button type="button" class="ghost" id="clearReply" aria-label="取消引用" title="取消引用">×</button>
       </div>
       <div class="composer-card" id="composerCard">
@@ -948,7 +962,7 @@
         <div class="composer-editing" id="composerClarifying" role="status" hidden>正在回答当前追问 · 发送后继续本次分析</div>
         <div class="composer-input-row">
           <label for="goal" class="sr-only">分析目标</label>
-          <textarea id="goal" rows="1" maxlength="20000" aria-controls="tablePicker" aria-autocomplete="list" placeholder="描述你的分析问题，输入 @ 引用数据表…"></textarea>
+          <textarea id="goal" rows="1" maxlength="20000" autocomplete="off" aria-controls="tablePicker" aria-autocomplete="list" placeholder="先写问题，连接后发送"></textarea>
           <button type="button" class="primary press-feedback" id="btnSend" disabled title="Enter 发送，Shift + Enter 换行">发送<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 14 0m-6-6 6 6-6 6" /></svg></button>
           <button type="button" class="ghost" id="btnCancel" disabled hidden>■ 停止</button>
         </div>
@@ -1097,9 +1111,9 @@ import { createDiagramViewer } from "/diagrams.js";
 import { createBusinessReports } from "/business-report.js";
 import { initAssets, sessionTitle } from "/assets.js";
 import { initComposerContext } from "/composer-context.js";
-import { initChatComposer } from "/chat-composer.js";
+import { initChatComposer, replySummary } from "/chat-composer.js";
 import { initCanvases } from "/canvases.js";
-import { initChatHistory } from "/chat-history.js";
+import { initChatHistory, followLatest } from "/chat-history.js";
 import { attachReviewRecovery, attachTaskRecovery } from "/review-recovery.js";
 const $ = (id) => document.getElementById(id);
 const state = {
@@ -1117,6 +1131,7 @@ const state = {
   profiles: [],
   sharedAssets: [],
   sessions: [],
+  turns: [],
   unreadSessions: new Set(), // 跟踪有新完成任务的会话
   profileError: "",
   historyError: "",
@@ -1173,7 +1188,8 @@ async function showPresentation(host, task, payload = null) {
       // Only a confirmed view persists interactions; a staged preview stays read-only.
       interact: task.status === "succeeded" ? body => api(path + "/interaction", { method: "POST", body }) : undefined,
       apply: next => showPresentation(host, task, next),
-      followUp: view => draftViewFollowUp(view),
+      onResultLabels: labels => { if (holder.isConnected) workbench.setViewLabels(task.id, labels); },
+      followUp: task.status === "succeeded" ? view => draftViewFollowUp(task, view) : undefined,
     });
     canvases.attach(holder, task);
   } catch {
@@ -1191,19 +1207,17 @@ function clearPresentation(host) {
   holder.remove();
 }
 
-/** Bring the view the user is looking at back into the composer as a follow-up that reuses its data. */
-function draftViewFollowUp(view) {
-  const describe = chosen => typeof chosen === "object" && chosen !== null ? [chosen.start, chosen.end].filter(Boolean).join("~") : String(chosen);
-  const lines = [
-    `关于交互视图 ${view.surface_id}（第 ${view.revision} 版）：`,
-    view.filters.length ? "当前筛选：" + view.filters.map(({ component, label, chosen }) => `${label || component}=${describe(chosen)}`).join("；") + "。" : "",
-    view.scenarios.length ? "当前情景：" + view.scenarios.map(({ component, percent }) => `${component} ${percent > 0 ? "+" : ""}${percent}%`).join("；") + "。" : "",
-    "请复用该视图已绑定的保存结果，只做以下修改：",
-  ];
-  const focus = composer.draft(lines.filter(Boolean).join("\n"));
-  if (typeof focus !== "function") { setAnalysisStatus(focus, true); return; }
+function viewSummary(view, question) {
+  const describe = value => value && typeof value === "object"
+    ? [value.start || "不限", value.end || "不限"].join(" 至 ") : String(value ?? "空值");
+  return [view.title || question || "分析视图",
+    ...view.filters.map(f => f.label + (f.type === "Slider" ? " ≥ " : "为") + describe(f.value)),
+    ...view.scenarios.map(s => s.label + " 模拟 " + s.percent + "%")].join(" · ");
+}
+function draftViewFollowUp(task, view) {
+  if (state.pendingQuestion || composer.busy()) { setAnalysisStatus("请先完成当前操作，再追问视图。", true); return; }
+  composerContext.setQuote(task.id, viewSummary(view, task.goal), view.revision);
   if (!state.sessionReady) setAnalysisStatus("追问已放入输入框，恢复分析后即可发送。");
-  focus();
 }
 
 const renderAnswerView = createAnswerViews({ api, openRef, openResult, cell: cellToString });
@@ -1218,6 +1232,22 @@ const diagrams = createDiagramViewer({ api, state, authHeaders, openResult, open
     };
   } });
 const layout = document.querySelector("main");
+$("btnCommands").textContent = /Mac|iPhone|iPad/.test(navigator.platform) ? "命令 ⌘ K" : "命令 Ctrl+K";
+$("connBadge").onclick = () => {
+  if (!state.sessionId) return $("welcomeConnect").click();
+  const dialog = document.createElement("dialog");
+  dialog.setAttribute("aria-label", "当前数据源");
+  const name = document.createElement("p");
+  name.textContent = $("connBadge").title;
+  name.style.overflowWrap = "anywhere";
+  const close = document.createElement("button");
+  close.textContent = "关闭";
+  close.onclick = () => dialog.close();
+  dialog.append(name, close);
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  dialog.showModal();
+};
 const mobilePanels = [...layout.querySelectorAll(".mobile-panels [data-mobile-panel]")];
 const mobileConversation = $("mobileConversation");
 const stackedWorkspace = matchMedia("(max-width: 1001px)");
@@ -1239,7 +1269,7 @@ mobileConversation.onclick = () => setMobilePanel();
 stackedWorkspace.addEventListener("change", () => setMobilePanel());
 document.body.append($("connectionDialog"));
 const workbench = initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport, openSource: openSqlSource, diagrams,
-  onCompose: () => setMobilePanel(),
+  onCompose: () => { setMobilePanel(); composer.update(); },
   onCatalogReveal: () => { if (stackedWorkspace.matches) setMobilePanel("context"); },
 });
 // Both rails resize from their seam; the collapse toggles stay the shortcut to 0-width.
@@ -1272,7 +1302,7 @@ let pendingSessionId = null;
 const composerContext = initComposerContext({ api, state });
 let recoveringSessionId = null;
 const composer = initChatComposer({ api, state, context: composerContext, applySession,
-  isOpening: () => Boolean(pendingSessionId || (recoveringSessionId && recoveringSessionId === state.sessionId)),
+  isOpening: () => Boolean(pendingSessionId || state.failedSession || (recoveringSessionId && recoveringSessionId === state.sessionId)),
   onError: (message) => setAnalysisStatus(message, true),
   onOfflineModelSaved: () => {
     setAnalysisStatus("会话模型已更新，点击「恢复分析」继续。");
@@ -1280,13 +1310,20 @@ const composer = initChatComposer({ api, state, context: composerContext, applyS
   },
 });
 initChatHistory($("messages"));
+const latestTurn = followLatest($("messages"), $("jumpLatest"));
 const canvases = initCanvases({ api, state, openRef, draft: text => composer.draft(text),
   render: async (host,id,snapshot,handlers) => {
     const { mount } = await (presentationModule ??= import("/presentation/index.js"));
     if(host.isConnected) await mount(host,id,snapshot,{ openRef,openResult,ensureEcharts,buildChartCard,...handlers });
   },
 });
-$("btnResumeModel").onclick = () => composer.openModelPicker();
+$("btnResumeModel").onclick = event => showSessionModels(event.currentTarget);
+$("keepSession").onclick = () => {
+  clearSessionFailure();
+  composer.update();
+  $("goal").focus();
+};
+$("retrySession").onclick = () => { if (state.failedSession) void openSession(state.failedSession); };
 
 function reportResumeModelError(error) {
   setAnalysisStatus(error.message, true);
@@ -1298,7 +1335,11 @@ $("token").value = state.token;
 // Example questions only prepare a draft; submitting still requires an established session.
 document.querySelectorAll("[data-prompt]").forEach((button) => {
   button.addEventListener("click", () => {
-    $("goal").value = button.dataset.prompt;
+    const goal = $("goal");
+    if (goal.value.trim() && goal.value !== button.dataset.prompt &&
+        !window.confirm("输入框已有草稿，是否用示例问题替换？")) return;
+    goal.value = button.dataset.prompt;
+    goal.dispatchEvent(new Event("input", { bubbles: true }));
     $("goal").focus();
   });
 });
@@ -1430,6 +1471,10 @@ function api(path, options = {}) {
   const headers = Object.assign({}, options.headers || {}, authHeaders());
   if (options.body !== undefined) headers["content-type"] = "application/json";
   return fetch(path, Object.assign({}, options, { headers, body: options.body === undefined ? undefined : JSON.stringify(options.body) }))
+    .catch(error => {
+      if (error.name === "AbortError") throw error;
+      throw new Error("无法连接服务，请检查网络后重试。", { cause: error });
+    })
     .then(async (res) => {
       const text = await res.text();
       let data = null;
@@ -1484,6 +1529,47 @@ function syncWeakReadOnly() {
   if (!relevant) $("allowWeakReadOnly").checked = false;
   $("weakReadOnlyEngines").textContent = (option && option.textContent) || "此引擎";
 }
+
+function clearConnectionErrors() {
+  for (const field of $("connectionDialog").querySelectorAll('[aria-describedby="connStatus"]')) {
+    field.removeAttribute("aria-invalid");
+    field.removeAttribute("aria-describedby");
+  }
+}
+$("connectionDialog").addEventListener("close", clearConnectionErrors);
+function validateConnection() {
+  clearConnectionErrors();
+  const validate = (id, label, port = false) => {
+    const field = $(id);
+    const value = field.value.trim();
+    if (port && !field.value) return true; // Empty ports use the engine default.
+    if (port ? /^\d+$/.test(value) && +value >= 1 && +value <= 65535 : value) return true;
+    const message = port ? label + "请输入 1–65535 的整数" : "请填写" + label;
+    for (let parent = field.parentElement; parent; parent = parent.parentElement) {
+      if (parent.tagName === "DETAILS") parent.open = true;
+    }
+    setStatus("connStatus", message, "err");
+    field.setAttribute("aria-invalid", "true");
+    field.setAttribute("aria-describedby", "connStatus");
+    field.focus();
+    return false;
+  };
+  if (!validate("host", "主机") || !validate("port", "数据库端口", true) ||
+      !validate("database", "数据库名称") || !validate("user", "只读账号")) return false;
+  if (!$("sshHost").value.trim()) {
+    const hasHopFields = $("sshUser").value.trim() || $("sshPassword").value || $("sshKey").value.trim() || $("sshFingerprint").value.trim();
+    return !hasHopFields || validate("sshHost", "跳板机地址");
+  }
+  if (!validate("sshPort", "跳板机端口", true) || !validate("sshUser", "跳板机用户")) return false;
+  if (selectedProfileEntry()?.hasSecret) return true;
+  return $("sshAuth").value === "password" ? validate("sshPassword", "跳板机密码") : validate("sshKey", "跳板机私钥");
+}
+$("connectionDialog").addEventListener("input", event => {
+  if (event.target.getAttribute("aria-describedby") === "connStatus") {
+    event.target.removeAttribute("aria-invalid");
+    event.target.removeAttribute("aria-describedby");
+  }
+});
 
 function connectionPayload() {
   const engine = $("engine").value;
@@ -1583,13 +1669,27 @@ function profileEntry(entry) {
   return { ...entry.config, ref: entry.ref || `profile:${entry.id}`, id: entry.id, name: entry.name, group: entry.group, hasSecret: entry.hasSecret };
 }
 
+$("goal").addEventListener("input", () => {
+  if (!state.sessionId) renderComposerNotice();
+});
+
 function renderComposerNotice() {
   const notice = $("composerNotice");
   if (!notice) return;
   const text = $("composerNoticeText");
   const action = $("composerNoticeAction");
-  // The welcome screen already offers the same next step; only a stuck session needs an in-place control.
-  if (!state.sessionId || state.sessionReady) { notice.hidden = true; return; }
+  $("composer").classList.toggle("needs-connection", !state.sessionId);
+  if (!state.sessionId) {
+    notice.hidden = !$("goal").value.trim();
+    welcomeConnect.hidden = !notice.hidden;
+    welcomeActions.hidden = !notice.hidden && welcomeOpenHistory.hidden;
+    text.textContent = "问题暂存在本页，连接后可发送。刷新后会清空。";
+    action.textContent = welcomeConnect.textContent;
+    action.onclick = () => welcomeConnect.click();
+    return;
+  }
+  welcomeConnect.hidden = false;
+  if (state.sessionReady) { notice.hidden = true; return; }
   notice.hidden = false;
   text.textContent = state.session?.unavailable_reason || "这个会话没有可用的数据库连接，历史内容仍可阅读。";
   action.textContent = "恢复连接";
@@ -1613,7 +1713,8 @@ function renderWelcome() {
   welcomeDescription.textContent = state.sessionReady
     ? "选择一个示例，或输入你想了解的业务问题。"
     : hasHistory ? "继续最近一次分析，或选择数据库开始新分析。"
-    : "连接数据库后，即可用自然语言提问。";
+    : hasConnections ? "可以先写下问题，连接数据库后发送。"
+    : "可以先写下问题。没有数据库账号？请联系管理员开通共享连接。";
   renderComposerNotice();
 }
 
@@ -1859,6 +1960,7 @@ async function initProfiles() {
 }
 
 $("btnProfileSave").onclick = async () => {
+  if (!validateConnection()) return;
   const button = $("btnProfileSave");
   button.disabled = true;
   try {
@@ -2213,6 +2315,7 @@ $("engine").addEventListener("change", () => {
 });
 
 $("btnTest").onclick = async () => {
+  if (!validateConnection()) return;
   saveToken();
   $("btnTest").disabled = true;
   setStatus("connStatus", "测试中…", "info");
@@ -2221,22 +2324,35 @@ $("btnTest").onclick = async () => {
     if (!(await ensureHostFingerprint())) throw new Error("主机密钥指纹未确认，已停止测试");
     const result = await api("/v1/connections/test", { method: "POST", body: connectionRequest() });
     const caps = result.capabilities || {};
-    setStatus("connStatus", [
-      "ok · " + result.engine + " · " + result.latencyMs + "ms",
+    const proof = { transaction: "只读事务", grants: "已核验账号授权", service_only: "弱只读，仅服务端限制写入" }[caps.readOnlyProof] || "未返回只读验证方式";
+    const scopes = result.scopes || [];
+    const workspace = { none: "无写入权限", views_only: "仅可建视图", tables_and_views: "可建表和视图" }[caps.workspaceAccess];
+    setStatus("connStatus", "连接成功 · " + result.engine + " · " + result.latencyMs + " 毫秒 · " + proof +
+      (scopes.length ? "\n可查范围：" + scopes.slice(0, 8).join("、") + (scopes.length > 8 ? " 等 " + scopes.length + " 项" : "") : "") +
+      (workspace ? "\n分析工作区：" + workspace : "") +
+      (caps.notes?.length || (caps.workspaceName && caps.workspaceNote) ? "\n请查看下方连接提示。" : ""),
+      caps.readOnlyProof === "service_only" ? "info" : "ok");
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "连接技术详情";
+    details.open = Boolean(caps.notes?.length || (caps.workspaceName && caps.workspaceNote));
+    details.append(summary, [
+      caps.workspaceNote ? "工作区说明：" + caps.workspaceNote : "",
+      caps.notes?.length ? "连接提示：" + caps.notes.join(" · ") : "",
       "source=" + caps.sourceAccess + " proof=" + caps.readOnlyProof + " workspace=" + (caps.workspaceName || "none") + " (" + caps.workspaceAccess + ")",
-      caps.workspaceNote ? "note=" + caps.workspaceNote : "",
-      (caps.notes || []).length ? "notes=" + caps.notes.join(" | ") : "",
       caps.queryTimeout ? "SQL 超时=" + (caps.queryTimeout.effectiveMs / 1000) + "秒 · " + (caps.queryTimeout.mode === "auto" ? "自动" : "手动") + " · 来源=" + caps.queryTimeout.source + " · 数据库探测=" + caps.queryTimeout.server.status + (caps.queryTimeout.clampedBy.length ? " · 限制=" + caps.queryTimeout.clampedBy.join(", ") : "") : "",
       "scopes=" + (result.scopes || []).slice(0, 8).join(", "),
-    ].filter(Boolean).join("\n"), "ok");
+    ].filter(Boolean).join("\n"));
+    $("connStatus").append(details);
   } catch (error) {
-    setStatus("connStatus", String(error.message || error), "err");
+    setStatus("connStatus", "测试连接失败：" + error.message, "err");
   } finally {
     $("btnTest").disabled = false;
   }
 };
 
 $("btnSession").onclick = async () => {
+  if (!validateConnection()) return;
   const dialog = $("connectionDialog");
   const resumeId = dialog.dataset.resumeId;
   saveToken();
@@ -2258,7 +2374,7 @@ $("btnSession").onclick = async () => {
     if (resumeId && state.sessionId === resumeId && !pendingSessionId && error.code === "RECONNECT_MODEL_REQUIRED") {
       dialog.close();
       reportResumeModelError(error);
-    } else setStatus("connStatus", String(error.message || error), "err");
+    } else setStatus("connStatus", (resumeId ? "恢复分析失败：" : "建立会话失败：") + error.message, "err");
   } finally {
     $("btnSession").disabled = false;
   }
@@ -2272,6 +2388,7 @@ function setConnectionBadge(session) {
   const text = session ? [session.engine, session.database, status].filter(Boolean).join(" · ") : status;
   badge.dataset.ready = String(ready);
   badge.title = text;
+  badge.ariaLabel = session ? text + "，查看当前数据源" : "未连接，选择或添加数据库";
   $("connBadgeText").textContent = text;
   $("connBadgeCompact").textContent = status;
 }
@@ -2287,7 +2404,7 @@ function applySession(session) {
   $("btnResumeModel").hidden = true;
   $("btnClose").hidden = !["ready", "unavailable"].includes(session.status);
   $("btnRefresh").disabled = false;
-  setChatTitle(state.title);
+  setChatTitle(state.title || session.tasks?.[0]?.goal || state.turns[0]?.goal);
   setTitleButtonSource(titleNamingSessionId === state.sessionId ? "naming" : "idle");
   const caps = session.capabilities || {};
   const rows = [
@@ -2370,6 +2487,7 @@ $("btnTitle").onclick = async () => {
     setStatus("connStatus", "请先发送消息，再为会话命名", "info");
     return;
   }
+  $("titleError").hidden = true;
   titleNamingSessionId = id;
   setTitleButtonSource("naming");
   try {
@@ -2384,7 +2502,10 @@ $("btnTitle").onclick = async () => {
   } catch (error) {
     if (state.sessionId !== id) return;
     setTitleButtonSource("error");
-    setStatus("connStatus", String(error.message || error), "err");
+    const notice = $("titleError");
+    notice.querySelector("span").textContent = "标题生成失败：" + error.message;
+    notice.querySelector("button").onclick = () => $("btnTitle").click();
+    notice.hidden = false;
   } finally {
     if (titleNamingSessionId === id) titleNamingSessionId = null;
   }
@@ -2456,10 +2577,15 @@ function addMessage(who, options = {}) {
   $("welcome")?.remove();
   const wrap = document.createElement("div");
   wrap.className = "msg " + who;
-  wrap.innerHTML = '<div class="who">' + (who === "user" ? "you" : "agent") + '</div><div class="body"></div>';
+  wrap.innerHTML = '<div class="who">' + (who === "user" ? "你" : "D4t4gent") + '</div><div class="body"></div>';
   const follow = isNearBottom();
   $("messages").appendChild(wrap);
   const body = wrap.querySelector(".body");
+  if (who === "assistant") {
+    wrap.tabIndex = -1;
+    wrap.setAttribute("role", "group");
+    wrap.setAttribute("aria-label", "分析回答");
+  }
   composer.attachMessage(body, who, options);
   if (follow) $("messages").scrollTop = $("messages").scrollHeight;
   return body;
@@ -2482,6 +2608,9 @@ function renderInline(text, citationNumbers) {
       (_, group) => group.replace(/[\s、,，;；]/g, ""))
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
+    // Bind only the short phrase, not the surrounding sentence or subsequent citations.
+    .replace(/((?:<strong>[+−-]?[¥$€]?\d[\d,]{0,19}(?:\.\d{1,12})?[%‰万亿元]*<\/strong>|[+−-]?[¥$€]?\d[\d,]{0,19}(?:\.\d{1,12})?)[ \t]?(?:[%‰]|[\u4e00-\u9fff]{1,5})?[ \t]?\u0000\d+\u0000)/g,
+      '<span class="cited-value">$1</span>')
     .replace(marker, (_, index) => {
       const ref = refs[index];
       if (!citationNumbers.has(ref)) citationNumbers.set(ref, citationNumbers.size + 1);
@@ -2506,14 +2635,38 @@ $("messages").addEventListener("click", async (event) => {
   }
   const button = event.target.closest("[data-value-ref]");
   if (!button) return;
-  await openRef(button.dataset.valueRef);
+  // Keep the answer's wording and units separate from the exact database value.
+  const anchor = button.closest(".citation");
+  const block = anchor?.closest("p, li, td, th, h2, h3, h4") || anchor?.parentElement;
+  let excerpt = "";
+  if (block) {
+    const range = document.createRange();
+    range.setStart(block, 0);
+    range.setEndBefore(anchor);
+    const fragment = range.cloneContents();
+    fragment.querySelectorAll(".citation").forEach(node => node.remove());
+    excerpt = fragment.textContent.trim().split(/[。！？；\n]/).filter(Boolean).at(-1)?.trim().slice(-100) || "";
+    const heading = block.closest("table")?.tHead?.rows[0]?.cells[block.cellIndex];
+    if (heading) excerpt = heading.textContent.trim() + " · " + excerpt;
+  }
+  await openRef(button.dataset.valueRef, excerpt);
 });
 
-async function openRef(ref) {
+async function openRef(ref, excerpt = "", businessLabel = "") {
   // On a folded rail the citation both answers in a dialog and reopens the evidence beside it.
+  const restoreRail = layout.classList.contains("context-collapsed") && innerWidth >= 1002 && innerWidth < 1280;
+  const transcript = $("messages");
+  const readingPosition = transcript.scrollTop;
+  const sessionId = state.sessionId;
   workbench.revealEvidence?.();
   const dialog = document.createElement("dialog");
   dialog.className = "object-dialog value-dialog";
+  if (restoreRail) dialog.addEventListener("close", () => {
+    if (innerWidth >= 1002 && innerWidth < 1280) {
+      workbench.restoreCollapsedContext();
+      if (state.sessionId === sessionId) transcript.scrollTop = readingPosition;
+    }
+  }, { once: true });
   dialog.setAttribute("aria-label", "数值来源");
   const head = document.createElement("header");
   const title = document.createElement("h2");
@@ -2531,54 +2684,92 @@ async function openRef(ref) {
   document.body.append(dialog);
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
   dialog.showModal();
-  try {
-    const param = encodeURIComponent(ref);
-    const resolved = await api(ref.startsWith("res_") ? "/v1/result-evidence?ref=" + param : "/v1/artifacts/" + ref.split("#")[0] + "/ref?ref=" + param);
-    const source = resolved.source ?? resolved;
-    const metric = resolved.column?.name
-      || (resolved.key ? Object.entries(resolved.key).map(([key, value]) => key + " = " + cellToString(value)).join(" · ") : "");
-    title.textContent = metric || "数值来源";
+  await loadSource();
+  async function loadSource() {
+    content.textContent = "加载…";
+    try {
+      const param = encodeURIComponent(ref);
+      const resolved = await api(ref.startsWith("res_") ? "/v1/result-evidence?ref=" + param : "/v1/artifacts/" + ref.split("#")[0] + "/ref?ref=" + param);
+      const source = resolved.source ?? resolved;
+      const metric = resolved.column?.name
+        || (resolved.key ? Object.entries(resolved.key).map(([key, value]) => key + " = " + cellToString(value)).join(" · ") : "");
+      title.textContent = businessLabel || metric || "数值来源";
 
-    /** The number itself leads: exact value, what it measures, then the row it came from. */
-    const hero = document.createElement("div");
-    hero.className = "value-hero";
-    const exact = document.createElement("span");
-    exact.className = "value-number";
-    exact.textContent = cellToString(resolved.value);
-    const label = document.createElement("span");
-    label.className = "value-metric";
-    label.textContent = metric ? metric + " · 精确值" : "精确值";
-    hero.append(exact, label);
-    content.replaceChildren(hero);
+      /** The number itself leads: exact value, what it measures, then the row it came from. */
+      const hero = document.createElement("div");
+      hero.className = "value-hero";
+      const exact = document.createElement("span");
+      exact.className = "value-number";
+      exact.textContent = cellToString(resolved.value);
+      const label = document.createElement("span");
+      label.className = "value-metric";
+      label.textContent = excerpt ? "精确值 · 回答原文「" + excerpt + "」"
+        : businessLabel && metric && metric !== businessLabel ? "精确值 · " + businessLabel + " · 原始字段 " + metric : "精确值";
+      hero.append(exact, label);
+      content.replaceChildren(hero);
 
-    const meta = document.createElement("p");
-    meta.className = "value-meta";
-    const executed = source.executed_at ? new Date(source.executed_at) : null;
-    meta.textContent = (executed && !Number.isNaN(executed.valueOf())
-      ? "查询于 " + executed.toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })
-      : "查询时间未知") + " · 查询时间不等于数据更新时间";
-    content.append(meta);
+      const meta = document.createElement("p");
+      meta.className = "value-meta";
+      const executed = source.executed_at ? new Date(source.executed_at) : null;
+      meta.textContent = (executed && !Number.isNaN(executed.valueOf())
+        ? "查询于 " + executed.toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit",
+          hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "shortOffset" })
+        : "查询时间未知") + " · 查询时间不等于数据更新时间";
+      content.append(meta);
 
-    if (resolved.row) {
-      const rowWrap = document.createElement("div");
-      rowWrap.className = "value-row";
-      const rowTitle = document.createElement("div");
-      rowTitle.className = "value-row-title";
-      rowTitle.textContent = "来源数据行";
-      rowWrap.append(rowTitle, artifactTable({ data: { columns: resolved.columns, rows: [resolved.row] } }));
-      content.append(rowWrap);
+      if (resolved.row && resolved.columns?.length) {
+        const rowWrap = document.createElement("div");
+        rowWrap.className = "value-row";
+        const rowTitle = document.createElement("div");
+        rowTitle.className = "value-row-title";
+        rowTitle.textContent = "来源数据行";
+        const grid = document.createElement("div");
+        grid.className = "value-scroll";
+        grid.tabIndex = 0;
+        grid.setAttribute("role", "region");
+        grid.setAttribute("aria-label", "来源数据行，可用左右方向键滚动");
+        const table = artifactTable({ data: { columns: resolved.columns, rows: [resolved.row] } });
+        grid.append(table);
+        rowWrap.append(rowTitle, grid);
+        content.append(rowWrap);
+        // Result references use zero-based positions, even for duplicate names or values.
+        const position = /&col=(\d+)$/.exec(ref);
+        let index = position ? Number(position[1]) : resolved.columns.findIndex(col => col.role === "value");
+        if (index < 0 && ref.includes("#row=")) index = resolved.columns.length - 1;
+        const target = table.tBodies[0].rows[0]?.cells[index];
+        if (target) {
+          const heading = table.tHead.rows[0].cells[index];
+          heading.classList.add("value-target");
+          target.classList.add("value-target");
+          rowTitle.textContent += " · 第 " + (index + 1) + " 列";
+          grid.setAttribute("aria-label", rowTitle.textContent + "，" + heading.textContent + "，左右方向键滚动");
+          const cell = target.getBoundingClientRect();
+          grid.scrollLeft = cell.left - grid.getBoundingClientRect().left - Math.max(0, (grid.clientWidth - cell.width) / 2);
+        }
+      }
+
+      const details = document.createElement("details");
+      details.className = "value-source";
+      const summary = document.createElement("summary");
+      summary.textContent = source.sql ? "查看 SQL 与引用详情" : "来源详情";
+      const pre = document.createElement("pre");
+      pre.className = "sql-code";
+      pre.textContent = "引用 " + ref + "\n执行时间 " + (source.executed_at || "未知") + "\n\n" + (source.sql || "（此数值来自图表快照，没有单独的 SQL）");
+      details.append(summary, pre);
+      content.append(details);
+    } catch (error) {
+      const missing = error.status === 404 || ["RESULT_NOT_FOUND", "ARTIFACT_NOT_FOUND", "NOT_FOUND", "INVALID_INPUT"].includes(error.code);
+      const denied = error.status === 403;
+      content.textContent = missing ? "找不到这条数据来源，请返回原回答核对引用。 "
+        : denied ? "当前账号无权查看这条来源，请联系管理员确认权限。 "
+        : error.status === 429 ? "查证请求过于频繁，请稍后重试。 "
+        : "暂时无法读取数值来源，请检查网络或稍后重试。 ";
+      const retry = document.createElement("button");
+      retry.textContent = missing || denied ? "返回原回答" : "重试";
+      retry.onclick = missing || denied ? () => dialog.close() : loadSource;
+      content.append(retry);
     }
-
-    const details = document.createElement("details");
-    details.className = "value-source";
-    const summary = document.createElement("summary");
-    summary.textContent = "来源详情";
-    const pre = document.createElement("pre");
-    pre.className = "sql-code";
-    pre.textContent = "引用 " + ref + "\n执行时间 " + (source.executed_at || "未知") + "\n\n" + (source.sql || "（此数值来自图表快照，没有单独的 SQL）");
-    details.append(summary, pre);
-    content.append(details);
-  } catch (error) { content.textContent = error.message; }
+  }
 }
 
 /** Minimal but practical markdown: fences, headings, tables, lists, bold/inline code, rules. */
@@ -2710,13 +2901,13 @@ $("btnSend").onclick = async () => {
 /** Use the normal task stream, without sending or clearing an unrelated draft or quote. */
 function recoverReview(task, mode) {
   if (!state.sessionReady) return "请先点击会话顶部的「恢复分析」，再回来选择方案。";
-  if (pendingSessionId || submittingTask || state.taskId || $("btnSend").disabled) return "当前会话正忙，请等本轮结束后再试。";
+  if (pendingSessionId || submittingTask || state.taskId || composer.busy()) return "当前会话正忙，请等本轮结束后再试。";
   if (task.session_id !== state.sessionId) return "请返回问题所在的会话。";
   if (mode === "edit" || mode === "draft") {
     if ($("goal").value.trim() || composerContext.request()?.reply_to) return "输入框中已有草稿或引用，请先处理后再修改口径。";
     const focus = composer.draft(mode === "draft" ? task.original_goal ?? task.goal : [task.goal, "请按以下新口径重新分析："].filter(Boolean).join("\n"));
     if (typeof focus !== "function") return focus;
-    if (mode === "edit") composerContext.setQuote(task.id, task.answer);
+    if (mode === "edit") composerContext.setQuote(task.id, replySummary(splitAnswerEvidence(task.answer).answer));
     focus();
     return;
   }
@@ -2724,12 +2915,11 @@ function recoverReview(task, mode) {
     : mode === "verify" ? "只核对这条回答的已存结果，逐项列出依据和无法确认的数值。"
     : "请按原问题的统计口径重新计算，核对证据，并说明与原回答的差异。";
   void sendAnalysis(goal, { mode, task });
-  $("messages").scrollTop = $("messages").scrollHeight;
 }
 
 async function sendAnalysis(goal, recovery) {
   const id = state.sessionId;
-  if (!goal || !id || pendingSessionId || submittingTask || $("btnSend").disabled) return;
+  if (!goal || !id || pendingSessionId || submittingTask || (recovery ? composer.busy() : $("btnSend").disabled)) return;
   if (state.pendingQuestion) {
     if (state.clarificationInput === state.pendingQuestion) {
       await state.clarificationCards.get(state.pendingQuestion)?.send({ text: goal });
@@ -2743,7 +2933,7 @@ async function sendAnalysis(goal, recovery) {
   composer.setSubmitting(true);
   const userBody = addMessage("user", { text: goal });
   composer.showReplyLabel(userBody, selections.quote?.text);
-  if (!recovery) composer.sent();
+  const restoreSubmission = recovery ? null : composer.sent(selections);
   state.assistantEl = null;
   state.textNode = null;
   state.segmentText = "";
@@ -2755,6 +2945,8 @@ async function sendAnalysis(goal, recovery) {
   state.trailingText = false;
   ensureAssistant();
   const submissionHost = state.assistantEl;
+  latestTurn.start(submissionHost);
+  let accepted = false;
   state.activity.root.hidden = true;
   $("taskId").textContent = $("turnInfo").textContent = $("taskActivity").textContent = "";
   $("taskPill").textContent = "正在提交…";
@@ -2762,6 +2954,8 @@ async function sendAnalysis(goal, recovery) {
   $("btnCancel").disabled = false;
   try {
     const data = await api("/v1/sessions/" + id + "/tasks", { method: "POST", body: { goal, context: taskContext } });
+    if (!data?.task?.id) throw new Error("服务未返回任务编号，请核对会话后再试。");
+    accepted = true;
     void loadHistory();
     if (state.sessionId !== id || state.assistantEl !== submissionHost) return;
     state.clarificationCards.clear();
@@ -2775,19 +2969,24 @@ async function sendAnalysis(goal, recovery) {
     state.activity.root.dataset.taskId = data.task.id;
     state.assistantEl.closest(".msg").dataset.taskId = data.task.id;
     userBody.closest(".msg").dataset.taskId = data.task.id;
+    state.turns.push({ id: data.task.id, goal });
+    if (state.turns.length === 1 && !state.session?.title) setChatTitle(goal);
     composer.update();
     $("taskId").textContent = data.task.id;
     $("taskPill").className = "pill running";
     $("taskPill").textContent = "正在分析…";
     streamTask(data.task.id);
   } catch (error) {
+    const rejected = error.status === 400;
+    if (!accepted) restoreSubmission?.(rejected);
     if (state.sessionId !== id || state.assistantEl !== submissionHost) return;
     $("btnCancel").disabled = true;
     userBody.closest(".msg").classList.add("send-failed");
-    if (!recovery && !$("goal").value) { $("goal").value = goal; composerContext.restore(selections); composer.resize(); }
-    state.progress?.failSubmission();
-    state.assistantEl.append(statusNote("任务创建失败: " + (error.message || error), "error"));
-    $("taskPill").textContent = "提交失败";
+    if (!accepted) state.progress?.failSubmission();
+    const reason = rejected ? "任务未提交：" : "任务提交未确认：";
+    state.assistantEl.append(statusNote(accepted ? "任务已创建，请重新打开会话查看进度。" : reason + (error.message || error), "error"));
+    $("taskPill").textContent = accepted ? "已提交" : "提交失败";
+    latestTurn.finish(accepted ? "查看已提交任务" : "提交失败，查看原因");
   } finally {
     submittingTask = false;
     composer.setSubmitting(false);
@@ -3010,7 +3209,7 @@ function handleEvent(event) {
       break;
     case "turn_started":
       closeSegment();
-      $("turnInfo").textContent = "turn " + data.turn;
+      $("turnInfo").textContent = "第 " + data.turn + " 轮";
       updateModelContext(data);
       break;
     case "message_delta":
@@ -3081,7 +3280,6 @@ function handleEvent(event) {
       updateModelContext(data, event.type === "context_compacting");
       break;
     case "task_finished": {
-      const follow = isNearBottom();
       updateModelContext(data, false);
       if (data.usage) workbench.updateUsage(data.usage);
       $("taskActivity").textContent = "";
@@ -3123,10 +3321,10 @@ function handleEvent(event) {
       state.taskId = null;
       state.streamAbort?.abort();
       composer.update();
-      if (follow) $("messages").scrollTop = $("messages").scrollHeight;
       const status = data.status || "finished";
       $("taskPill").className = "pill " + status;
       $("taskPill").textContent = ({ succeeded: "分析完成", failed: "分析失败", cancelled: "已取消", incomplete: "分析未完成" })[status] || status;
+      latestTurn.finish(data.error ? $("taskPill").textContent + "，查看原因" : "查看最新回答");
       $("btnCancel").disabled = true;
       $("btnRefresh").click();
       break;
@@ -3182,9 +3380,9 @@ function taskErrorNote(error, task) {
   details.append(summary, statusNote(error.code + ": " + error.message));
   box.append(title, hint);
   if (error.code === "ANALYSIS_REVIEW_REQUIRED" && task) attachReviewRecovery(box, task, { openRef, recover: recoverReview });
-  else if (task?.goal) attachTaskRecovery(box, task, { openResult, recover: recoverReview, switchModel() {
+  else if (task?.goal) attachTaskRecovery(box, task, { openResult, recover: recoverReview, switchModel(trigger) {
     if (state.sessionId !== task.session_id || $("btnModelChip").disabled) return "请先恢复原会话，再选择模型。";
-    $("btnModelChip").click();
+    showSessionModels(trigger);
   } });
   box.append(details);
   return box;
@@ -3192,7 +3390,7 @@ function taskErrorNote(error, task) {
 
 function isNearBottom() {
   const box = $("messages");
-  return box.scrollHeight - box.clientHeight - box.scrollTop < 80;
+  return latestTurn.following() && box.scrollHeight - box.clientHeight - box.scrollTop < 80;
 }
 let streamFrame = null, streamTimer = null;
 function cancelStreamRender() {
@@ -3608,7 +3806,13 @@ headerMenu.addEventListener("click", (event) => {
 
 // The composer keeps its chips inline on wide screens; the narrow layout folds them behind one entry.
 const analysisSettings = $("analysisSettings");
-function setAnalysisSettingsOpen(open) {
+let settingsOrigin;
+function showSessionModels(trigger) {
+  if (mobileWorkspace.matches) setAnalysisSettingsOpen(true, trigger);
+  void composer.openModelPicker(trigger);
+}
+function setAnalysisSettingsOpen(open, origin = $("btnAnalysisSettings")) {
+  if (open) settingsOrigin = origin;
   analysisSettings.dataset.open = String(open);
   $("btnAnalysisSettings").setAttribute("aria-expanded", String(open));
   if (!open) {
@@ -3629,13 +3833,22 @@ document.addEventListener("pointerdown", (event) => {
   setAnalysisSettingsOpen(false);
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && analysisSettings.dataset.open === "true") setAnalysisSettingsOpen(false);
+  if (event.key !== "Escape" || event.defaultPrevented || analysisSettings.dataset.open !== "true") return;
+  event.preventDefault();
+  setAnalysisSettingsOpen(false);
+  (settingsOrigin?.isConnected ? settingsOrigin : $("btnAnalysisSettings")).focus({ preventScroll: true });
 });
+mobileWorkspace.addEventListener("change", () => setAnalysisSettingsOpen(false));
 // A pick inside the settings panel is the end of that interaction on a phone.
 analysisSettings.addEventListener("click", (event) => {
   if (!mobileWorkspace.matches) return;
-  if (event.target.closest("#modelChoices button, #thinkingChoices button, #scopeChoices button")) {
-    setTimeout(() => setAnalysisSettingsOpen(false), 0);
+  if (event.target.closest("#modelChoices .model-option, #thinkingChoices button, #scopeChoices button")) {
+    setTimeout(() => {
+      if (analysisSettings.dataset.open !== "true") return;
+      const restore = analysisSettings.contains(document.activeElement) || document.activeElement === document.body;
+      setAnalysisSettingsOpen(false);
+      if (restore) (settingsOrigin?.isConnected ? settingsOrigin : $("btnAnalysisSettings")).focus({ preventScroll: true });
+    }, 0);
   }
 });
 
@@ -3811,6 +4024,9 @@ function setAnalysisStatus(text, error = false) {
 }
 
 function clearTranscript() {
+  latestTurn.reset();
+  state.turns = [];
+  $("titleError").hidden = true;
   canvases.reset();
   cancelStreamRender();
   state.streamAbort?.abort();
@@ -3829,7 +4045,7 @@ function clearTranscript() {
   $("messages").replaceChildren(welcome);
   $("btnCancel").disabled = true;
   $("taskPill").className = "pill";
-  $("taskPill").textContent = "idle";
+  $("taskPill").textContent = "待连接";
   $("taskId").textContent = "";
   $("turnInfo").textContent = "";
   $("taskActivity").textContent = "";
@@ -3878,16 +4094,20 @@ async function deleteHistorySession(session) {
 }
 
 function showSession(session, tasks) {
+  if (state.failedSession) clearSessionFailure();
   const version = ++sessionViewVersion;
   pendingSessionId = null;
   clearTranscript();
   state.sessionId = session.session_id;
+  state.turns = tasks.map(({ id, goal }) => ({ id, goal }));
   state.hasConversation = tasks.length > 0 || Boolean(session.current_task_id);
   const answers = new Map(tasks.map(task => [task.id, task.answer]));
   let latestAnswer;
   const pendingFigures = [];
   function showUserTurn(task) {
-    addMessage("user", { text: task.goal, taskId: task.id, replyExcerpt: answers.get(task.context?.reply_to) });
+    const selection = task.context?.selected_view;
+    addMessage("user", { text: task.goal, taskId: task.id, replyExcerpt: selection
+      ? viewSummary(selection) : splitAnswerEvidence(answers.get(task.context?.reply_to)).answer });
   }
   for (const task of tasks) {
     if (task.id === session.current_task_id) continue;
@@ -3925,7 +4145,10 @@ function showSession(session, tasks) {
   }
   state.taskId = session.current_task_id || null;
   applySession(session);
-  $("taskPill").textContent = session.status;
+  const lastTask = tasks.at(-1);
+  $("taskId").textContent = lastTask?.id || "";
+  $("turnInfo").textContent = lastTask?.turns ? "共 " + lastTask.turns + " 轮" : "";
+  $("taskPill").textContent = session.status === "ready" ? "可提问" : $("connBadgeCompact").textContent;
   if (state.taskId) {
     const current = tasks.find((task) => task.id === state.taskId);
     state.taskMeta = current || { id: state.taskId };
@@ -3942,6 +4165,7 @@ function showSession(session, tasks) {
     }
     $("btnCancel").disabled = false;
     $("taskId").textContent = state.taskId;
+    if (state.assistantEl) latestTurn.start(state.assistantEl);
     streamTask(state.taskId);
   }
   const previous = state.sessions.find((item) => item.session_id === session.session_id);
@@ -3968,7 +4192,12 @@ function showSession(session, tasks) {
   }
 }
 
+function clearSessionFailure() {
+  state.failedSession = null;
+  $("sessionFailure").hidden = true;
+}
 async function openSession(id) {
+  if (state.failedSession) clearSessionFailure();
   const version = ++sessionViewVersion;
   pendingSessionId = id;
   if (setMobilePanel()) $("chatTitle").focus({ preventScroll: true });
@@ -3982,9 +4211,17 @@ async function openSession(id) {
     ]);
     if (version !== sessionViewVersion) return;
     showSession(session, tasks);
+    const latest = $("messages").querySelectorAll(".msg.assistant");
+    if (latest.length) latest[latest.length - 1].focus({ preventScroll: true });
+    else $("goal").focus({ preventScroll: true });
   } catch (error) {
     if (version !== sessionViewVersion) return;
     pendingSessionId = null;
+    state.failedSession = id;
+    const target = state.sessions.find(s => s.session_id === id);
+    $("sessionFailureText").textContent = "未能打开" + (target ? "「" + sessionTitle(target) + "」" : "目标会话") +
+      (state.sessionId ? "，仍在「" + sessionTitle(state.session) + "」。确认后可继续发送。" : "，请重试。");
+    $("sessionFailure").hidden = false;
     composer.update();
     setAnalysisStatus("加载会话失败：" + error.message, true);
   }

@@ -16,6 +16,61 @@ export function visibleTurn(tops, cursor, atBottom) {
   return tops.length ? Math.max(0, lo - 1) : -1;
 }
 
+/** Follow only a live turn. A user reading earlier messages can explicitly return at any time. */
+export function followLatest(messages, jump) {
+  let current, finished, detached, previousTop;
+  const atEnd = () => messages.scrollHeight - messages.clientHeight - messages.scrollTop < 4;
+  function show() {
+    if (!current?.isConnected) return;
+    if (finished) {
+      const target = current.querySelector(".task-error") || current.querySelector(".text.final") || current;
+      messages.scrollTop += target.getBoundingClientRect().top - messages.getBoundingClientRect().top - 14;
+    } else messages.scrollTop = messages.scrollHeight;
+    previousTop = messages.scrollTop;
+    detached = false;
+    jump.hidden = true;
+  }
+  const resize = new ResizeObserver(() => {
+    if (current && !detached && !finished) show();
+  });
+  function reset() {
+    resize.disconnect();
+    current = null;
+    jump.hidden = true;
+  }
+  messages.addEventListener("scroll", () => {
+    if (!current || (finished && !detached)) return;
+    if (atEnd()) detached = false;
+    else if (messages.scrollTop < previousTop - 1) detached = true;
+    previousTop = messages.scrollTop;
+    jump.hidden = !detached;
+  }, { passive: true });
+  jump.onclick = () => {
+    show();
+    current?.closest(".msg")?.focus({ preventScroll: true });
+  };
+  return {
+    reset,
+    following: () => !current || !detached,
+    start(body) {
+      reset();
+      current = body;
+      finished = false;
+      jump.textContent = "查看本轮进度";
+      resize.observe(body);
+      resize.observe(messages);
+      show();
+    },
+    finish(label) {
+      if (!current) return;
+      resize.disconnect();
+      finished = true;
+      jump.textContent = label;
+      if (!detached) show();
+    },
+  };
+}
+
 export function initChatHistory(messages) {
   const create = (tag, cls, parent) => {
     const node = document.createElement(tag);

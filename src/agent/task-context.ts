@@ -1,14 +1,36 @@
 ﻿import { z } from "zod";
 import type { TaskRecord } from "./runtime.js";
+import type { SavedPresentation } from "../presentation/runtime.js";
 
 const identifier = z.string().min(1).max(256);
 export const TaskContextInput = z.strictObject({
   reply_to: z.string().regex(/^task_[a-z0-9]{20}$/).optional(),
+  view_revision: z.int().positive().optional(),
   recovery: z.enum(["verify", "recalculate", "continue"]).optional(),
   target_scope: identifier.optional(),
   tables: z.array(z.strictObject({ schema: identifier, name: identifier })).max(20).optional(),
 });
-export type TaskContext = z.infer<typeof TaskContextInput>;
+// Only the server can attach the selection. Never accept client-supplied bindings or row values.
+export type TaskContextInput = z.infer<typeof TaskContextInput>;
+export type TaskContext = TaskContextInput & { selected_view?: ReturnType<typeof viewSelection> };
+
+export function viewSelection(saved: SavedPresentation, question: string) {
+  const nodes = saved.spec.components;
+  const title = nodes.find(n => n.component === "Text" && n.label)?.label
+    || nodes.find(n => n.label && "children" in n)?.label || question.slice(0, 80);
+  const filters = saved.view?.filters, scenarios = saved.view?.scenarios;
+  return {
+    title,
+    filters: nodes.flatMap(n => {
+      if (n.component !== "Select" && n.component !== "Slider" && n.component !== "DateRange") return [];
+      if (!filters || !Object.hasOwn(filters, n.id)) return [];
+      return [{ label: n.label || n.field, result_id: n.result_id, field: n.field, type: n.component,
+        value: filters[n.id], ...(n.link && { link: n.link }) }];
+    }),
+    scenarios: nodes.flatMap(n => n.component === "WhatIf" && scenarios && Object.hasOwn(scenarios, n.id)
+      ? [{ label: n.label || n.field, result_id: n.result_id, field: n.field, row: n.row, percent: scenarios[n.id] }] : []),
+  };
+}
 
 export function promptWithContext(prompt: string, context?: TaskContext, parent?: TaskRecord) {
   if (!context) return prompt;
@@ -24,6 +46,8 @@ export function promptWithContext(prompt: string, context?: TaskContext, parent?
   const selection = {
     target_database_or_schema: context.target_scope,
     mentioned_tables: context.tables,
+    ...(context.selected_view && { selected_view: { ...context.selected_view, revision: context.view_revision,
+      guidance: "Use these saved filters for this follow-up unless the user changes them. Slider is a lower bound. Scenarios are hypothetical, not observations. Prefer reusing saved results." } }),
     replying_to: parent && {
       task_id: parent.id, original_question: recovery ? parent.original_goal ?? parent.goal : parent.goal.slice(0, 1000), answer: quoted,
       ...(recovery && { original_plan: parent.analysis_plan, original_clarifications: parent.clarifications,

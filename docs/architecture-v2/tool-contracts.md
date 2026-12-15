@@ -2,6 +2,12 @@
 
 本文件定义 v2 提议合同。已有工具由 [tools.ts](../../src/agent/tools.ts)、[analysis-tools.ts](../../src/agent/analysis-tools.ts) 和 [analysis-workflow.ts](../../src/agent/analysis-workflow.ts) 实现。服务端身份、角色、会话、任务、源资产和执行预算均由注入的可信上下文得出。
 
+## 已发布视图的追问
+
+- `POST /v1/sessions/:id/tasks` 的 `context` 可在 `reply_to` 之外携带正整数 `view_revision`。`goal` 仍是用户原话。此选项与 `recovery` 互斥，普通引用、库表选择和旧客户端保持原行为。
+- [HTTP 入口](../../src/api/http.ts)按当前账号重新授权原视图的数据绑定。[会话](../../src/agent/runtime.ts)在入队前核对父任务已成功、有最终回答，且同一会话保存的视图标识与版本吻合。版本过期返回 `400 INVALID_INPUT`，不创建任务。
+- 仅服务端从已存组件及交互状态构造 `context.selected_view`，保留标题、筛选值、联动字段、情景百分比和相应结果绑定。拒绝客户端注入 `selected_view`。该快照随新任务记录，后续切换筛选不会改写历史。模型上下文标明滑块下界和模拟情景，沿用原有查询权限、预算和证据复核。
+
 ## 核对失败与后续任务
 
 - SSE `task_finished` 和任务快照沿用 `ANALYSIS_REVIEW_REQUIRED`，在 `error.review` 附加 kind、missing、extra、extra_count、fields 以及可选的 reason 和 repair。额外引用只展示最多 16 项、单项最多 400 字符；字段名只来自同会话结果目录，不复制行值。界面按 1 起始的行列展示，点击后才通过原证据接口取值。自动补引不能更改原结论，失败保持 incomplete，不发布视图。

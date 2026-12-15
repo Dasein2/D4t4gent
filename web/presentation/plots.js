@@ -120,7 +120,12 @@ export function draw(plot, c, points, state) {
           const data = state.tables.find(t => t.id === c.result_id);
           const col = c.kind === "boxplot" ? 3 : ["sankey", "waterfall"].includes(c.kind) ? 2 : 1 + event.seriesIndex;
           const index = points[event.dataIndex]?.i;
-          if (index !== undefined) state.actions.openRef(data.id + "#row=" + index + "&col=" + data.columns[data.fields.indexOf(c.fields[col])]);
+          if (index !== undefined) {
+            const metric = state.group?.measure.label || c.label || c.fields[col];
+            const category = points[event.dataIndex].cells[0];
+            state.actions.openRef(data.id + "#row=" + index + "&col=" + data.columns[data.fields.indexOf(c.fields[col])],
+              "", [category, metric].filter(v => v != null).join(" · "));
+          }
         });
       } else {
         const module = c.component === "Mermaid" ? await import("./flow.js") : await import("./vega.js");

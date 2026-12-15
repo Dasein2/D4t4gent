@@ -7,6 +7,93 @@ const source = await readFile(new URL("../web/chat-composer.js", import.meta.url
 const html = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
 const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)![1]!;
 const composer = createContext();
+test("pre-connection drafts survive first open, stay scoped and never enable whitespace submission", () => {
+  const nodes: Record<string, any> = {};
+  const get = (id: string) => nodes[id] ??= {
+    value: "", dataset: {}, style: {}, scrollHeight: 32, classList: { toggle() {} },
+    addEventListener() {}, setAttribute() {}, querySelectorAll() { return []; },
+  };
+  const state = { sessionId: "", sessionReady: false, account: { username: "a" } };
+  const vm = createContext({ state, document: { getElementById: get, addEventListener() {} } });
+  runInContext(source.replace(/export (?=(?:async )?function)/g, ""), vm);
+  const ui = runInContext("initChatComposer({state, context:{update(){}}})", vm);
+  const open = (id: string) => {
+    state.sessionId = id;
+    state.sessionReady = !!id;
+    ui.sessionChanged();
+  };
+  get("goal").value = "昨天的趋势 📈";
+  open("first");
+  assert.equal(get("goal").value, "昨天的趋势 📈");
+  assert.equal(get("btnSend").disabled, false);
+  open("second");
+  assert.equal(get("goal").value, "");
+  get("goal").value = "   ";
+  ui.update();
+  assert.equal(get("btnSend").disabled, true);
+  open("");
+  get("goal").value = "未绑定问题";
+  open("first");
+  assert.equal(get("goal").value, "昨天的趋势 📈");
+  assert.equal(get("restoreDraft").hidden, false);
+  state.account.username = "b";
+  open("first");
+  assert.equal(get("goal").value, "");
+  assert.equal(get("restoreDraft").hidden, true);
+});
+test("late submission failures restore only their own session and never replace newer input", () => {
+  const nodes = new Map<string, any>();
+  const get = (id: string) => {
+    if (!nodes.has(id)) nodes.set(id, {
+      value: "", dataset: {}, style: {}, scrollHeight: 32, classList: { toggle() {} },
+      addEventListener() {}, setAttribute() {}, querySelectorAll() { return []; }, focus() {},
+    });
+    return nodes.get(id);
+  };
+  const state = { sessionId: "a", sessionReady: true, account: { username: "user1" } };
+  const restored: unknown[] = [];
+  const context = { update() {}, request() {}, restore(item: unknown) { restored.push(item); return true; } };
+  const vm = createContext({ state, context, document: { getElementById: get, addEventListener() {} } });
+  runInContext(source.replace(/export (?=(?:async )?function)/g, ""), vm);
+  const ui = runInContext("initChatComposer({state, context})", vm);
+  const open = (id: string) => { state.sessionId = id; ui.sessionChanged(); };
+  const goal = get("goal");
+  open("a");
+  goal.value = "  含引用的问题 📈\n";
+  const fail = ui.sent("quote");
+  open("b");
+  goal.value = "另一个会话";
+  fail();
+  assert.equal(goal.value, "另一个会话");
+  assert.equal(get("submissionRecovery").hidden, true);
+  open("a");
+  assert.equal(goal.value, "  含引用的问题 📈\n");
+  assert.deepEqual(restored, ["quote"]);
+  const failAgain = ui.sent("selection");
+  goal.value = "后来写的草稿";
+  open("b");
+  failAgain();
+  open("a");
+  assert.equal(goal.value, "后来写的草稿");
+  assert.equal(get("appendSubmission").hidden, false);
+  goal.value = "长".repeat(20000);
+  get("appendSubmission").onclick();
+  assert.equal(goal.value.length, 20000);
+  assert.match(get("submissionMessage").textContent, /字数限制/);
+  goal.value = "新问题";
+  get("appendSubmission").onclick();
+  assert.equal(goal.value, "新问题\n\n  含引用的问题 📈\n");
+  assert.deepEqual(restored, ["quote", "selection"]);
+  ui.sent("outdated view")(true);
+  assert.match(get("submissionMessage").textContent, /问题已恢复/);
+  assert.doesNotMatch(get("submissionMessage").textContent, /未确认/);
+  const stale = ui.sent("private");
+  state.account.username = "user2";
+  open("a");
+  stale();
+  assert.equal(goal.value, "");
+  assert.equal(get("submissionRecovery").hidden, true);
+});
 runInContext(source.replace(/export (?=(?:async )?function)/g, ""), composer);
 const warning = (agent: unknown, target: unknown) => {
   composer.agent = agent; composer.target = target;
@@ -66,6 +153,16 @@ function markdownHarness() {
   };
 }
 
+test("numeric citations stay with their value and quoted replies use readable text", () => {
+  const render = markdownHarness();
+  const answer = "**各地区销售额** 华南（res_abc12345#row=1&col=0） 98.1200 元（res_abc12345#row=1&col=1）。";
+  assert.match(render(answer), /<span class="cited-value">98\.1200 元<sup class="citation">/);
+  const ctx = createContext({ answer });
+  runInContext(source.replace(/^export /gm, ""), ctx);
+  assert.equal(runInContext("replySummary(answer)", ctx), "各地区销售额 华南 98.1200 元。");
+  assert.equal(runInContext('replySummary("**单价** 3*4*5")', ctx), "单价 3*4*5");
+});
+
 test("streaming markdown renders headings/tables/bold and incomplete SQL without unsafe HTML", () => {
   const render = markdownHarness();
   const partial = render('# 收入\n\n**总额**\n\n| 月 | 值 |\n| --- | --- |\n| 一 | 100 |\n\n```sql\nSELECT \'<script>\';', true);
@@ -111,7 +208,7 @@ test("stream rendering batches deltas, cancels stale frames and preserves scroll
   Object.defineProperty(node, "innerHTML", { set(value) { renders++; htmlValue = value; } });
   const state = { textNode: node, segmentText: "first" };
   const box = { scrollHeight: 2000, clientHeight: 500, scrollTop: 0 };
-  const context = createContext({ state, $: () => box, document: { addEventListener() {} },
+  const context = createContext({ state, latestTurn: { following: () => true }, $: () => box, document: { addEventListener() {} },
     window: { getSelection: () => ({ isCollapsed: true }) },
     requestAnimationFrame: (fn: () => void) => { pending = fn; return 1; },
     cancelAnimationFrame: () => { pending = undefined; }, setTimeout, clearTimeout,

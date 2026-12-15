@@ -3,6 +3,8 @@ import { initCatalog } from "/catalog.js";
 import { initGlossary } from "/glossary.js";
 import { initSqlLibrary } from "/sql-library.js";
 import { diagramTitle } from "/diagrams.js";
+import { sessionTitle } from "/assets.js";
+import { resultCatalog, labelEvidence } from "/answer-evidence.js";
 
 const el = (tag, cls, text) => {
   const n = document.createElement(tag);
@@ -154,8 +156,14 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
     snapshots = el("div", "result-list"),
     timeline = el("div", "evidence-timeline");
   const usageNote = el("p", "muted", "Token / 上下文使用量将在模型响应后更新。");
+  const taskDetails = el("div", "execution-details");
+  const taskId = el("span"), turn = el("span"), limits = el("span");
+  taskId.id = "taskId";
+  turn.id = "turnInfo";
+  taskDetails.append(taskId, turn, limits);
   evidencePanes.session.append(
     sessionDetails,
+    taskDetails,
     usageNote,
     el("h3", "", "工作区数据集"),
     datasets,
@@ -198,7 +206,40 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
       if (!controller.signal.aborted && requested === state.sessionId) diagramList.textContent = error.message;
     }
   }
+  let names = new Map(), contextRequest = 0;
+  const viewLabels = new Map();
+  function setViewLabels(taskId, labels) {
+    viewLabels.set(taskId, labels);
+    if (results.length) renderResults();
+  }
+  function renderResults() {
+    const catalog = resultCatalog(results, state.turns, viewLabels);
+    names = catalog.names;
+    labelEvidence(document.querySelector("#messages"), names);
+    resultList.replaceChildren();
+    for (const [group, items] of [...catalog.groups].reverse()) {
+      const section = el("section", "result-group");
+      section.append(el("h3", "", group));
+      for (const m of items) {
+        const b = el("button", "result-item");
+        b.title = names.get(m.id).name;
+        b.append(
+          el("strong", "", names.get(m.id).name),
+          el(
+            "small",
+            m.truncated !== "none" ? "warning-text" : "muted",
+            `${m.rowCount.toLocaleString()} 行 · ${m.durationMs} ms${m.truncated !== "none" ? " · 不完整" : ""}${m.lineage || m.lineage_v2 ? " · 本地派生" : ""}`,
+          ),
+        );
+        b.onclick = () => m.business && renderBusinessReport ? showReport(m.id) : openResult(m.id);
+        section.append(b);
+      }
+      resultList.append(section);
+    }
+    if (!results.length) resultList.append(el("p", "muted", "查询结果将在这里出现"));
+  }
   async function refreshContext() {
+    const request = ++contextRequest;
     const id = state.sessionId;
     if (!id) {
       results = [];
@@ -209,33 +250,19 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
     }
     try {
       const [r, a] = await Promise.all([api(`/v1/sessions/${id}/results`), api(`/v1/sessions/${id}/artifacts`)]);
-      if (state.sessionId !== id) return;
+      if (state.sessionId !== id || request !== contextRequest) return;
       results = r.results;
       artifacts = a.artifacts;
-      resultList.replaceChildren();
+      renderResults();
       chartList.replaceChildren();
-      for (const m of results) {
-        const b = el("button", "result-item");
-        b.append(
-          el("strong", "", m.label || m.id.slice(0, 14)),
-          el(
-            "small",
-            m.truncated !== "none" ? "warning-text" : "muted",
-            `${m.rowCount.toLocaleString()} 行 · ${m.durationMs} ms${m.truncated !== "none" ? " · 不完整" : ""}${m.lineage || m.lineage_v2 ? " · 本地派生" : ""}`,
-          ),
-        );
-        b.onclick = () => m.business && renderBusinessReport ? showReport(m.id) : openResult(m.id);
-        resultList.append(b);
-      }
       for (const a of artifacts) {
         const b = el("button", "result-item", a.title || a.type);
         b.onclick = () => showDashboard(a.id);
         chartList.append(b);
       }
-      if (!results.length) resultList.append(el("p", "muted", "查询结果将在这里出现"));
       if (!artifacts.length) chartList.append(el("p", "muted", "图表会保存为可追溯的证据"));
       const snapshotResponse = await api(`/v1/sessions/${id}/snapshots`);
-      if (state.sessionId !== id) return;
+      if (state.sessionId !== id || request !== contextRequest) return;
       snapshots.replaceChildren();
       for (const s of snapshotResponse.snapshots) {
         const line = el("div", "snapshot-item");
@@ -262,7 +289,7 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
       );
       if (state.sessionReady) {
         const d = await api(`/v1/sessions/${id}/datasets`);
-        if (state.sessionId !== id) return;
+        if (state.sessionId !== id || request !== contextRequest) return;
         datasets.replaceChildren();
         for (const item of d.datasets)
           datasets.append(
@@ -271,6 +298,7 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
         if (!d.datasets.length) datasets.append(el("p", "muted", "无工作区数据集（图表与本地分析不需要工作区）"));
       }
     } catch (e) {
+      if (state.sessionId !== id || request !== contextRequest) return;
       resultList.textContent = e.message;
     }
   }
@@ -384,11 +412,9 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
     }
   }
   dashboard.onclick = () => void showDashboard();
-  let budgetState = {},
-    usageLabel = "";
+  let budgetState = {};
   function updateUsage(value = {}) {
     const tokens = ["input", "output", "cacheRead", "cacheWrite"].reduce((n, key) => n + (Number(value[key]) || 0), 0);
-    usageLabel = tokens ? " · Tokens " + tokens.toLocaleString() : "";
     usageNote.textContent = `累计 Tokens ${tokens.toLocaleString()}${value.cost != null ? " · 成本 " + value.cost : ""} · 上下文 ${value.context_usage == null ? "暂不可用" : JSON.stringify(value.context_usage).slice(0, 500)}`;
     updateBudget({});
   }
@@ -396,8 +422,11 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
     budgetState = { ...budgetState, ...value };
     const q = budgetState.queries_remaining,
       t = budgetState.turns_remaining;
-    budget.textContent = `源数据只读${q != null ? " · 剩余查询 " + q : ""}${t != null ? " · 剩余轮次 " + t : ""}${usageLabel} · 查询时间不等于数据更新时间`;
-    budget.classList.toggle("low", q != null && q <= 5);
+    const remaining = [q != null && "剩余查询 " + q, t != null && "剩余轮次 " + t];
+    limits.textContent = remaining.filter(Boolean).join(" · ");
+    const alerts = remaining.filter((line, i) => line && [q, t][i] <= 5);
+    budget.textContent = ["源数据只读", ...alerts].join(" · ");
+    budget.classList.toggle("low", alerts.length > 0);
   }
   let displayedSession = null;
   function sessionChanged() {
@@ -410,7 +439,8 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
       timeline.replaceChildren();
       displayedSession = state.sessionId;
       budgetState = {};
-      usageLabel = "";
+      results = []; artifacts = []; names.clear(); viewLabels.clear();
+      resultList.replaceChildren(); chartList.replaceChildren();
       usageNote.textContent = "Token / 上下文使用量将在模型响应后更新。";
       updateBudget({});
     }
@@ -474,31 +504,44 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
   let commands = [];
   function showChoices() {
     choices.replaceChildren();
-    for (const c of commands.filter((c) => c.name.toLowerCase().includes(input.value.toLowerCase())).slice(0, 20)) {
+    for (const c of commands.filter(c => [c.name, c.search].some(s => s?.toLowerCase().includes(input.value.toLowerCase()))).slice(0, 20)) {
       const b = el("button", "command-item", c.name);
+      if (c.needsSession && !state.sessionReady) {
+        b.disabled = true;
+        b.title = "请先连接数据库";
+      }
       b.onclick = () => {
         command.close();
         c.run();
       };
       choices.append(b);
     }
+    if (!choices.children.length) {
+      const clear = el("button", "command-item", "没有匹配的命令、会话或结果，清除搜索");
+      clear.onclick = () => { input.value = ""; showChoices(); input.focus(); };
+      choices.append(clear);
+    } else if (!state.sessionReady && choices.querySelector?.("button:disabled")) {
+      choices.append(el("p", "muted", "连接数据库后可刷新数据目录。"));
+    }
   }
   function openCommands() {
     commands = [
       { name: "聚焦提问", run: () => { onCompose?.(); document.querySelector("#goal").focus(); } },
       { name: "打开图表工作台", run: () => void showDashboard() },
-      { name: "刷新数据目录", run: () => { revealCatalog(); catalog.refresh(); } },
+      { name: "刷新数据目录", needsSession: true, run: () => { revealCatalog(); catalog.refresh(); } },
       ...(!state.account || state.account.role === "admin" ? [{
         name: "模型配置",
         run: () => document.querySelector("#tabModel").click(),
       }] : []),
-      ...results.map((r) => ({
-        name: "结果 · " + (r.label || r.id),
-        run: () => openResult(r.id),
-      })),
       ...state.sessions.map((s) => ({
-        name: "会话 · " + (s.title || s.database),
+        name: "会话 · " + sessionTitle(s),
+        search: [s.database, s.tasks?.[0]?.goal].filter(Boolean).join(" "),
         run: () => void openSession(s.session_id),
+      })),
+      ...results.map((r) => ({
+        name: "结果 · " + names.get(r.id).group + " · " + names.get(r.id).name,
+        search: r.id,
+        run: () => openResult(r.id),
       })),
     ];
     input.value = "";
@@ -510,15 +553,15 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
   input.onkeydown = (e) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      choices.querySelector("button")?.focus();
+      choices.querySelector("button:not(:disabled)")?.focus();
     }
     if (e.key === "Enter") {
       e.preventDefault();
-      choices.querySelector("button")?.click();
+      choices.querySelector("button:not(:disabled)")?.click();
     }
   };
   choices.onkeydown = (e) => {
-    const items = [...choices.querySelectorAll("button")],
+    const items = [...choices.querySelectorAll("button:not(:disabled)")],
       i = items.indexOf(document.activeElement);
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
@@ -540,9 +583,11 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
   updateBudget({});
   return {
     sessionChanged,
+    setViewLabels,
     refreshContext,
     refreshDiagrams,
     selectEvidence: () => activateTab("evidence"),
+    restoreCollapsedContext: () => setContextCollapsed(true),
     revealEvidence,
     updateBudget,
     updateUsage,

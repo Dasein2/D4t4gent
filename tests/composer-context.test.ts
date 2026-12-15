@@ -24,6 +24,8 @@ function setup() {
     onclick?: () => unknown;
     constructor(readonly tag: string) { super(); }
     get scrollHeight() { return this.children.length * 30; }
+    get offsetTop() { return (this.parent?.children.indexOf(this) ?? 0) * 30; }
+    offsetHeight = 30;
     append(...children: Element[]) {
       for (const child of children) { child.parent = this; this.children.push(child); }
     }
@@ -47,7 +49,7 @@ function setup() {
     scrollIntoView() {}
   }
 
-  const elements = Object.fromEntries("goal scopeToggle scopePicker scopeSearch scopeChoices tablePicker replyPreview replyExcerpt clearReply scopeName"
+  const elements = Object.fromEntries("goal scopeToggle scopePicker scopeSearch scopeChoices tablePicker replyPreview replyExcerpt replyKind clearReply scopeName"
     .split(" ").map(id => [id, Object.assign(new Element("div"), { id })]));
   const goal = elements.goal!, mention = elements.tablePicker!;
   const state = { sessionId: "sess_a", session: { engine: "doris", database: "analytics" } };
@@ -88,6 +90,61 @@ function setup() {
     },
   };
 }
+
+test("view follow-up replaces its reference without editing the question or leaking it to another session", () => {
+  const ui = setup();
+  ui.type("华南的销售趋势如何？");
+  for (const v of [1, 1, 2]) ui.picker.setQuote("task_a", "地区销售额 · 华南", v);
+  assert.equal(ui.goal.value, "华南的销售趋势如何？");
+  assert.equal(ui.elements.replyKind!.textContent, "追问视图");
+  assert.deepEqual({ ...ui.picker.request() }, { reply_to: "task_a", view_revision: 2, target_scope: "analytics" });
+  ui.state.sessionId = "sess_other"; ui.picker.update(false);
+  assert.equal(ui.picker.request().reply_to, undefined);
+  ui.state.sessionId = "sess_a"; ui.picker.update(false);
+  assert.equal(ui.picker.request().view_revision, 2);
+  const saved = ui.picker.take();
+  ui.picker.setQuote("task_a", "地区销售额 · 华东", 3);
+  assert.equal(ui.picker.restore(saved), false);
+  ui.elements.clearReply!.onclick!();
+  assert.equal(ui.picker.request().view_revision, undefined);
+  assert.equal(ui.picker.restore(saved), true);
+  assert.equal(ui.picker.request().view_revision, 2);
+});
+
+test("Enter reveals a scrolled-away table option before it can insert a table", async () => {
+  const ui = setup();
+  ui.type("@");
+  ui.requests[0]!.resolve({ objects: objects("analytics", 0, 12), nextOffset: null });
+  await ui.flush();
+  ui.mention.scrollTop = 90;
+  assert.equal(ui.key("Enter"), true);
+  assert.equal(ui.goal.value, "@");
+  assert.equal(ui.mention.scrollTop, 0);
+  ui.key("ArrowDown");
+  ui.key("Enter");
+  assert.equal(ui.goal.value, '@`analytics`.`table_2` ');
+});
+
+test("failed requests restore table and quote context without overwriting a newer reply or crossing accounts", async () => {
+  const ui = setup();
+  ui.type("@");
+  ui.requests[0]!.resolve({ objects: objects("analytics", 0, 1), nextOffset: null });
+  await ui.flush();
+  ui.key("Enter");
+  ui.picker.setQuote("first", "first answer");
+  const saved = ui.picker.take();
+  ui.picker.setQuote("second", "second answer");
+  assert.equal(ui.picker.restore(saved), false);
+  assert.equal(ui.picker.request().reply_to, "second");
+  ui.picker.setQuote();
+  assert.equal(ui.picker.restore(saved), true);
+  assert.equal(ui.picker.request().reply_to, "first");
+  assert.equal(ui.picker.request().tables[0].name, "table_1");
+  Object.assign(ui.state, { account: { username: "other" } });
+  ui.picker.update(false);
+  assert.equal(ui.picker.request().reply_to, undefined);
+  assert.equal(ui.picker.request().tables, undefined);
+});
 
 test("@ table picker appends all pages on scroll and can select a table past the first 30", async () => {
   const ui = setup();

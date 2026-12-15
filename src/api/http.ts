@@ -548,6 +548,12 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
           throw new AppError("INVALID_INPUT", "所选数据表已不可用，请重新选择");
       }
     }
+    if (context?.view_revision !== undefined) {
+      if (!context.reply_to || context.recovery) throw new AppError("INVALID_INPUT", "请从已发布的分析视图发起追问。");
+      session.getTask(context.reply_to);
+      // Recheck the original bindings under this account before carrying any filter into a prompt.
+      await service.readPresentation(context.reply_to, ownerOf(req));
+    }
     const task = session.submit(goal, { maxTurns, context });
     res.status(202).json({ task, events_url: `/v1/tasks/${task.id}/events` });
   });

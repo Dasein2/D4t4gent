@@ -105,6 +105,34 @@ test("user messages align right with content-sized bubbles and bounded wrapping"
   assert.match(css, /@media \(max-width: 760px\) \{\s*\.msg\.user \{ max-width: 92%; \}/);
 });
 
+test("connection validation focuses the first missing field and respects saved SSH credentials", () => {
+  const fields: Record<string, any> = {};
+  let focused = "";
+  let hasSecret = false;
+  const $ = (id: string) => fields[id] ??= {
+    value: "", addEventListener() {}, querySelectorAll: () => [], setAttribute() {}, focus() { focused = id; },
+  };
+  const vm = createContext({ $, setStatus() {}, selectedProfileEntry: () => ({ hasSecret }) });
+  runInContext(sourceBetween("function clearConnectionErrors(", "function connectionPayload("), vm);
+  const valid = () => runInContext("validateConnection()", vm);
+  for (const [id, value] of [["host", "localhost"], ["port", "5432"], ["database", "reports"], ["user", "reader"]] as const) {
+    if (id === "port") $(id).value = "65536";
+    assert.equal(valid(), false);
+    assert.equal(focused, id);
+    $(id).value = value;
+  }
+  assert.equal(valid(), true);
+  $("sshUser").value = "analyst";
+  assert.equal(valid(), false);
+  assert.equal(focused, "sshHost");
+  $("sshHost").value = "jump.example";
+  $("sshAuth").value = "privateKey";
+  assert.equal(valid(), false);
+  assert.equal(focused, "sshKey");
+  hasSecret = true;
+  assert.equal(valid(), true);
+});
+
 test("connection status updates preserve the ellipsis wrapper and full hover text", () => {
   const badge = { dataset: {} as Record<string, string>, title: "" };
   const label = { textContent: "" }, compact = { textContent: "" };
@@ -182,7 +210,7 @@ function historyHarness() {
     get scrollTop() { return scrollTop; },
     set scrollTop(value: number) { scrollTop = Math.max(0, Math.min(value, height - 400)); },
   };
-  const elements: Record<string, any> = { messages, taskPill: {}, btnCancel: {}, taskId: {} };
+  const elements: Record<string, any> = { messages, taskPill: {}, btnCancel: {}, taskId: {}, turnInfo: {} };
   const context = createContext({
     state, sessionViewVersion: 0, pendingSessionId: null,
     $: (id: string) => elements[id],
@@ -204,7 +232,7 @@ function historyHarness() {
     renderArtifactInto() { return Promise.resolve(); },
     requestAnimationFrame: (callback: () => void) => frames.push(callback),
   });
-  runInContext(sourceBetween("function showSession(", "async function openSession("), context);
+  runInContext(sourceBetween("function showSession(", "function clearSessionFailure("), context);
   const show = (id: string) => {
     context.session = { session_id: id, status: "ready", current_task_id: null };
     context.tasks = Array.from({ length: 10 }, (_, i) => ({ id: "task_" + i, goal: "问题 " + i, answer: "回答 " + i }));
@@ -290,10 +318,14 @@ test("the asset menu creates an empty session with the saved profile without ope
 
 test("opening a session no longer fetches result shortcuts for the transcript", async () => {
   const paths: string[] = [], shown: unknown[][] = [];
+  let focused = -1;
+  const replies = [0, 1].map(index => ({ focus(options: { preventScroll: boolean }) {
+    assert.equal(options.preventScroll, true); focused = index;
+  } }));
   const context = createContext({
     sessionViewVersion: 0, pendingSessionId: null,
     state: { unreadSessions: new Set(), sessionId: null, sessionReady: false, taskId: null },
-    $: () => ({}), setAnalysisStatus() {}, setMobilePanel() {}, composer: { update() {} },
+    $: () => ({ querySelectorAll: () => replies }), setAnalysisStatus() {}, setMobilePanel() {}, composer: { update() {} },
     api: async (path: string) => { paths.push(path); return path.endsWith("/tasks") ? { tasks: [] } : { session: { session_id: "sess_open" } }; },
     showSession: (...args: unknown[]) => shown.push(args),
   });
@@ -301,6 +333,29 @@ test("opening a session no longer fetches result shortcuts for the transcript", 
   await runInContext('openSession("sess_open")', context);
   assert.deepEqual(paths, ["/v1/sessions/sess_open", "/v1/sessions/sess_open/tasks"]);
   assert.equal(shown[0]?.length, 2);
+  assert.equal(focused, 1, "keyboard navigation starts at the visible answer");
+});
+
+test("failed session switches surface both titles and require retry or confirmation before sending", async () => {
+  const current = { session_id: "s1", title: "一月" };
+  const state = { sessionId: "s1", session: current, unreadSessions: new Set(), sessions: [current, { session_id: "s2", title: "二月" }] };
+  const elements: Record<string, any> = {};
+  const context = createContext({
+    state, sessionViewVersion: 0, pendingSessionId: null, sessionTitle: (s: any) => s.title,
+    $: (id: string) => elements[id] ??= { focus() {} }, setAnalysisStatus() {}, setMobilePanel() {},
+    composer: { update() {} }, api: async () => { throw new Error("offline"); },
+  });
+  runInContext(sourceBetween("function clearSessionFailure(", '$("btnReconnect").onclick'), context);
+  runInContext(sourceBetween('$("keepSession").onclick', '$("retrySession").onclick'), context);
+  await runInContext('openSession("s2")', context);
+  assert.equal(state.sessionId, "s1");
+  assert.equal(context.state.failedSession, "s2");
+  assert.equal(elements.sessionFailure.hidden, false);
+  assert.match(elements.sessionFailureText.textContent, /二月.*一月/);
+  assert.match(script!, /isOpening: .*pendingSessionId \|\| state.failedSession/);
+  elements.keepSession.onclick();
+  assert.equal(context.state.failedSession, null);
+  assert.equal(elements.sessionFailure.hidden, true);
 });
 
 test("late charts follow live output and preserve completed-answer anchors", async () => {
@@ -333,6 +388,8 @@ test("late charts follow live output and preserve completed-answer anchors", asy
 function titleHarness() {
   const state = { sessionId: null as string | null, hasConversation: false, title: null, session: null };
   const elements: Record<string, any> = {
+    titleError: { hidden: true, querySelector(selector: string) { return selector === "span" ? elements.reason : elements.retry; } },
+    reason: {}, retry: {},
     chatTitle: { dataset: {}, textContent: "", title: "" },
     btnTitle: { dataset: {}, disabled: true, textContent: "", title: "" },
   };
@@ -364,6 +421,17 @@ test("chat title is the single heading and naming is disabled until there is a c
   runInContext('setTitleButtonSource("naming")', context);
   assert.equal(elements.btnTitle.disabled, true);
   assert.equal(elements.btnTitle.textContent, "正在生成…");
+});
+
+test("a title failure is visible in the active conversation and offers retry", async () => {
+  const { state, elements, context } = titleHarness();
+  state.sessionId = "active";
+  state.hasConversation = true;
+  context.api = async () => { throw new Error("网络中断"); };
+  await runInContext('$("btnTitle").onclick()', context);
+  assert.equal(elements.titleError.hidden, false);
+  assert.match(elements.reason.textContent, /网络中断/);
+  assert.equal(typeof elements.retry.onclick, "function");
 });
 
 test("a failed title request for an old session does not change the new session's controls", async () => {
@@ -416,7 +484,8 @@ test("a citation leads with its exact value and row, keeping the internal ref in
   assert.match(dialog, /value-row-title[\s\S]*来源数据行/);
   // The raw reference and SQL are secondary, not the headline.
   assert.ok(dialog.indexOf("value-hero") < dialog.indexOf("value-source"));
-  assert.match(dialog, /summary\.textContent = "来源详情"/);
+  assert.match(dialog, /summary\.textContent = source\.sql \? "查看 SQL 与引用详情" : "来源详情"/);
+  assert.match(dialog, /businessLabel \|\| metric/);
   assert.doesNotMatch(dialog, /pre\.textContent = ref \+ "\n\n精确值/);
   assert.match(css, /\.value-number \{ font: 650 26px/);
 });

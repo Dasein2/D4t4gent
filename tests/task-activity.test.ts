@@ -107,13 +107,14 @@ for (const status of ["succeeded", "failed", "cancelled", "incomplete"]) {
     const answer = "Final report";
     const host = new Element("div"), processBody = new Element("div"), text = new Element("div");
     const fold = new Element("details"); fold.append(processBody); host.append(fold); processBody.append(text);
-    let closed = false, copied = "";
+    let closed = false, copied = "", jumpLabel = "";
     const elements: Record<string, any> = {};
     const state = { assistantEl: host, activity: { root: fold, observe() {}, finish() { closed = true; } }, taskId: "task_live",
       trailingText: true, lastSegmentText: answer, lastTextNode: text, sessionReady: true, clarificationCards: new Map() };
     const context = createContext({ state, document: { createElement: (tag: string) => new Element(tag) },
       $: (id: string) => elements[id] ??= { textContent: "", dataset: {}, click() {} },
       workbench: { refreshContext: async () => {}, updateUsage() {} },
+      latestTurn: { finish(label: string) { jumpLabel = label; } },
       composer: { setSource(_body: Element, source: string) { copied = source; }, update() {} },
       // Terminal handling of an interactive view: a confirmed surface is fetched, a withdrawn one is cleared.
       showPresentation: async (target: Element, finished: { surface_id?: string }) => { target.append(new Element("d4-analysis")); target.dataset.surface = finished.surface_id; },
@@ -139,6 +140,7 @@ for (const status of ["succeeded", "failed", "cancelled", "incomplete"]) {
     assert.equal(processBody.childNodes.length, 0);
     assert.equal(host.childNodes.filter((n) => n.className === "text final").length, 1);
     assert.equal(closed, true); assert.equal(state.taskId, null); assert.equal(copied, answer);
+    assert.match(jumpLabel, status === "succeeded" ? /查看最新回答/ : /查看原因/);
     if (status !== "succeeded") {
       const error = host.children.find(node => node.className === "task-error");
       assert.match(error?.children[0]?.textContent ?? "", /分析没有顺利完成/);
