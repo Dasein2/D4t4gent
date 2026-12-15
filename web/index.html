@@ -958,9 +958,14 @@
       </div>
       <div class="composer-card" id="composerCard">
         <div class="context-picker table-picker" id="tablePicker" role="listbox" aria-label="当前库的数据表" hidden></div>
-        <div class="composer-editing" id="composerEditing" hidden><span>编辑重发 · 发送将追加新消息，不修改原消息</span><button type="button" class="ghost" id="btnEditCancel">取消编辑</button></div>
+        <div class="composer-editing" id="composerEditing" hidden><span>编辑重发 · 发送将追加新消息，附件请重新添加</span><button type="button" class="ghost" id="btnEditCancel">取消编辑</button></div>
         <div class="composer-editing" id="composerClarifying" role="status" hidden>正在回答当前追问 · 发送后继续本次分析</div>
+        <div class="attachment-tray" id="attachmentTray" role="group" aria-label="待发送附件" hidden></div>
+        <div id="attachmentNote" role="status" hidden></div>
+        <input id="attachmentInput" type="file" multiple hidden accept=".png,.jpg,.jpeg,.webp,.csv,.xlsx">
         <div class="composer-input-row">
+          <button type="button" class="ghost press-feedback" id="btnAttach" aria-label="添加图片或表格" aria-describedby="attachmentHelp" title="添加图片或表格，也可粘贴或拖放 · PNG、JPG、WebP、CSV、XLSX · 最多 4 个，单个 5 MB，合计 8 MB"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5 12 20.5a6 6 0 0 1-8.5-8.5l10-10a4 4 0 0 1 5.7 5.7L9.1 17.8A2 2 0 0 1 6.3 15l9-9"/></svg></button>
+          <span class="sr-only" id="attachmentHelp">支持粘贴、拖放或选择 PNG、JPG、WebP、CSV、XLSX 文件。最多 4 个，单个 5 MB，合计 8 MB。</span>
           <label for="goal" class="sr-only">分析目标</label>
           <textarea id="goal" rows="1" maxlength="20000" autocomplete="off" aria-controls="tablePicker" aria-autocomplete="list" placeholder="先写问题，连接后发送"></textarea>
           <button type="button" class="primary press-feedback" id="btnSend" disabled title="Enter 发送，Shift + Enter 换行">发送<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 14 0m-6-6 6 6-6 6" /></svg></button>
@@ -1006,6 +1011,10 @@
         </div>
         <span class="composer-hint">Enter 发送 · Shift + Enter 换行</span>
       </div>
+      <dialog id="attachmentPreview" aria-labelledby="attachmentName">
+        <div><h3 id="attachmentName"></h3><button type="button" class="ghost" id="closeAttachment" autofocus>关闭</button></div>
+        <img id="attachmentPhoto" alt="待发送图片预览">
+      </dialog>
       <dialog class="model-confirm" id="modelConfirm" aria-labelledby="modelConfirmTitle"><h3 id="modelConfirmTitle">确认切换模型</h3><p id="modelConfirmText"></p><div class="buttons"><button type="button" class="ghost" id="btnModelConfirmCancel">取消</button><button type="button" class="primary" id="btnModelConfirm">仍然切换</button></div></dialog>
     </div>
   </section>
@@ -1112,6 +1121,7 @@ import { createBusinessReports } from "/business-report.js";
 import { initAssets, sessionTitle } from "/assets.js";
 import { initComposerContext } from "/composer-context.js";
 import { initChatComposer, replySummary } from "/chat-composer.js";
+import { initAttachments, encodeAttachments } from "/chat-attachments.js";
 import { initCanvases } from "/canvases.js";
 import { initChatHistory, followLatest } from "/chat-history.js";
 import { attachReviewRecovery, attachTaskRecovery } from "/review-recovery.js";
@@ -1301,7 +1311,8 @@ welcomeOpenHistory.onclick = () => { if (state.sessions[0]) void openSession(sta
 let pendingSessionId = null;
 const composerContext = initComposerContext({ api, state });
 let recoveringSessionId = null;
-const composer = initChatComposer({ api, state, context: composerContext, applySession,
+const attachments = initAttachments({ state, onChange: () => composer.update() });
+const composer = initChatComposer({ api, state, context: composerContext, attachments, applySession,
   isOpening: () => Boolean(pendingSessionId || state.failedSession || (recoveringSessionId && recoveringSessionId === state.sessionId)),
   onError: (message) => setAnalysisStatus(message, true),
   onOfflineModelSaved: () => {
@@ -2712,9 +2723,10 @@ async function openRef(ref, excerpt = "", businessLabel = "") {
       meta.className = "value-meta";
       const executed = source.executed_at ? new Date(source.executed_at) : null;
       meta.textContent = (executed && !Number.isNaN(executed.valueOf())
-        ? "查询于 " + executed.toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit",
+        ? (source.upload ? "导入于 " : "查询于 ") + executed.toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit",
           hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "shortOffset" })
-        : "查询时间未知") + " · 查询时间不等于数据更新时间";
+        : source.upload ? "导入时间未知" : "查询时间未知") + (source.upload
+          ? " · 上传文件 " + source.upload.filename + " · " + source.upload.sheet : " · 查询时间不等于数据更新时间");
       content.append(meta);
 
       if (resolved.row && resolved.columns?.length) {
@@ -2754,7 +2766,9 @@ async function openRef(ref, excerpt = "", businessLabel = "") {
       summary.textContent = source.sql ? "查看 SQL 与引用详情" : "来源详情";
       const pre = document.createElement("pre");
       pre.className = "sql-code";
-      pre.textContent = "引用 " + ref + "\n执行时间 " + (source.executed_at || "未知") + "\n\n" + (source.sql || "（此数值来自图表快照，没有单独的 SQL）");
+      pre.textContent = "引用 " + ref + (source.upload
+        ? "\n文件名 " + source.upload.filename + "\n工作表 " + source.upload.sheet + "\n导入时间 " + (source.executed_at || "未知")
+        : "\n执行时间 " + (source.executed_at || "未知") + "\n\n" + (source.sql || "（此数值来自图表快照，没有单独的 SQL）"));
       details.append(summary, pre);
       content.append(details);
     } catch (error) {
@@ -2904,7 +2918,7 @@ function recoverReview(task, mode) {
   if (pendingSessionId || submittingTask || state.taskId || composer.busy()) return "当前会话正忙，请等本轮结束后再试。";
   if (task.session_id !== state.sessionId) return "请返回问题所在的会话。";
   if (mode === "edit" || mode === "draft") {
-    if ($("goal").value.trim() || composerContext.request()?.reply_to) return "输入框中已有草稿或引用，请先处理后再修改口径。";
+    if ($("goal").value.trim() || attachments.files.length || composerContext.request()?.reply_to) return "输入框中已有草稿或引用，请先处理后再修改口径。";
     const focus = composer.draft(mode === "draft" ? task.original_goal ?? task.goal : [task.goal, "请按以下新口径重新分析："].filter(Boolean).join("\n"));
     if (typeof focus !== "function") return focus;
     if (mode === "edit") composerContext.setQuote(task.id, replySummary(splitAnswerEvidence(task.answer).answer));
@@ -2928,11 +2942,14 @@ async function sendAnalysis(goal, recovery) {
   }
   if (!state.sessionReady || state.taskId) return;
   const taskContext = recovery ? { reply_to: recovery.task.id, recovery: recovery.mode } : composerContext.request();
+  const files = recovery ? [] : attachments.files;
+  const owner = state.account?.username;
   const selections = recovery ? { quote: { text: recovery.task.answer } } : composerContext.take();
   submittingTask = true;
   composer.setSubmitting(true);
   const userBody = addMessage("user", { text: goal });
   composer.showReplyLabel(userBody, selections.quote?.text);
+  attachments.showSent(userBody, files);
   const restoreSubmission = recovery ? null : composer.sent(selections);
   state.assistantEl = null;
   state.textNode = null;
@@ -2953,7 +2970,15 @@ async function sendAnalysis(goal, recovery) {
   $("btnSend").disabled = true;
   $("btnCancel").disabled = false;
   try {
-    const data = await api("/v1/sessions/" + id + "/tasks", { method: "POST", body: { goal, context: taskContext } });
+    const body = { goal, context: taskContext };
+    if (files.length) {
+      try { body.attachments = await encodeAttachments(files); }
+      catch { throw Object.assign(new Error("无法读取附件，请重新添加文件。"), { status: 400 }); }
+      if (owner !== state.account?.username || state.sessionId !== id) {
+        throw Object.assign(new Error("会话已切换，附件未发送。"), { status: 400 });
+      }
+    }
+    const data = await api("/v1/sessions/" + id + (files.length ? "/tasks/attachments" : "/tasks"), { method: "POST", body });
     if (!data?.task?.id) throw new Error("服务未返回任务编号，请核对会话后再试。");
     accepted = true;
     void loadHistory();
@@ -2977,7 +3002,7 @@ async function sendAnalysis(goal, recovery) {
     $("taskPill").textContent = "正在分析…";
     streamTask(data.task.id);
   } catch (error) {
-    const rejected = error.status === 400;
+    const rejected = error.status === 400 || error.status === 413 || (files.length > 0 && error.status === 409);
     if (!accepted) restoreSubmission?.(rejected);
     if (state.sessionId !== id || state.assistantEl !== submissionHost) return;
     $("btnCancel").disabled = true;
@@ -3303,6 +3328,7 @@ function handleEvent(event) {
       const evidence = workbench.saveSqlEvidence && sqlEvidenceAction(state.sessionId, event.task_id || state.taskId, state.taskMeta?.goal);
       if (evidence) state.assistantEl.dataset.evidenceTask = event.task_id || state.taskId;
       attachResultEvidence(state.assistantEl, data.results, openResult, {
+        attachments: data.attachments ?? state.taskMeta?.attachments,
         glossaryHits: data.glossary_hits ?? state.taskMeta?.glossary_hits, saveResult: evidence && (resultId => evidence({ resultId })),
         plan: data.analysis_plan, review: data.analysis_review,
         files: data.calculation_files, download: data.calculation_files?.length && calculationDownload(state.sessionId),
@@ -4088,6 +4114,7 @@ async function deleteHistorySession(session) {
       renderWelcome();
       clearTitleState();
     }
+    composer.discardDraft(id);
     await loadHistory();
     setAnalysisStatus("会话已删除");
   } catch (error) { setAnalysisStatus(error.message, true); }
@@ -4106,7 +4133,7 @@ function showSession(session, tasks) {
   const pendingFigures = [];
   function showUserTurn(task) {
     const selection = task.context?.selected_view;
-    addMessage("user", { text: task.goal, taskId: task.id, replyExcerpt: selection
+    addMessage("user", { text: task.goal, taskId: task.id, attachments: task.attachments, replyExcerpt: selection
       ? viewSummary(selection) : splitAnswerEvidence(answers.get(task.context?.reply_to)).answer });
   }
   for (const task of tasks) {
@@ -4131,6 +4158,7 @@ function showSession(session, tasks) {
       body.insertBefore(answer, body.firstChild);
     }
     attachResultEvidence(body, task.results, openResult, {
+      attachments: task.attachments,
       glossaryHits: task.glossary_hits, saveResult: resultId => evidence({ resultId }),
       plan: task.analysis_plan, review: task.analysis_review,
       files: task.calculation_files, download: task.calculation_files?.length && calculationDownload(session.session_id),

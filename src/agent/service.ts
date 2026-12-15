@@ -267,6 +267,7 @@ export class AnalysisService {
     }
     try {
       await results.batches.recover();
+      await results.uploads.recover();
       if (app.pythonSandbox?.owners.length) {
         if (app.pythonSandbox.science && !app.analysisWorkspace) throw new Error("Science requires Workspace");
         const manager = options.sandboxManager ?? new HttpsSandboxManager(app.pythonSandbox);
@@ -1400,7 +1401,7 @@ export class AnalysisService {
       throw new AppError("INVALID_INPUT", "SQL 来源不属于当前连接。");
     if (source.resultId) {
       const meta = await this.results.get(source.resultId);
-      if (!meta || meta.sessionId !== source.sessionId || meta.taskId !== source.taskId || meta.error || meta.lineage || meta.lineage_v2)
+      if (!meta || meta.sessionId !== source.sessionId || meta.taskId !== source.taskId || meta.error || meta.lineage || meta.lineage_v2 || meta.upload)
         throw new AppError("INVALID_INPUT", "SQL 来源结果不可用。");
     }
   }
@@ -1491,7 +1492,8 @@ export class AnalysisService {
     const page = await this.readResult(target.id, ownerKey, target.row, 1);
     const column = page.columns[target.column];
     if (!page.rows.length || !column) throw new AppError("NOT_FOUND", "Result cell not found");
-    return { ref, row_index: target.row, column, value: page.rows[0]![target.column], row: page.rows[0], columns: page.columns, sql: page.sql, executed_at: page.createdAt };
+    return { ref, row_index: target.row, column, value: page.rows[0]![target.column], row: page.rows[0], columns: page.columns,
+      sql: page.sql, executed_at: page.createdAt, ...(page.upload && { upload: page.upload }) };
   }
 
   /** Metadata-only lookup: computation does not need a throwaway page of raw rows. */

@@ -71,7 +71,8 @@ export function createExplorer({ api, downloadFile, refreshContext = () => {} })
     };
     tools.append(prev, next, position, limit, more, extra);
     const source = el("details", "source-sql");
-    source.append(el("summary", "", "完整 SQL · 查询时间 ≠ 数据更新时间"));
+    const origin = el("summary", "", "来源详情");
+    source.append(origin);
     const pre = el("pre", "sql-code");
     source.append(pre);
     const copy = el("button", "ghost", "复制 SQL");
@@ -205,8 +206,13 @@ export function createExplorer({ api, downloadFile, refreshContext = () => {} })
             columnChoices.append(label);
           });
         position.textContent = `${p.offset + (p.rows.length ? 1 : 0)}–${p.offset + p.rows.length} / ${p.rowCount.toLocaleString()}`;
-        meta.textContent = `${p.rowCount.toLocaleString()} 行 · ${p.columns.length} 列 · ${p.durationMs ?? "—"} ms · ${((p.bytes ?? 0) / 1024).toFixed(1)} KB · 执行于 ${p.createdAt} · 时区 ${p.timezone ?? "未指定"}`;
-        pre.textContent = p.sql ?? "";
+        const size = `${((p.bytes ?? 0) / 1024).toFixed(1)} KB`;
+        meta.textContent = `${p.rowCount.toLocaleString()} 行 · ${p.columns.length} 列 · ` + (p.upload
+          ? `${size} · 导入于 ${p.createdAt}`
+          : `${p.durationMs ?? "—"} ms · ${size} · 执行于 ${p.createdAt} · 时区 ${p.timezone ?? "未指定"}`);
+        origin.textContent = p.upload ? "上传文件 · " + p.upload.filename + " · " + p.upload.sheet : "完整 SQL · 查询时间 ≠ 数据更新时间";
+        pre.textContent = p.upload ? `文件名 ${p.upload.filename}\n工作表 ${p.upload.sheet}\n导入时间 ${p.createdAt}` : p.sql ?? "";
+        copy.hidden = Boolean(p.upload) || !p.sql;
         copy.onclick = () =>
           navigator.clipboard.writeText(p.sql ?? "").catch(() => {
             status.textContent = "复制失败，请手动选择 SQL";

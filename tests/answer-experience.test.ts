@@ -112,6 +112,18 @@ test("answer evidence is collapsed, source text is escaped by the renderer and r
   assert.deepEqual(opened, ["res_a"]);
 });
 
+test("attachment evidence retains the data action and only offers SQL saving for queried results", async () => {
+  const host = new Element("div");
+  const context = createContext({ document: doc, host });
+  const source = await readFile(new URL("../web/answer-evidence.js", import.meta.url), "utf8");
+  runInContext(source.replace(/export function/g, "function"), context);
+  runInContext('attachResultEvidence(host, ["uploaded", "queried"], () => {}, { attachments: [{results:["uploaded"]}], saveResult() {} })', context);
+  const [uploaded, queried] = host.querySelector(".evidence-results")!.children;
+  assert.match(uploaded!.textContent, /查看数据/);
+  assert.doesNotMatch(uploaded!.textContent, /保存到 SQL 库/);
+  assert.match(queried!.textContent, /保存到 SQL 库/);
+});
+
 test("glossary evidence renders snapshots as text and saves exact fenced SQL", async () => {
   const host = new Element("div"), saved: string[] = [];
   const context = createContext({ document: doc, host, saved });

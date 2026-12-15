@@ -37,8 +37,8 @@ type BatchManifest = Pick<ExecutionBatch, "id" | "sessionId" | "taskId" | "resul
 export class ResultBatches {
   private readonly directory: string;
 
-  constructor(root: string) {
-    this.directory = join(root, "executions");
+  constructor(root: string, directory: "executions" | "uploads" = "executions") {
+    this.directory = join(root, directory);
   }
 
   resultId(runId: string, index: number): string {
@@ -113,7 +113,7 @@ export class ResultBatches {
   }
 
   /** Caller holds the session write lock. Readers address only finalized batch directories. */
-  async publish(batch: ExecutionBatch, data: readonly string[], assertActive: () => void): Promise<void> {
+  async publish(batch: ExecutionBatch | BatchManifest, data: readonly string[], assertActive: () => void): Promise<void> {
     if (!executionId.test(batch.id) || data.length !== batch.results.length) throw new Error("Invalid execution batch");
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
     const pending = await mkdtemp(join(this.directory, ".pending-"));
@@ -125,7 +125,9 @@ export class ResultBatches {
         await writeFile(join(pending, meta.id + ".ndjson"), data[index]!, { flag: "wx", mode: 0o600, flush: true });
       }
       const { id, sessionId, taskId, results, files, ...privateRecord } = batch;
-      await writeFile(join(pending, "execution.json"), JSON.stringify(privateRecord), { flag: "wx", mode: 0o600, flush: true });
+      if ("code" in batch) {
+        await writeFile(join(pending, "execution.json"), JSON.stringify(privateRecord), { flag: "wx", mode: 0o600, flush: true });
+      }
       await writeFile(join(pending, "manifest.json"), JSON.stringify({ id, sessionId, taskId, results, files }), { flag: "wx", mode: 0o600, flush: true });
       // No event-loop yield between the final authority check and the directory rename.
       assertActive();

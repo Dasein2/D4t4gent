@@ -14,6 +14,7 @@ import { ModelPatch } from "../agent/model-settings.js";
 import { THINKING_LEVELS } from "../config.js";
 import { ChannelSelection } from "../agent/channels.js";
 import { TaskContextInput } from "../agent/task-context.js";
+import { prepareAttachments } from "../agent/task-attachments.js";
 import { toolCatalog } from "../agent/tools.js";
 import { ClarificationAnswer } from "../agent/clarification.js";
 import { z } from "zod";
@@ -200,6 +201,31 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
     next();
   });
 
+  // Only authenticated, owned sessions can use the larger, uncompressed attachment envelope.
+  const receiving = new Set<string>();
+  const parseUpload = express.json({ limit: "12mb", inflate: false });
+  app.post("/v1/sessions/:id/tasks/attachments", async (req, res) => {
+    const session = service.getSession(req.params.id, ownerOf(req));
+    session.db.assertAssetAccess?.();
+    if (!req.is("application/json") || (req.headers["content-encoding"] ?? "identity") !== "identity")
+      throw new AppError("INVALID_INPUT", "附件请求须为非压缩 JSON。");
+    if (session.isBusy || receiving.has(session.id) || receiving.size >= 3)
+      throw new AppError("SESSION_BUSY", "正在处理其他任务或附件，请稍后重试。");
+    const assertTarget = session.captureUploadTarget();
+    receiving.add(session.id);
+    try {
+      await new Promise<void>((resolve, reject) => parseUpload(req, res, error => error ? reject(error) : resolve()));
+      await submitTask(req, res, () => {
+        if (service.accounts && auth.account(req)?.ownerKey !== ownerOf(req))
+          throw new AppError("UNAUTHORIZED", "登录已失效，请重新登录后再发送附件。");
+        if (res.destroyed || service.getSession(session.id, ownerOf(req)) !== session)
+          throw new AppError("SESSION_CLOSED", "会话已关闭。");
+        assertTarget();
+      });
+    } finally {
+      receiving.delete(session.id);
+    }
+  });
   app.use("/v1", express.json({ limit: "2mb" }));
   app.use("/v1/assets", userAssetsRouter(service, config));
   app.get("/v1/profiles", (req, res) => {
@@ -525,7 +551,9 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
     res.set("Cache-Control", "private, no-store").json(await service.canvases.change(req.params.id, ownerOf(req), req.params.board, req.body));
   });
 
-  app.post("/v1/sessions/:id/tasks", async (req, res) => {
+  app.post("/v1/sessions/:id/tasks", (req, res) => submitTask(req, res));
+
+  async function submitTask(req: Request<{ id: string }>, res: Response, assertUploadTarget?: () => void) {
     const session = service.getSession(req.params.id, ownerOf(req));
     session.db.assertAssetAccess?.();
     const goal = typeof req.body?.goal === "string" ? req.body.goal.trim() : "";
@@ -536,6 +564,10 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
       ? undefined
       : intParam(req.body.max_turns, config.budgets.maxTurns, 1, config.budgets.maxTurns, "max_turns");
     const context = TaskContextInput.optional().parse(req.body?.context);
+    if (!assertUploadTarget && req.body?.attachments !== undefined)
+      throw new AppError("INVALID_INPUT", "请通过附件任务接口提交文件。");
+    if (assertUploadTarget && context?.recovery)
+      throw new AppError("INVALID_INPUT", "复核或重算时不能添加新附件。");
     if (context?.recovery && (context.target_scope || context.tables?.length))
       throw new AppError("INVALID_INPUT", "复核和重算沿用原问题的范围，不接受其他表或数据库。");
     if (context?.target_scope || context?.tables?.length) {
@@ -554,9 +586,12 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
       // Recheck the original bindings under this account before carrying any filter into a prompt.
       await service.readPresentation(context.reply_to, ownerOf(req));
     }
-    const task = session.submit(goal, { maxTurns, context });
+    const uploads = assertUploadTarget
+      ? await prepareAttachments(req.body?.attachments, session.imageInput, config, session.id) : undefined;
+    assertUploadTarget?.();
+    const task = session.submit(goal, { maxTurns, context, uploads });
     res.status(202).json({ task, events_url: `/v1/tasks/${task.id}/events` });
-  });
+  }
 
   app.get("/v1/tasks/:id/presentation", async (req, res) => {
     res.set("Cache-Control", "private, no-store").json(await service.readPresentation(req.params.id, ownerOf(req)));
@@ -955,7 +990,7 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
       () => res.status(404).end(),
     );
   });
-  for (const file of ["composer-context.js", "chat-composer.js", "chat-history.js", "review-recovery.js", "canvases.js", "canvases.css", "explore.js", "charts.js", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "glossary.js", "sql-library.js", "library-ui.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "answer-views.js", "business-report.js", "diagrams.js", "diagrams.css", "admin-console.js", "admin-console.css"]) {
+  for (const file of ["composer-context.js", "chat-composer.js", "chat-attachments.js", "chat-history.js", "review-recovery.js", "canvases.js", "canvases.css", "explore.js", "charts.js", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "glossary.js", "sql-library.js", "library-ui.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "answer-views.js", "business-report.js", "diagrams.js", "diagrams.css", "admin-console.js", "admin-console.css"]) {
     app.get("/" + file, (_req, res) => { void readFile(new URL(file, webRoot), "utf8").then(code => res.type(file.endsWith("css") ? "text/css" : "application/javascript").send(code), () => res.status(404).end()); });
   }
   app.get("/presentation/:file", (req, res) => {

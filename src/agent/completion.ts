@@ -23,7 +23,7 @@ export function missingDelivery(task: TaskRecord, results: ResultMeta[], staged:
   const dashboard = /(?:做|生成|创建|制作|绘制|提供|需要|展示|增加|给我|搭建).{0,60}(?:仪表板|仪表盘|dashboard)|(?:build|create|generate|make) .{0,40}dashboard/i.test(goal)
     && !/(?:无需|不需要|不要|不做).{0,8}(?:仪表板|仪表盘|dashboard)/i.test(goal);
   const refs = answerValueRefs(answer).map(parseResultValueRef).filter(cell => !!cell);
-  const saved = results.filter(m => !m.error && task.results.includes(m.id));
+  const saved = results.filter(m => !m.error && !m.upload && task.results.includes(m.id));
   const outputs = saved.filter(m => d?.local.includes(m.id));
   const required = local || d?.local.length ? outputs : saved.filter(m => m.taskId === task.id);
   if (d?.failed || ((local || save) && !required.length))

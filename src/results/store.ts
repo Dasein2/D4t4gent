@@ -37,6 +37,7 @@ export interface ResultMeta {
   business?: import("../business/types.js").BusinessEvidence;
   lineage?: { parent_result_id: string; operation: string; parameters?: unknown };
   lineage_v2?: ExecutionLineage;
+  upload?: { batchId: string; filename: string; sheet: string; sha256: string };
   synthetic?: true;
   sourceAsset?: { ref: string; version: number };
   privacy?: { masked_columns: string[]; boundary: "output-name-defense-in-depth" };
@@ -48,6 +49,7 @@ export function parentResultIds(meta: Pick<ResultMeta, "lineage" | "lineage_v2">
 }
 
 export interface ResultPage {
+  upload?: ResultMeta["upload"];
   id: string;
   columns: ColumnMeta[];
   rows: unknown[][];
@@ -163,6 +165,7 @@ export class ResultWriter {
 
 export class ResultStore {
   readonly batches: ResultBatches;
+  readonly uploads: ResultBatches;
   private static readonly writes = new Map<string, Promise<unknown>>();
   /** Coordinates source and local writers in this single-process service so quotas cannot race. */
   serializeWrite<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
@@ -175,6 +178,7 @@ export class ResultStore {
   }
   constructor(private readonly root: string) {
     this.batches = new ResultBatches(root);
+    this.uploads = new ResultBatches(root, "uploads");
   }
   get directory() { return this.root; }
 
@@ -235,11 +239,12 @@ export class ResultStore {
     try {
       return JSON.parse(await readFile(this.metaPath(id), "utf8")) as ResultMeta;
     } catch {
-      return this.batches.getResult(id);
+      return (await this.batches.getResult(id)) ?? this.uploads.getResult(id);
     }
   }
 
   private storedDataPath(meta: ResultMeta): string {
+    if (meta.upload) return this.uploads.dataPath(meta.upload.batchId, meta.id);
     return meta.lineage_v2
       ? this.batches.dataPath(meta.lineage_v2.execution_id, meta.id)
       : this.dataPath(meta.id);
@@ -250,7 +255,7 @@ export class ResultStore {
     if (!meta) return undefined;
     const path = this.storedDataPath(meta);
     if (!existsSync(path)) {
-      if (meta.lineage_v2) throw new Error("Execution result data file is missing");
+      if (meta.lineage_v2 || meta.upload) throw new Error("Saved result data file is missing");
       return { ...meta, rows: meta.preview, offset: 0, nextOffset: null };
     }
     const rows: unknown[][] = [];
@@ -289,6 +294,7 @@ export class ResultStore {
       truncated: meta.truncated,
       createdAt: meta.createdAt,
       sql: meta.sql,
+      ...(meta.upload && { upload: meta.upload }),
       ...(meta.synthetic ? { synthetic: true as const } : {}),
     };
   }
@@ -302,7 +308,7 @@ export class ResultStore {
     if (!meta) return;
     const path = this.storedDataPath(meta);
     if (!existsSync(path)) {
-      if (meta.lineage_v2) throw new Error("Execution result data file is missing");
+      if (meta.lineage_v2 || meta.upload) throw new Error("Saved result data file is missing");
       if (meta.preview.length !== meta.rowCount) throw new Error(`Result ${id} data file is missing`);
       yield* meta.preview;
       return;
@@ -336,7 +342,8 @@ export class ResultStore {
         /* ignore corrupt metadata */
       }
     }
-    for (const batch of await this.batches.listBySession(sessionId)) {
+    const groups = await Promise.all([this.batches.listBySession(sessionId), this.uploads.listBySession(sessionId)]);
+    for (const batch of groups.flat()) {
       results.push(...batch.results.map(({ meta }) => meta));
     }
     return results.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -356,8 +363,9 @@ export class ResultStore {
   async deleteSession(sessionId: string): Promise<void> {
     const metas = await this.listBySession(sessionId);
     await this.batches.deleteSession(sessionId);
+    await this.uploads.deleteSession(sessionId);
     await Promise.all(
-      metas.filter(meta => !meta.lineage_v2).flatMap((meta) => [
+      metas.filter(meta => !meta.lineage_v2 && !meta.upload).flatMap((meta) => [
         rm(this.metaPath(meta.id), { force: true }),
         rm(this.dataPath(meta.id), { force: true }),
       ]),

@@ -29,7 +29,10 @@ import { modelTool } from "./model-schema.js";
 import { leanGuidance, selectModelTools, projectTools, toolFootprint, ToolLeases, type ToolFootprint, type ToolGroup } from "./tool-profile.js";
 import { createDatabaseTools, selectTools, toolCatalog, SOURCE_TOOLS, type ToolInfo, type ToolRuntime } from "./tools.js";
 import { EventBroker, type TaskEvent } from "./events.js";
-import type { ModelHandle } from "./model.js";
+import { supportsImageInput, type ModelHandle } from "./model.js";
+import {
+  attachmentContext, attachmentMarker, importAttachments, safeAttachmentError, type PreparedAttachments, type TaskAttachment,
+} from "./task-attachments.js";
 import type { HistoryStore } from "./history.js";
 import { taskActivity, type ActivitySummary } from "./task-activity.js";
 import { generateSessionTitle, type GeneratedSessionTitle } from "./session-title.js";
@@ -55,6 +58,7 @@ export interface TaskUsage {
 }
 
 export interface TaskRecord {
+  attachments?: TaskAttachment[];
   context?: TaskContext;
   glossary_hits?: GlossaryHit[];
   id: string;
@@ -137,6 +141,7 @@ export class AnalysisSession {
     readonly assetRef?: string,
     private readonly python?: AnalysisRuntime,
     private readonly skillsRevision?: string,
+    private readonly resultStore?: ResultStore,
   ) {}
 
   readonly createdAt = new Date();
@@ -153,6 +158,7 @@ export class AnalysisSession {
   private stagedQuestion?: StagedQuestion;
   private readonly queue: QueueItem[] = [];
   private readonly tasks = new Map<string, TaskRecord>();
+  private readonly uploads = new WeakMap<TaskRecord, PreparedAttachments>();
   private settledResolve?: (aborted: boolean) => void;
   private abortRequested = false;
   private timedOut = false;
@@ -357,7 +363,16 @@ export class AnalysisSession {
             const activeSkills = task?.status === "running" && taskSkills?.task.taskId === task.id ? taskSkills : undefined;
             const lean = Boolean(toolRuntime.revealGroup && task);
             const verify = task?.context?.recovery === "verify";
+            // Pi persists prompt() inputs. Project images only into this task's provider request.
+            const images = task?.status === "running" ? analysis.uploads.get(task)?.images : undefined;
+            const imageMessage = task && images?.length ? messages.findLast(message => message.role === "user" &&
+              (typeof message.content === "string" ? message.content.endsWith(attachmentMarker(task.id))
+                : message.content.some(part => part.type === "text" && part.text.endsWith(attachmentMarker(task.id))))) : undefined;
             return { messages: messages.map(message => {
+              if (images && message === imageMessage && message.role === "user") {
+                const parts = typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : message.content;
+                return { ...message, content: [...parts, ...images] };
+              }
               if (message.role === "system" && message.toolsAdded) {
                 const allowed = message.toolsAdded.filter(tool => !(sourceBlocked && SOURCE_TOOLS.has(tool.name))
                   && (task?.context?.recovery !== "continue" || CONTINUE_TOOLS.has(tool.name))
@@ -375,6 +390,11 @@ export class AnalysisSession {
               }
               return message;
             }) };
+          });
+          pi.on("message_end", ({ message }) => {
+            if (message.role !== "assistant" || !message.errorMessage) return;
+            const errorMessage = safeAttachmentError(message.errorMessage, sessionRef.current?.attachments);
+            if (errorMessage !== message.errorMessage) return { message: { ...message, errorMessage } };
           });
           pi.on("before_agent_start", (event) => {
             // Provider-only projection. Do not retain reference bodies in Pi’s transcript.
@@ -423,6 +443,7 @@ export class AnalysisSession {
       options.assetRef,
       options.python,
       options.skillsRevision ?? skills?.revision,
+      options.results,
     );
     if (options.sessionId) {
       for (const task of options.history?.listTasks(db.id, options.ownerKey) ?? []) analysis.tasks.set(task.id, task);
@@ -468,6 +489,19 @@ export class AnalysisSession {
 
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  get imageInput(): boolean {
+    return supportsImageInput(this.agent.model);
+  }
+
+  /** Reject an in-flight upload if the destination was switched while parsing. */
+  captureUploadTarget() {
+    const model = this.agent.model;
+    return () => {
+      if (this.agent.model !== model || this.isBusy)
+        throw new AppError("SESSION_BUSY", "会话或模型已变化，请确认后重新发送附件。");
+    };
   }
 
   get isBusy(): boolean {
@@ -569,6 +603,7 @@ export class AnalysisSession {
   snapshot() {
     return {
       ...this.db.snapshot(),
+      image_input: this.imageInput,
       ...(this.assetRef ? { assetRef: this.assetRef } : {}),
       ...(this.skillsRevision ? { skills_revision: this.skillsRevision } : {}),
       title: this.title ?? null,
@@ -621,10 +656,16 @@ export class AnalysisSession {
 
   // ------------------------------------------------------------------- tasks
 
-  submit(goal: string, options: { maxTurns?: number; context?: TaskContextInput } = {}): TaskRecord {
+  submit(goal: string, options: { maxTurns?: number; context?: TaskContextInput; uploads?: PreparedAttachments } = {}): TaskRecord {
     this.db.assertAssetAccess?.();
     if (this.closed) throw new AppError("SESSION_CLOSED", "Session is closed");
     if (this.changingModel) throw new AppError("SESSION_BUSY", "正在切换模型，请稍后发送。");
+    if (options.uploads) {
+      if (this.isBusy) throw new AppError("SESSION_BUSY", "请等当前任务结束后再发送附件。");
+      if (options.context?.recovery) throw new AppError("INVALID_INPUT", "复核或重算时不能添加新附件。");
+      if (options.uploads.images.length && !this.imageInput)
+        throw new AppError("FEATURE_UNSUPPORTED", "请选择支持图片输入的模型。");
+    }
     if (this.runningSavedQuery) throw new AppError("SESSION_BUSY", "正在运行已保存的 SQL，请稍后发送。");
     if (this.stagedQuestion || this.current?.status === "waiting_for_user")
       throw new AppError("SESSION_BUSY", "请先回答或取消当前分析的追问。");
@@ -664,6 +705,7 @@ export class AnalysisSession {
     }
     const hits = this.glossary?.match(this.businessContextScope, context?.recovery ? this.getTask(context.reply_to!).goal : goal);
     const record: TaskRecord = {
+      ...(options.uploads && { attachments: options.uploads.metadata }),
       ...(hits?.length && { glossary_hits: hits }),
       ...(context && { context }),
       ...(context?.recovery === "continue" && { original_goal: this.getTask(context.reply_to!).original_goal ?? this.getTask(context.reply_to!).goal }),
@@ -679,6 +721,7 @@ export class AnalysisSession {
       results: [],
       artifacts: [],
     };
+    if (options.uploads) this.uploads.set(record, options.uploads);
     this.tasks.set(record.id, record);
     this.queue.push({ record, maxTurns });
     this.saveTask(record);
@@ -845,7 +888,8 @@ export class AnalysisSession {
     if (!resumed) {
       this.freshResults.clear();
       this.requestedGroups.clear();
-      this.savedAvailable = Boolean(task.context?.reply_to) || /已保存|已存结果|上一轮|本地计算|saved result/i.test(task.goal);
+      this.savedAvailable = Boolean(task.context?.reply_to || task.attachments?.some(a => a.kind === "table"))
+        || /已保存|已存结果|上一轮|本地计算|saved result/i.test(task.goal);
     }
     let repairFailure: RepairFailure | undefined;
     this.agent.setActiveToolsByName(this.effectiveTools.map(t => t.name));
@@ -872,14 +916,36 @@ export class AnalysisSession {
     timer.unref?.();
 
     let failure: unknown;
+    let promptStarted = false;
     try {
       if (remainingMs <= 0) {
         this.timedOut = true;
         throw new AppError("TASK_TIMEOUT", "No execution time remains");
       }
+      const uploads = this.uploads.get(task);
+      let attachmentPrompt = "";
+      if (uploads && !resumed) {
+        const assertActive = () => {
+          this.db.assertAssetAccess?.();
+          if (this.timedOut) throw new AppError("TASK_TIMEOUT", "附件导入超时。");
+          if (this.closed || this.abortRequested || this.current !== task) throw new AppError("TASK_CANCELLED", "附件导入已取消。");
+        };
+        const asset = this.db.shared;
+        const tables = await importAttachments(uploads, this.resultStore!, this.app, this.id, task.id,
+          asset?.version === undefined ? undefined : { ref: asset.ref, version: asset.version }, assertActive);
+        assertActive();
+        for (const meta of tables) {
+          task.results.push(meta.id);
+          if (this.app.uiEvents) this.broker.publish(task.id, "dataset_ready", {
+            result_id: meta.id, tool: "attachment_import", rows: meta.rowCount, truncated: meta.truncated, cached: false,
+          });
+        }
+        this.saveTask(task);
+        attachmentPrompt = attachmentContext(task.id, uploads.metadata, tables);
+      }
       const question = resumed ? clarificationPrompt(task.goal, task.clarifications ?? []) : task.goal;
       const parent = task.context?.reply_to ? this.getTask(task.context.reply_to) : undefined;
-      const prompt = promptWithContext(question, task.context, parent);
+      const prompt = promptWithContext(question, task.context, parent) + attachmentPrompt;
       const runPrompt = (text: string) => this.db.observeOperations((op) => {
         const operations = task.operations ??= {};
         const totals = operations[op.kind] ??= { count: 0, duration_ms: 0 };
@@ -899,6 +965,7 @@ export class AnalysisSession {
         }
         this.broker.publish(task.id, "source_request", request);
       });
+      promptStarted = true;
       await runPrompt(prompt);
       // prompt() resolves when the run finishes; agent_settled covers queued continuations.
       await Promise.race([settled, delay(30_000)]);
@@ -944,7 +1011,7 @@ export class AnalysisSession {
       }
     } catch (error) {
       failure = error;
-      if (!this.timedOut || remainingMs > 0) await Promise.race([settled, delay(5_000)]).catch(() => undefined);
+      if (promptStarted && (!this.timedOut || remainingMs > 0)) await Promise.race([settled, delay(5_000)]).catch(() => undefined);
     } finally {
       clearTimeout(timer);
       this.settledResolve = undefined;
@@ -1007,13 +1074,13 @@ export class AnalysisSession {
       task.status = "failed";
       task.error = isAppError(failure)
         ? { code: failure.code, message: failure.message }
-        : { code: "TASK_FAILED", message: (failure as Error).message ?? String(failure) };
+        : { code: "TASK_FAILED", message: safeAttachmentError((failure as Error).message ?? String(failure), task.attachments) };
     } else if (this.turnBudgetExceeded) {
       task.status = "incomplete";
       task.error = { code: "TASK_BUDGET_EXCEEDED", message: `Task exhausted its ${maxTurns} turn budget` };
     } else if (finalMessage?.stopReason === "error") {
       task.status = "failed";
-      task.error = { code: "MODEL_ERROR", message: finalMessage.errorMessage || "The model failed to complete the response" };
+      task.error = { code: "MODEL_ERROR", message: safeAttachmentError(finalMessage.errorMessage || "The model failed to complete the response", task.attachments) };
     } else if (finalMessage?.stopReason === "length") {
       task.status = "incomplete";
       task.error = { code: "MODEL_OUTPUT_TRUNCATED", message: "The model response reached its output token limit" };
@@ -1124,6 +1191,7 @@ export class AnalysisSession {
   }
 
   private finishTask(task: TaskRecord, durationMs?: number): void {
+    this.uploads.delete(task);
     if (task.error) {
       task.error = describeTaskError(task.error);
       const reason = task.deliveries?.worker_reason;
@@ -1151,6 +1219,7 @@ export class AnalysisSession {
       }
     }
     this.broker.publish(task.id, "task_finished", {
+      ...(task.attachments && { attachments: task.attachments }),
       status: task.status,
       started_at: task.started_at,
       finished_at: task.finished_at,
@@ -1404,7 +1473,7 @@ export class AnalysisSession {
         break;
       }
       case "auto_retry_start": {
-        this.broker.publish(task.id, "retry", { attempt: event.attempt, max_attempts: event.maxAttempts, error: event.errorMessage });
+        this.broker.publish(task.id, "retry", { attempt: event.attempt, max_attempts: event.maxAttempts, error: safeAttachmentError(event.errorMessage, task.attachments) });
         break;
       }
       case "compaction_start": {

@@ -85,6 +85,7 @@ export interface ArtifactData {
 }
 
 export interface ArtifactSource {
+  upload?: import("../results/store.js").ResultMeta["upload"];
   result_id: string;
   sql: string;
   session_id: string;

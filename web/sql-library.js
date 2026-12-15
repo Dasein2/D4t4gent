@@ -169,6 +169,7 @@ export function initSqlLibrary({ api, state, panel, openResult, onRun, openSourc
       if (resultId) {
         const result = await api(`/v1/results/${encodeURIComponent(resultId)}?limit=1`);
         if (!isCurrent()) return;
+        if (result.upload) throw new Error("这份结果来自上传的表格，没有可保存的 SQL。");
         if (result.lineage || result.lineage_v2) throw new Error("本地派生 SQL 不能保存为源库查询。");
         sql = result.sql; name = result.label || name;
       }

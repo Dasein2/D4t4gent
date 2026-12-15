@@ -427,6 +427,7 @@ dialog header button:last-child { margin-left: auto; }
 .column-choices { display: flex; gap: 6px 18px; flex-wrap: wrap; }
 .column-choices label { margin: 4px 0; }
 .source-sql { margin: 8px 0; padding: 8px 0; }
+.source-sql summary, .value-meta { overflow-wrap: anywhere; }
 .sql-code { font: 12px/1.7 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface-subtle); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px; max-height: 250px; overflow: auto; }
 .result-statistics { max-height: 280px; overflow: auto; }
 .result-statistics p { font-size: 12px; }
@@ -662,6 +663,56 @@ dialog header button:last-child { margin-left: auto; }
 .composer-card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 10px 12px; box-shadow: var(--shadow); transition: border-color .15s, box-shadow .15s; }
 .composer-card:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent), var(--shadow); }
 .composer-input-row { display: flex; align-items: flex-end; gap: 12px; }
+#btnAttach, .chat-file button {
+  display: inline-grid; place-items: center; flex: none; padding: 0;
+  background: transparent; border: 0; color: var(--muted); box-shadow: none;
+  width: 32px; height: 32px; border-radius: var(--radius-md);
+}
+#btnAttach { margin-inline: -4px; }
+#btnAttach .icon { width: 19px; height: 19px; }
+#btnAttach:hover:not(:disabled), .chat-file .attachment-remove:hover { background: var(--surface-hover); color: var(--text); }
+.composer-card.file-drag::after {
+  content: "松开以添加图片或表格"; position: absolute; inset: 0; z-index: 2;
+  display: grid; place-items: center; color: var(--text); font-size: 14px;
+  background: var(--panel); border: 2px dashed var(--accent); border-radius: inherit; pointer-events: none;
+}
+.attachment-tray { display: flex; gap: 6px; max-width: 100%; overflow-x: auto; scrollbar-width: thin; padding-block: 1px; }
+.chat-file, .sent-file {
+  display: flex; align-items: center; gap: 8px; min-width: 0; max-width: min(100%, 240px);
+  background: var(--surface-subtle); border: 1px solid var(--border); border-radius: 10px; padding: 5px;
+  color: var(--text); font-size: 13px;
+}
+.chat-file { flex: none; }
+@media (min-width: 360px) and (max-width: 600px) and (min-height: 650px) {
+  .attachment-tray { flex-wrap: wrap; }
+  .attachment-tray .chat-file:not(:only-child) { width: calc(50% - 3px); gap: 3px; padding: 3px; }
+  .attachment-tray .attachment-remove { flex: none; }
+}
+.chat-file .attachment-thumb, .attachment-format {
+  width: 38px; height: 38px; display: grid; place-items: center; flex: none;
+  border-radius: 6px; font-size: 11px; font-weight: 600; background: var(--accent-soft); color: var(--text-secondary);
+}
+.attachment-thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; cursor: zoom-in; }
+.attachment-info { display: grid; min-width: 0; line-height: 1.45; }
+.attachment-info bdi, .sent-file bdi, #attachmentName { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.attachment-info small, .sent-file small { font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.chat-file .attachment-remove { font-size: 19px; border-radius: 50%; line-height: 1; }
+#attachmentNote { color: var(--muted); font-size: 12px; margin: 4px 0 7px; }
+#attachmentNote.warning-text { color: var(--warn); }
+.sent-attachments { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; max-width: 100%; margin-bottom: 5px; }
+.sent-file { padding: 5px 9px; }
+#attachmentPreview { max-width: 94vw; max-height: 94dvh; padding: 12px; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 16px; }
+#attachmentPreview::backdrop { background: rgb(0 0 0 / .52); }
+#attachmentPreview > div { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 8px; }
+#attachmentName { font-size: 14px; margin: 0; }
+#closeAttachment { flex: none; }
+#attachmentPhoto { display: block; max-width: 100%; max-height: calc(94dvh - 82px); margin: auto; border-radius: 6px; object-fit: contain; }
+@media (pointer: coarse), (max-width: 600px) {
+  #btnAttach, .chat-file button { width: 44px; height: 44px; }
+  #btnAttach { margin-inline: -8px; }
+  #closeAttachment { min-height: 44px; }
+  .composer-input-row { gap: 8px; }
+}
 #goal { flex: 1; width: 0; min-height: 32px; max-height: 200px; margin: 0; padding: 4px 2px; border: 0; background: transparent; box-shadow: none; outline: 0; resize: none; font-size: 14px; line-height: 1.65; overflow-y: auto; }
 #goal:focus { box-shadow: none; background: transparent; }
 #btnSend, #btnCancel { flex: none; min-height: 32px; border-radius: var(--radius-md); padding: 5px 12px; font-size: 13px; }

@@ -41,7 +41,8 @@ export const CHART_SLOT = 10;
 
 /** One service, one loopback model and one HTTP app over a synthetic PGlite source. */
 export async function harness(script: (turn: number, ids: string[], phase: number) => Step | Promise<Step>,
-  flags: { coreTools?: boolean; presentation?: boolean; canvases?: boolean; leanTools?: boolean; compactTools?: boolean; uiEvents?: boolean; sandbox?: { manager: SandboxManager; owners?: string[]; science?: boolean }; owner?: string } = {}) {
+  flags: { imageInput?: boolean; onRequest?: (payload: any) => void;
+    coreTools?: boolean; presentation?: boolean; canvases?: boolean; leanTools?: boolean; compactTools?: boolean; uiEvents?: boolean; sandbox?: { manager: SandboxManager; owners?: string[]; science?: boolean }; owner?: string } = {}) {
   const app = await testConfig();
   app.analysisWorkspace = true;
   app.presentation = flags.presentation ?? true;
@@ -75,6 +76,7 @@ export async function harness(script: (turn: number, ids: string[], phase: numbe
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const payload = JSON.parse(raw);
+    flags.onRequest?.(payload);
     const system = payload.messages.find((m: any) => m.role === "system")?.content ?? "";
     const tools = (payload.tools ?? []).map((t: any) => t.function);
     declarations.push({ system, names: tools.map((t: any) => t.name), bytes: Buffer.byteLength(JSON.stringify(tools.map((t: any) => t.parameters))) });
@@ -94,7 +96,7 @@ export async function harness(script: (turn: number, ids: string[], phase: numbe
   });
   model.listen(0, "127.0.0.1");
   await once(model, "listening");
-  app.model = { provider: "ui-test", modelId: "ui-test", api: "openai-completions", apiKey: "test-fixture", thinkingLevel: "off",
+  app.model = { provider: "ui-test", modelId: "ui-test", api: "openai-completions", apiKey: "test-fixture", thinkingLevel: "off", imageInput: flags.imageInput,
     baseUrl: "http://127.0.0.1:" + (model.address() as { port: number }).port + "/v1" };
   const config = ConnectionConfig.parse({ engine: "postgres", host: "127.0.0.1", port: Number(socket.getServerConn().split(":").at(-1)),
     database: "postgres", user: "postgres", password: "test", environment: "non_production" });

@@ -25,11 +25,11 @@ export interface ModelHandle {
   keySource: ModelKeySource;
 }
 
-/**
- * Modalities we declare for the model. The console has no attachment path, so an image-capable
- * model would only advertise something this service cannot send.
- */
-const INPUT_MODALITIES: readonly string[] = ["text"];
+/** Use the selected model's capabilities, never its name or the provider's default. */
+export function supportsImageInput(model: Model<any> | undefined): boolean {
+  return model?.input?.includes("image") === true;
+}
+
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
 /**
@@ -57,7 +57,7 @@ function customProviderBlock(model: ModelConfig) {
         id: model.modelId,
         name: model.modelId,
         reasoning: declaresReasoning(model),
-        input: INPUT_MODALITIES,
+        input: model.imageInput ? ["text", "image"] : ["text"],
         contextWindow: model.contextWindow ?? 128_000,
         maxTokens: model.maxTokens ?? 16_384,
         cost: ZERO_COST,

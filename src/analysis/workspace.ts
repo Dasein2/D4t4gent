@@ -54,7 +54,7 @@ function dataset(meta: ResultMeta, lineage: ResultMeta[]) {
     created_at: meta.createdAt,
     label: meta.label?.slice(0, 100),
     version: meta.id,
-    source: meta.lineage_v2?.operation ?? meta.lineage?.operation ?? "query",
+    source: meta.upload ? "upload" : meta.lineage_v2?.operation ?? meta.lineage?.operation ?? "query",
     row_count: meta.rowCount, bytes: meta.bytes,
     completeness: lineage.some(node => node.error) ? "failed"
       : lineage.some(node => node.truncated !== "none") ? "partial" : "complete",

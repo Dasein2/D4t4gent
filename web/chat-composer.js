@@ -83,7 +83,7 @@ export function replySummary(source) {
     .replace(/\s+/g, " ").trim().slice(0, 180);
 }
 
-export function initChatComposer({ api, state, context, applySession, onError, onOfflineModelSaved, isOpening = () => false }) {
+export function initChatComposer({ api, state, context, attachments, applySession, onError, onOfflineModelSaved, isOpening = () => false }) {
   const $ = (id) => document.getElementById(id);
   const goal = $("goal"), messages = $("messages"), chip = $("btnModelChip");
   const sources = new WeakMap();
@@ -101,11 +101,17 @@ export function initChatComposer({ api, state, context, applySession, onError, o
     if (!manual) {
       if (item.offered) return;
       item.offered = true;
-      if (goal.value || context.request()?.reply_to) return;
+      if (goal.value || attachments?.files.length || context.request()?.reply_to) return;
     }
     const merged = [goal.value, item.text].filter(Boolean).join("\n\n");
     if (merged.length > goal.maxLength) {
       $("submissionMessage").textContent = "合并后超过字数限制，请先缩短当前草稿。";
+      return;
+    }
+    const files = [...(attachments?.files || []), ...item.files];
+    const issue = attachments?.check(files);
+    if (issue) {
+      $("submissionMessage").textContent = issue;
       return;
     }
     if (!context.restore(item.selections)) {
@@ -113,6 +119,7 @@ export function initChatComposer({ api, state, context, applySession, onError, o
       return;
     }
     goal.value = merged;
+    attachments?.replace(files);
     queue.shift();
     if (!queue.length) failed.delete(id);
     restored.set(id, item.rejected);
@@ -122,19 +129,24 @@ export function initChatComposer({ api, state, context, applySession, onError, o
   append.onclick = () => { if (restoreSubmission(true)) update(); goal.focus(); };
   let displayedSession;
   let draftOwner;
-  let pendingDraft = "";
+  let pendingDraft;
   const restore = $("restoreDraft");
   restore.onclick = () => {
     if (!pendingDraft || reply || state.pendingQuestion || isOpening()) return;
-    const merged = [goal.value, pendingDraft].filter(Boolean).join("\n\n");
+    const merged = [goal.value, pendingDraft.value].filter(Boolean).join("\n\n");
     if (merged.length > goal.maxLength) return onError("合并后超过字数限制，请先缩短当前草稿。");
+    const files = [...(attachments?.files || []), ...pendingDraft.files];
+    const issue = attachments?.check(files);
+    if (issue) return onError(issue);
+    attachments?.replace(files);
     goal.value = merged;
-    pendingDraft = "";
+    pendingDraft = undefined;
     restore.hidden = true;
     goal.dispatchEvent(new Event("input", { bubbles: true }));
     goal.focus();
   };
   let reply;
+  let previousFiles = [];
   let editing = false, previousDraft = "", switching = false, submitting = false, opening = 0, thinking = false;
   let catalog = [], scope = "enabled", stars = new Set();
   // Favourites live in browser storage, so they are keyed by account like the asset pins.
@@ -154,7 +166,11 @@ export function initChatComposer({ api, state, context, applySession, onError, o
     goal.style.height = Math.min(200, Math.max(32, goal.scrollHeight)) + "px";
   }
   function clearEditing(restore = false) {
-    if (restore && editing) goal.value = previousDraft;
+    if (restore && editing) {
+      goal.value = previousDraft;
+      attachments?.replace(previousFiles);
+    }
+    previousFiles = [];
     editing = false; previousDraft = "";
     $("composerEditing").hidden = true;
     resize();
@@ -229,6 +245,7 @@ export function initChatComposer({ api, state, context, applySession, onError, o
     restore.hidden = !pendingDraft || Boolean(state.pendingQuestion);
     context.update(!state.sessionId || !state.sessionReady || Boolean(state.taskId) || switching || submitting || isOpening());
     restoreSubmission(false);
+    const blocked = attachments?.update({ opening: isOpening(), submitting });
     const queued = failed.has(state.sessionId);
     recovery.hidden = Boolean(state.failedSession || state.pendingQuestion) || (!queued && !restored.has(state.sessionId));
     append.hidden = !queued;
@@ -253,7 +270,7 @@ export function initChatComposer({ api, state, context, applySession, onError, o
     $("btnSend").hidden = Boolean(state.taskId) && !replying;
     $("btnSend").disabled = switching || submitting || isOpening() || (replying
       ? !state.taskId || goal.readOnly || !goal.value.trim()
-      : !state.sessionReady || Boolean(state.taskId) || !goal.value.trim());
+      : blocked || !state.sessionReady || Boolean(state.taskId) || !goal.value.trim());
     $("btnCancel").hidden = !state.taskId;
     const steer = $("btnSteer");
     steer.hidden = !state.taskId || Boolean(state.pendingQuestion);
@@ -267,23 +284,33 @@ export function initChatComposer({ api, state, context, applySession, onError, o
       failed.clear();
       restored.clear();
       displayedSession = undefined;
-      pendingDraft = goal.value = previousDraft = "";
+      pendingDraft = undefined;
+      goal.value = previousDraft = "";
+      previousFiles = [];
+      attachments?.replace([]);
       reply = undefined;
       editing = false;
     }
     draftOwner = owner;
     if (displayedSession !== state.sessionId) {
       const wasBound = Boolean(displayedSession);
-      if (displayedSession) drafts.set(displayedSession, { value: reply?.draft ?? goal.value, editing, previousDraft });
+      const files = attachments?.files || [];
+      if (displayedSession) drafts.set(displayedSession, { value: reply?.draft ?? goal.value, files, editing, previousDraft, previousFiles, pendingDraft });
       reply = undefined;
       displayedSession = state.sessionId;
       const draft = drafts.get(displayedSession);
+      drafts.delete(displayedSession);
       // A draft written before connection has no session key yet. Never replace a saved draft.
-      const incoming = displayedSession && !wasBound ? goal.value : "";
-      if (draft?.value && incoming && incoming !== draft.value) pendingDraft = incoming;
-      goal.value = draft?.value || incoming;
+      const incoming = displayedSession && !wasBound ? { value: goal.value, files } : undefined;
+      const saved = draft?.value || draft?.files.length || draft?.editing;
+      pendingDraft = draft?.pendingDraft;
+      if (saved && (incoming?.files.length || (incoming?.value && incoming.value !== draft.value))) pendingDraft = incoming;
+      const active = saved ? draft : incoming;
+      goal.value = active?.value || "";
+      attachments?.replace(active?.files || []);
       editing = draft?.editing || false;
       previousDraft = draft?.previousDraft || "";
+      previousFiles = draft?.previousFiles || [];
       $("composerEditing").hidden = !editing;
       closePicker();
       closeThinking();
@@ -308,6 +335,7 @@ export function initChatComposer({ api, state, context, applySession, onError, o
     const copy = el("button", "ghost", "复制"); copy.type = "button"; copy.dataset.messageAction = "copy";
     actions.append(copy);
     if (who === "user") {
+      attachments?.showSent(body, options.attachments);
       const edit = el("button", "ghost", "编辑重发"); edit.type = "button"; edit.dataset.messageAction = "edit";
       edit.title = "将原文放入输入框，发送时追加为新消息";
       actions.append(edit);
@@ -335,9 +363,13 @@ export function initChatComposer({ api, state, context, applySession, onError, o
     } else if (button.dataset.messageAction === "edit") {
       if (reply) { goal.focus(); return; }
       // Running work is unaffected: only the draft changes, never steer/cancel/rewrite.
-      if (goal.value && goal.value !== text && !window.confirm("输入框已有草稿，是否用这条消息替换？取消编辑时可以恢复原草稿。")) return;
+      if (((goal.value && goal.value !== text) || attachments?.files.length) && !window.confirm("输入框已有草稿，是否用这条消息替换？取消编辑时可以恢复原草稿。")) return;
       context.setQuote();
-      if (!editing) previousDraft = goal.value;
+      if (!editing) {
+        previousDraft = goal.value;
+        previousFiles = attachments?.files || [];
+      }
+      attachments?.replace([]);
       editing = true; goal.value = text;
       $("composerEditing").hidden = false;
       resize(); update(); goal.focus(); goal.setSelectionRange(goal.value.length, goal.value.length);
@@ -488,6 +520,11 @@ export function initChatComposer({ api, state, context, applySession, onError, o
   update(); resize();
   return {
     update, busy: () => switching || submitting || isOpening(), sessionChanged, resize, attachMessage, openModelPicker,
+    discardDraft(id) {
+      drafts.delete(id);
+      failed.delete(id);
+      restored.delete(id);
+    },
     draftFollowUp({ session, section, excerpt, question }) {
       if (session !== state.sessionId || isOpening()) return "请先打开这份简报所属的会话。";
       if (state.pendingQuestion) return "当前分析正在等待你的确认。完成确认后可继续追问简报。";
@@ -521,12 +558,14 @@ export function initChatComposer({ api, state, context, applySession, onError, o
     appendSource(body, text) { sources.set(body, (sources.get(body) || "") + text); },
     sent(selections) {
       const id = state.sessionId, owner = state.account?.username, text = goal.value;
+      const files = attachments?.files || [];
+      attachments?.replace([]);
       restored.delete(id);
       clearEditing(); goal.value = ""; resize();
       return (rejected = false) => {
         if (state.account?.username !== owner) return;
         const queue = failed.get(id) || [];
-        queue.push({ text, selections, rejected });
+        queue.push({ text, files, selections, rejected });
         failed.set(id, queue);
         update();
       };

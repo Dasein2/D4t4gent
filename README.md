@@ -87,6 +87,16 @@ for safety boundaries, API examples, defaults and test limitations.
 After connecting, open **业务知识** in the workbench. **业务资料** manages Markdown definitions; use **业务上下文** next to the chat input to apply those documents. **术语库** matches the new question and records the definitions in its evidence. **SQL 库** saves and runs read-only queries, including SQL saved from answer evidence. Both libraries are private to the account and connection. SQL is stored in plaintext; avoid saving sensitive literals.
 See [业务资料与会话上下文](docs/readonly-bi-workbench.md#业务资料与会话上下文) and the [library implementation plan](docs/glossary-and-sql-library-plan.md) for details.
 
+### Chat attachments
+
+In a connected session, use the paperclip, drop files into the conversation, or paste a screenshot into the question box. Write a question before sending. The console accepts up to four files per task, 5 MiB each and 8 MiB combined.
+
+- **Static PNG, JPEG and WebP** can be previewed before sending. The selected model receives the image during this task, including tool rounds and clarifications. Its provider may retain requests under its own policy. D4t4gent keeps the file description in history. Attach the image again to inspect it in another task.
+- **CSV and XLSX** use the first populated row as column names. Each visible nonempty worksheet becomes a session result with a source filename and sheet name. View the rows in the evidence panel and use them in follow-up questions. Imported values are subject to the configured column masking rules. The model sees a schema summary first and may request values through the normal result tools.
+- Use distinct headers, export formulas as values, and remove workbook macros and external links. Each file can contain up to 8 visible worksheets, 100 columns per sheet, 50,000 data rows and 200,000 cells overall. See the [workspace limits and lifecycle](docs/architecture-v2/workspace-design.md).
+
+The console reads `image_input` from the session. Managed channels use their model's image input setting. For a custom endpoint configured through the environment, enable `DATA_AGENT_MODEL_IMAGE_INPUT=1` only after confirming that the gateway and model both support images. Text-only models can still analyze uploaded tables.
+
 ## Quick start
 
 ```bash
@@ -225,6 +235,7 @@ when configured; `X-Caller-Id` scopes legacy ownership (default: a hash of the t
 | GET | `/v1/sessions/{id}/tasks` | saved tasks, including final/partial answers and errors |
 | GET | `/v1/sessions/{id}/results` | result metadata for the session |
 | POST | `/v1/sessions/{id}/tasks` | submit an analysis goal; queued if running, refused while awaiting clarification |
+| POST | `/v1/sessions/{id}/tasks/attachments` | submit a question with files to an idle session using [the attachment contract](docs/architecture-v2/tool-contracts.md) |
 | GET | `/v1/tasks/{id}` | task state: `queued/running/waiting_for_user/succeeded/failed/cancelled/incomplete` |
 | GET | `/v1/tasks/{id}/events` | SSE stream (resumable with `Last-Event-ID`) |
 | POST | `/v1/tasks/{id}/answer` | answer a pending clarification: `{question_id, option_id}` or `{question_id, text}` |

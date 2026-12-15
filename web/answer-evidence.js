@@ -86,7 +86,7 @@ export function resultCatalog(results, turns, viewLabels = new Map()) {
     const fields = result.columns?.slice(0, 3).map(column => column.name).join("、");
     const name = result.label?.trim() || viewLabels.get(result.taskId)?.get(result.id) || fields || "查询结果";
     list.push(result);
-    names.set(result.id, { group, name: list.length + " · " + name });
+    names.set(result.id, { group, name: list.length + " · " + name, uploaded: Boolean(result.upload) });
   }
   return { groups, names };
 }
@@ -98,13 +98,15 @@ export function labelEvidence(root, names) {
     const caption = row.querySelector(".evidence-result-name");
     caption.textContent = entry.name;
     caption.title = entry.group + " · " + entry.name;
+    // A later turn may cite a table imported by an earlier turn.
+    if (entry.uploaded) row.querySelector(".save-result-sql")?.remove();
     for (const button of row.querySelectorAll("button")) {
       button.setAttribute("aria-label", button.textContent + " · " + entry.name);
     }
   }
 }
 
-export function attachResultEvidence(host, resultIds, openResult, { glossaryHits, saveResult, plan, review, files, download } = {}) {
+export function attachResultEvidence(host, resultIds, openResult, { glossaryHits, saveResult, plan, review, files, download, attachments } = {}) {
   if (files?.length && download && !host.querySelector(".calculation-files")) {
     const group = document.createElement("div"); group.className = "calculation-files evidence-results";
     for (const file of files) {
@@ -139,7 +141,7 @@ export function attachResultEvidence(host, resultIds, openResult, { glossaryHits
     details.append(line);
   }
   if (resultIds?.length) {
-    const note = document.createElement("p"); note.textContent = "可查看已保存的数据、实际执行的 SQL 和查询执行时间。";
+    const note = document.createElement("p"); note.textContent = "可查看已保存的数据和来源详情，包括上传文件或实际执行的 SQL。";
     details.append(note);
   }
   for (const hit of glossaryHits ?? []) {
@@ -148,6 +150,7 @@ export function attachResultEvidence(host, resultIds, openResult, { glossaryHits
     details.append(line);
   }
   const list = document.createElement("div"); list.className = "evidence-results";
+  const uploaded = new Set(attachments?.flatMap(file => file.results ?? []));
   [...new Set(resultIds ?? [])].forEach((id, index) => {
     const row = document.createElement("div"); row.className = "evidence-result";
     row.setAttribute("data-result-id", id);
@@ -155,8 +158,8 @@ export function attachResultEvidence(host, resultIds, openResult, { glossaryHits
     const open = document.createElement("button"); open.type = "button"; open.className = "evidence-action"; open.textContent = "查看数据";
     open.setAttribute("aria-label", "查看结果 " + (index + 1) + " 的数据"); open.onclick = () => openResult(id);
     row.append(name, open);
-    if (saveResult) {
-      const save = saveSqlButton(() => saveResult(id)); save.className = "evidence-action";
+    if (saveResult && !uploaded.has(id)) {
+      const save = saveSqlButton(() => saveResult(id)); save.className = "evidence-action save-result-sql";
       save.setAttribute("aria-label", "保存结果 " + (index + 1) + " 的 SQL 到 SQL 库"); row.append(save);
     }
     list.append(row);

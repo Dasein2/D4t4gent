@@ -92,6 +92,7 @@ export class ArtifactService {
     const source = {
       result_id: meta.id,
       sql: meta.sql,
+      ...(meta.upload && { upload: meta.upload }),
       session_id: meta.sessionId,
       task_id: taskId ?? meta.taskId,
       executed_at: meta.createdAt,

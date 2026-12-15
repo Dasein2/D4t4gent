@@ -87,7 +87,7 @@ export interface ModelOverridesStoreState {
 
 /** Applies console overrides on top of the environment baseline. */
 export function effectiveModel(env: ModelConfig, overrides: ModelOverrides, consoleApiKey?: string): ModelConfig {
-  return {
+  const model = {
     ...env,
     provider: overrides.provider ?? env.provider,
     modelId: overrides.modelId ?? env.modelId,
@@ -101,6 +101,10 @@ export function effectiveModel(env: ModelConfig, overrides: ModelOverrides, cons
     // A console key wins over the environment for this process only; it is never written to disk.
     apiKey: consoleApiKey ?? env.apiKey,
   };
+  // A gateway's vision opt-in belongs only to its configured model and endpoint.
+  if (model.provider !== env.provider || model.modelId !== env.modelId || model.api !== env.api ||
+    model.baseUrl !== env.baseUrl || overrides.headers != null) delete model.imageInput;
+  return model;
 }
 
 /** Merges a patch into the stored overrides; `null` clears a field back to the environment value. */

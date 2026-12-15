@@ -2,6 +2,16 @@
 
 沿用 [ResultStore](../../src/results/store.ts) 的 Result ID、分页和历史读取，扩展 [SnapshotStore](../../src/analysis/snapshots.ts) 和 [ArtifactStore](../../src/artifacts/store.ts) 的注册视图。原 [DbSession](../../src/db/session.ts) 的数据库内 workspace 是受控源侧对象。本设计的 workspace 用于现有会话的分析结果。
 
+## 从聊天导入表格
+
+`upload-table.ts` 在受限 Worker 中解析文件，单进程最多同时解析两个，单次限时 8 秒。CSV 使用逗号分隔，支持 UTF-8、带 BOM 的 UTF-16 和 GB18030 回退。XLSX 只读取可见工作表，跳过空行和空表。请将公式粘贴为值后上传。加密、宏、外部链接及旧版 XLS 文件不受支持。工作簿最多 256 个压缩条目，声明解压总量不超过 20 MiB，读取时再检查实际展开长度。
+
+单文件最多 8 张可见工作表，每表最多 100 列，文件合计最多 5 万行、20 万个单元格、8 MiB 展开行数据。表头忽略大小写后应唯一，每个列名最多 63 个 UTF-8 字节。单次任务最多 12 个结果、10 万行、16 MiB 展开脱敏数据。还受结果、本地计算和会话总容量配置约束。每个会话最多保留 256 张上传表。
+
+`task-attachments.ts` 在写入前应用会话列脱敏规则。数值保留十进制文本，前导零编号按文本处理。结果携带 `upload` 来源、原文件 SHA-256 和关联资产版本。`ResultStore.uploads` 在会话写锁内复核配额、任务状态与访问权，将同批 NDJSON 和清单从临时目录统一发布。启动清理未发布批次，彻底删除会话时一并删除上传结果。上传的原始文件不另行归档。数据导入完成后，即使模型回答失败也可以从会话中继续分析。
+
+原始图片只在当前任务内存中保留，通过 Pi 的 `context_with_system` 加入该任务的用户消息。历史任务和 Pi 对话中只保留附件描述，后续新任务需要重新附图。图片最长边 8192 像素，最多 1600 万像素。表格的工具读取、模型生成的文字和分析结果仍按普通会话历史处理。
+
 ## 7A 计算附件
 
 执行批次 manifest 可选 files 仅含服务生成的 file_id、格式、文件名、synthetic 和本批 result_id。无额外原始数据副本；旧批次无此字段。环境版本与代码留在私有 execution.json。workspace_list(section=artifacts) 可发现，task_finished.calculation_files 与历史展示下载。GET /v1/sessions/:id/workspace/files/:file 经同会话授权、完整血缘、共享版本重检后返回 CSV（原公式防护）或 JSON（数值精度按存储保留）。下载体积上限 20 MiB；只以附件返回，不执行脚本，走原导出审计。清会话同步移除批次。关闭 Workspace 不再允许下载，回退前备份整个结果目录。

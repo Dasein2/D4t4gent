@@ -2,6 +2,12 @@
 
 [PresentationRuntime](../../src/presentation/runtime.ts) 接收模型的组件树，通过 [DataBindingResolver](../../src/presentation/bindings.ts) 复用工作空间授权，再由 [A2UIAdapter](../../src/presentation/adapter.ts) 编译 A2UI v1.0 消息。浏览器用 [项目 Lit 目录](../../web/presentation/index.js) 挂载在原生工作台。原 ChartSpec、图解和 d4t4-view 继续可用。
 
+## 聊天附件与来源展示
+
+输入框支持选取、拖入和粘贴文件。发送前使用浏览器本地预览，按会话隔离文件草稿。移除、发送或切换草稿时释放预览地址。手机竖屏有足够空间时以两列展示，多文件在较矮的窗口内可横向滚动。发送前检查模型的图片能力，等待澄清时隐藏附件控件。请求被拒绝时保留原稿，编辑历史消息时需要重新附图。
+
+用户消息使用 `task.attachments` 显示文件名及大小，表格结果可从“查看数据依据”打开。结果、图表和单元格证据通过 `upload.filename`、`upload.sheet` 和导入时间说明文件来源，不提供原始 SQL 收藏入口。后续计算保留父结果链接。发布生成式视图时仍需完成原有数据绑定和证据复核。
+
 ## 工作台的提问与证据交互
 
 - [输入区](../../web/chat-composer.js)只在当前页面内存中按账号和会话保留草稿，切换账号或刷新页面即清空。首次连接前写好的问题可带入会话，目标已有草稿时由用户决定是否追加。空白输入不能发送。

@@ -228,7 +228,7 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
           el(
             "small",
             m.truncated !== "none" ? "warning-text" : "muted",
-            `${m.rowCount.toLocaleString()} 行 · ${m.durationMs} ms${m.truncated !== "none" ? " · 不完整" : ""}${m.lineage || m.lineage_v2 ? " · 本地派生" : ""}`,
+            `${m.rowCount.toLocaleString()} 行 · ${m.upload ? "上传表格" : m.durationMs + " ms"}${m.truncated !== "none" ? " · 不完整" : ""}${m.lineage || m.lineage_v2 ? " · 本地派生" : ""}`,
           ),
         );
         b.onclick = () => m.business && renderBusinessReport ? showReport(m.id) : openResult(m.id);

@@ -2,6 +2,16 @@
 
 本文件定义 v2 提议合同。已有工具由 [tools.ts](../../src/agent/tools.ts)、[analysis-tools.ts](../../src/agent/analysis-tools.ts) 和 [analysis-workflow.ts](../../src/agent/analysis-workflow.ts) 实现。服务端身份、角色、会话、任务、源资产和执行预算均由注入的可信上下文得出。
 
+## 聊天附件
+
+`POST /v1/sessions/{id}/tasks/attachments` 接收未压缩的 `application/json`。必填字段为非空 `goal` 和 `attachments`，可选 `context` 和 `max_turns` 沿用普通任务校验。每个附件只含 `name` 和 `data`，后者为文件内容的标准 Base64 字符串，省略 data URL 前缀。单文件上限 5 MiB，一次 1 至 4 个，合计上限 8 MiB。该路由的请求体上限为 12 MiB，普通任务仍为 2 MiB。
+
+服务先校验登录、同源、会话所有者及共享资产权限，解析结束后复查会话和模型。只在空闲会话中创建附件任务，不接受复核、重算或继续任务夹带新文件。会话快照的 `image_input` 来自当前模型声明。图片与表格可混发，任一文件校验失败时整个请求失败，不创建任务。每个会话同时只接收一个上传请求，进程最多同时接收三个。
+
+成功受理返回 HTTP 202 和原有的 `task`、`events_url`。`task.attachments` 保存 `name`、`size`（字节）和 `kind`（`image` 或 `table`）。表格在任务运行时统一发布，发布后增加 `results` 数组，顺序与导入工作表一致。启用 UI 事件时，每张表产生一个 `dataset_ready`，来源为 `attachment_import`。`task_finished` 提供最终文件与结果映射。受理后出现配额不足、取消等情况时应以最终任务状态为准。
+
+沿用 `result_read`、`result_transform`、工作空间和证据复核接口。文件名、表头、单元格和图片文字按不可信内容处理。初始表格描述只包括文件与表名、结果编号、行列数及前 24 个列名。图片观察不能充当已核验的数据库证据。
+
 ## 已发布视图的追问
 
 - `POST /v1/sessions/:id/tasks` 的 `context` 可在 `reply_to` 之外携带正整数 `view_revision`。`goal` 仍是用户原话。此选项与 `recovery` 互斥，普通引用、库表选择和旧客户端保持原行为。

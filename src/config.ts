@@ -25,6 +25,8 @@ export interface ModelConfig {
   thinkingLevel: ThinkingLevel;
   /** Overrides the model's declared thinking capability; defaults to `thinkingLevel !== "off"`. */
   reasoning?: boolean;
+  /** Explicit opt-in for the configured custom endpoint. Catalogue models declare their own input. */
+  imageInput?: boolean;
   contextWindow?: number;
   maxTokens?: number;
   /** Path to an existing pi auth.json; avoids exporting a key into the service environment. */
@@ -275,6 +277,7 @@ export function loadConfig(): AppConfig {
         ? (JSON.parse(process.env.DATA_AGENT_MODEL_HEADERS) as Record<string, string>)
         : undefined,
       thinkingLevel: thinkingLevel as ModelConfig["thinkingLevel"],
+      imageInput: bool("DATA_AGENT_MODEL_IMAGE_INPUT", false),
       reasoning: reasoningRaw === "1" || reasoningRaw === "true" ? true : reasoningRaw === "0" || reasoningRaw === "false" ? false : undefined,
       contextWindow: process.env.DATA_AGENT_MODEL_CONTEXT_WINDOW
         ? num("DATA_AGENT_MODEL_CONTEXT_WINDOW", 128000)
