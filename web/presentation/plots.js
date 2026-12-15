@@ -1,10 +1,12 @@
+import { calendarLabels, measureText } from "./state.js";
+
 const themes = {
   default: ["#14867d", "#cc7930", "#5879c5", "#ac568b", "#729637"],
   ocean: ["#087ea4", "#0d9488", "#6366f1", "#0284c7"],
   forest: ["#15803d", "#65a30d", "#ca8a04", "#047857"],
   sunset: ["#ea580c", "#b45309", "#db2777", "#9333ea"],
 };
-export function option(c, rows, ink, style = {}) {
+export function option(c, rows, ink, style = {}, focus) {
   const palette = themes[style.theme] ?? themes.default;
   const base = { animation: false, color: palette, textStyle: { color: ink },
     tooltip: { trigger: "axis", renderMode: "richText", confine: true } };
@@ -51,6 +53,31 @@ export function option(c, rows, ink, style = {}) {
     chart.dataZoom = [{type:"inside", filterMode:"none"},{type:"slider", height:17, bottom:5,filterMode:"none"}];
     chart.grid.bottom=38;
   }
+  if (focus) {
+    const dates = calendarLabels(rows.map(r => r[0]));
+    const series = chart.series[0];
+    const selected = focus.chosen !== undefined;
+    chart.color = [focus.color];
+    chart.grid = { left: 4, right: 8, bottom: 6, top: 22, containLabel: true };
+    chart.xAxis.axisTick = { show: false };
+    chart.xAxis.axisLine = { show: false };
+    chart.xAxis.axisLabel.margin = 14;
+    if (dates) chart.xAxis.axisLabel.formatter = (_, i) => dates[i].short;
+    chart.yAxis.splitLine.lineStyle = { color: focus.border, type: "dashed" };
+    chart.yAxis.splitNumber = 4;
+    chart.yAxis.scale = c.kind === "line";
+    series.name = c.label || c.fields[1];
+    series.tooltip = { valueFormatter: (_, i) => measureText(rows[i][1]) };
+    series.barMaxWidth = 46;
+    series.symbol = "circle";
+    series.symbolSize = 7;
+    series.lineStyle = { width: 3, opacity: selected ? .55 : 1 };
+    series.data = rows.map(([key, v]) => ({
+      value: Number(v),
+      itemStyle: { opacity: !selected || key === focus.chosen ? 1 : .25 },
+      ...(selected && key === focus.chosen && { symbolSize: 12 }),
+    }));
+  }
   return chart;
 }
 
@@ -66,14 +93,28 @@ export function draw(plot, c, points, state) {
     const stage = document.createElement("div");
     plot.replaceChildren(stage);
     try {
-      const ink = getComputedStyle(plot).color;
+      const css = getComputedStyle(plot);
+      const ink = css.color;
       if (c.component === "ECharts") {
         const lib = await state.actions.ensureEcharts();
         if (revision !== token) return;
         stage.style.height = width < 400 && rows.length <= 8 && ["bar", "line"].includes(c.kind) ? "208px" : "280px";
         const chart = lib.init(stage, null, { renderer: "canvas" });
-        dispose = () => chart.dispose();
-        chart.setOption(option(c, rows, ink, state.actions.canvasStyle));
+        dispose = () => {
+          if (state.group) state.peek = undefined;
+          chart.dispose();
+        };
+        const focus = state.group && {
+          chosen: state.filters.get(state.group.filter.id),
+          color: css.getPropertyValue("--accent").trim() || "#2563eb",
+          border: css.getPropertyValue("--border").trim() || "#e2e8f0",
+        };
+        chart.setOption(option(c, rows, focus ? css.getPropertyValue("--muted").trim() || ink : ink, state.actions.canvasStyle, focus));
+        if (focus) state.peek = key => {
+          const index = rows.findIndex(row => row[0] === key);
+          const unique = index >= 0 && !rows.some((row, i) => i !== index && row[0] === key);
+          chart.dispatchAction(unique ? { type: "showTip", seriesIndex: 0, dataIndex: index } : { type: "hideTip" });
+        };
         chart.on("click", event => {
           if (event.componentType !== "series" || (c.kind === "sankey" && event.dataType !== "edge")) return;
           const data = state.tables.find(t => t.id === c.result_id);
@@ -94,6 +135,8 @@ export function draw(plot, c, points, state) {
   }
   const observer = new ResizeObserver(refresh);
   observer.observe(plot);
+  const theme = new MutationObserver(() => { width = 0; void refresh(); });
+  theme.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
   void refresh();
-  return () => { ++revision; observer.disconnect(); dispose?.(); };
+  return () => { ++revision; observer.disconnect(); theme.disconnect(); dispose?.(); };
 }

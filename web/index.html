@@ -1196,7 +1196,7 @@ function draftViewFollowUp(view) {
   const describe = chosen => typeof chosen === "object" && chosen !== null ? [chosen.start, chosen.end].filter(Boolean).join("~") : String(chosen);
   const lines = [
     `关于交互视图 ${view.surface_id}（第 ${view.revision} 版）：`,
-    view.filters.length ? "当前筛选：" + view.filters.map(({ component, chosen }) => `${component}=${describe(chosen)}`).join("；") + "。" : "",
+    view.filters.length ? "当前筛选：" + view.filters.map(({ component, label, chosen }) => `${label || component}=${describe(chosen)}`).join("；") + "。" : "",
     view.scenarios.length ? "当前情景：" + view.scenarios.map(({ component, percent }) => `${component} ${percent > 0 ? "+" : ""}${percent}%`).join("；") + "。" : "",
     "请复用该视图已绑定的保存结果，只做以下修改：",
   ];

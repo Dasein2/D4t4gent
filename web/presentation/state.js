@@ -9,6 +9,41 @@ export function controlValues(c, data) {
   return values;
 }
 
+/** Shorten only unambiguous calendar dates. Never parse a local time or change the saved value. */
+export function calendarLabels(values) {
+  const days = values.map(v => typeof v === "string" && /^\d{4}-\d\d-\d\d(?:T00:00:00(?:\.000)?Z)?$/.test(v) ? v.slice(0, 10) : "");
+  if (!days.length || new Set(days).size !== days.length || !days.every(day =>
+    day.slice(0, 4) === days[0].slice(0, 4) && Number.isFinite(Date.parse(day)) && new Date(day).toISOString().startsWith(day))) return;
+  return days.map(day => ({
+    full: day, short: day.slice(5).replace("-", "/"), week: "周" + "日一二三四五六"[new Date(day).getUTCDay()],
+  }));
+}
+
+/** Detect a grouped result by its bindings. Independent or linked panels keep their own layouts. */
+export function groupedView(nodes) {
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const children = n => (n?.children ?? []).map(id => byId.get(id));
+  const root = byId.get("root");
+  if (nodes.length !== 9 || root?.component !== "Column" || root.label) return;
+  const [summary, filter, grid] = children(root);
+  if (summary?.component !== "Card" || !summary.label || filter?.component !== "Select" || filter.link?.length
+    || grid?.component !== "Grid" || grid.label) return;
+  const [pair] = children(summary);
+  const [category, measure] = children(pair);
+  const [plot, table] = children(grid);
+  if (pair?.component !== "Row" || pair.label || category?.component !== "Metric" || measure?.component !== "Metric"
+    || category.row !== measure.row || filter.field !== category.field || plot?.component !== "ECharts"
+    || !["bar", "line"].includes(plot.kind) || table?.component !== "DataTable" || table.label) return;
+  if (![category, measure, plot, table].every(n => n.result_id === filter.result_id)
+    || ![plot, table].every(n => n.fields.length === 2 && n.fields[0] === category.field && n.fields[1] === measure.field)) return;
+  return { summary, filter, plot, table, measure };
+}
+
+/** Group digits without coercing decimal strings to floating point. */
+export function measureText(cell) {
+  return String(cell).replace(/^(-?\d+)(?=\.|$)/, digits => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ","));
+}
+
 /** Does a control filter this dataset, directly or through one of its declared links? */
 export function applies(c, data) {
   return c.result_id === data.id || Boolean(c.link?.some(link => link.result_id === data.id));

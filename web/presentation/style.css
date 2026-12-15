@@ -1,12 +1,16 @@
 d4-analysis {
   display:block; min-width:0; max-width:100%; margin:18px 0; font-size:14px; line-height:1.6;
   --edge:color-mix(in srgb,currentColor 16%,transparent); --soft:color-mix(in srgb,currentColor 4%,transparent);
-  --accent:light-dark(#086b62,#67d5c0); overflow-wrap:anywhere;
+  --link:var(--focus,#2563eb); --quiet:var(--muted,#52637a); overflow-wrap:anywhere;
+  container-type:inline-size; font-variant-numeric:tabular-nums;
+  &:has(.grouped-view) { border:1px solid var(--border);border-radius:14px;background:var(--panel);padding:clamp(12px,2vw,20px) clamp(12px,2vw,20px) 10px }
   & a2ui-surface, & :is(d4-card,d4-grid,d4-row,d4-column,d4-text,d4-tabs,d4-metric,d4-datatable,d4-evidencelink,d4-echarts,d4-vegalite,d4-mermaid,d4-select,d4-daterange,d4-slider,d4-artifact,d4-whatif) { display:block;min-width:0;max-width:100% }
-  & .scope, & .foot, & small { font-size:12px;opacity:.8 }
-  & .scope { margin-bottom:12px }
-  & .bar { display:flex;flex-wrap:wrap;align-items:center;gap:8px }
-  & .bar button { margin-left:auto }
+  & .scope, & .foot, & small { font-size:12px;color:var(--quiet) }
+  & .note { display:block;margin-bottom:10px }
+  & .bar { display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:4px;padding-top:9px;margin-top:8px;border-top:1px solid var(--border);font-size:13px }
+  & .bar .source-result { margin-right:auto;padding-left:0;color:var(--quiet) }
+  & .bar .canvas-save { color:var(--text-secondary) }
+  & .bar:empty, & .note:empty { display:none }
   & .whatif { display:grid;gap:8px }
   & .whatif p { margin:0 }
   & .whatif small { display:block }
@@ -16,17 +20,16 @@ d4-analysis {
   & .Row, & .dates, & .foot, & .choices { display:flex;flex-wrap:wrap;align-items:center;gap:8px }
   & .Row > * { flex:1 1 155px }
   & h4 { margin:0 0 6px;font:inherit;font-weight:600 }
-  & :is(select,input,button) { color:inherit;font:inherit;max-width:100%;box-sizing:border-box;border-radius:7px;padding:5px 9px;border:1px solid var(--edge);background:transparent;min-height:34px;accent-color:var(--accent) }
-  & select { background:light-dark(#fff,#242828);color:light-dark(#173634,#edf8f5) }
-  & input, & select { display:block;width:100%;margin-top:3px }
-  & button { cursor:pointer;text-align:left;border-color:transparent;color:var(--accent) }
+  & :is(input,button) { color:inherit;font:inherit;max-width:100%;box-sizing:border-box;border-radius:7px;padding:5px 9px;border:1px solid var(--edge);background:transparent;min-height:34px;accent-color:var(--accent) }
+  & input { display:block;width:100%;margin-top:3px }
+  & button { cursor:pointer;text-align:left;border-color:transparent;color:var(--link);box-shadow:none;white-space:normal }
   & button:disabled { opacity:.5;cursor:default }
   & button:active, & button[aria-pressed=true] { background:var(--soft);border-color:var(--edge) }
   & :focus-visible { outline:2px solid var(--accent);outline-offset:-2px }
   & .choices { margin-bottom:10px;border-bottom:1px solid var(--edge);padding-bottom:6px }
   & .Metric { display:grid;gap:4px;width:100%;background:var(--soft);padding:12px;color:inherit }
   & .Row:has(> d4-metric) > d4-metric { flex:1 1 120px }
-  & .Metric small { color:var(--accent) }
+  & .Metric small { color:var(--link) }
   & .Metric b { font-size:clamp(20px,3vw,28px);font-variant-numeric:tabular-nums;line-height:1.25 }
   & .EvidenceLink b { margin-inline:8px }
   & .scroll, & .plot { overflow:auto;max-width:100% }
@@ -38,5 +41,71 @@ d4-analysis {
   & .plot img { display:block;max-width:100%;max-height:520px;margin:auto }
   & .plot { min-height:140px }
   & .choices, & .dates, & .foot { overflow-wrap:anywhere }
-  @media (hover:hover) { & button:not(:disabled):hover { background:var(--soft);text-decoration:underline } }
+  & .grouped-view { display:grid;grid-template-columns:minmax(0,1fr);gap:16px }
+  & .grouped-view > h4 { font-size:17px;line-height:1.45;margin:0;font-weight:650 }
+  & :is(.picker,.finder-head,.view-head,.view-hint,.original,.readout) { display:flex;align-items:center;flex-wrap:wrap;gap:8px }
+  & .picker-title { font-size:13px;color:var(--quiet);margin-right:4px }
+  & .options { display:flex;flex-wrap:wrap;gap:5px }
+  & .choice { margin:0;position:relative;display:flex;align-items:center;justify-content:center;flex-direction:column;cursor:pointer;
+    min-width:48px;min-height:34px;padding:5px 12px;border:1px solid var(--border);border-radius:8px;
+    font-size:13px;line-height:1.4;color:var(--text-secondary);font-weight:500;user-select:none }
+  & .calendar { flex:1 1 465px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(50px,100%),1fr)) }
+  & .calendar .choice { min-height:50px;padding:5px 2px;gap:2px }
+  & .calendar small { font-size:11px }
+  & .choice input { position:absolute;inset:0;opacity:0;min-height:0;height:100%;margin:0;cursor:pointer }
+  & .choice:has(:checked) { background:var(--text);border-color:var(--text);color:var(--panel);font-weight:600 }
+  & .choice:has(:checked) small { color:inherit }
+  & .choice:has(:focus-visible) { outline:2px solid var(--focus);outline-offset:2px }
+  & .finder { font-size:13px }
+  & .picker-trigger { border-color:var(--border-strong);color:var(--text-secondary);justify-content:flex-start;gap:10px }
+  & .picker-trigger b { overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:30ch }
+  & .picker-trigger svg { flex:none }
+  & .picker-trigger[aria-expanded=true] svg { transform:rotate(180deg) }
+  & .search-panel { margin-top:6px;padding:8px;border:1px solid var(--border);border-radius:10px;background:var(--surface-subtle) }
+  & .search-panel input { margin:0;background:var(--panel) }
+  & .matches { display:grid;gap:2px;max-height:180px;overflow:auto;margin-top:6px }
+  & .matches button { justify-content:flex-start;color:var(--text-secondary) }
+  & .matches button[aria-pressed=true] { background:var(--accent-soft);color:var(--link);border-color:transparent }
+  & .matches button[aria-pressed=true]::after { content:"✓";margin-left:auto }
+  & .view-head, & .view-hint { justify-content:space-between }
+  & .readout { font-weight:600;font-size:14px }
+  & .readout button { font-size:16px;font-weight:650;padding:2px 5px }
+  & .modes { display:inline-flex;gap:2px;background:var(--panel-2);padding:3px;border-radius:9px }
+  & .modes button { font-size:13px;color:var(--quiet);min-height:30px;gap:4px;padding:3px 9px;border:0 }
+  & .modes button[aria-pressed=true] { color:var(--text);background:var(--panel);box-shadow:0 1px 4px rgb(15 23 42 / .12);font-weight:600 }
+  & .view-hint { margin-top:4px;font-size:12px;color:var(--quiet) }
+  & .original { font-size:12px;color:var(--quiet);gap:6px }
+  & .original .Card { padding:0;border:0 }
+  & .original .Row { gap:4px }
+  & .original .Row > d4-metric { flex:0 1 auto }
+  & .original .source-cell { font-size:13px;min-height:28px;padding:2px 5px;color:var(--text-secondary) }
+  & .grouped-view .scroll table { font-family:var(--font);font-size:13px;margin:10px 0 }
+  & .grouped-view .scroll :is(td,th):last-child { text-align:right }
+  & .grouped-view .scroll button { color:var(--text);padding:2px 0;min-height:30px }
+  @container (max-width: 510px) {
+    & .picker { display:grid;grid-template-columns:minmax(0,1fr) }
+    & .calendar { grid-template-columns:repeat(4,minmax(0,1fr)) }
+    & .calendar:has(> :nth-child(9)) { grid-template-columns:repeat(3,minmax(0,1fr)) }
+    & .grouped-view { gap:12px }
+    & .modes button { padding-inline:7px }
+    & .bar { gap:0;font-size:12px }
+    & .bar button { padding-inline:5px }
+    & .search-panel input { font-size:16px }
+  }
+  @container (max-width: 220px) {
+    & .options.calendar { grid-template-columns:repeat(2,minmax(0,1fr)) }
+    & .modes { flex-wrap:wrap }
+  }
+  @media (pointer:coarse) {
+    & :is(.choice,.bar button,.modes button,.matches button,.picker-trigger,.original button,.readout button,.scroll button) { min-height:44px }
+  }
+  @media (hover:hover) and (pointer:fine) {
+    & button:not(:disabled):hover, & .choice:not(:has(:checked)):hover { background:var(--surface-hover);border-color:transparent }
+    & .choice:not(:has(:checked)):hover { border-color:var(--border-strong) }
+    & .grouped-view :is(.scroll,.original) button:hover { color:var(--link);text-decoration:underline }
+  }
+  @media (prefers-reduced-motion:no-preference) {
+    & .choice, & .modes button { transition:transform 120ms cubic-bezier(.23,1,.32,1) }
+    & .choice:active:not(:has(:focus-visible)), & .modes button:active:not(:focus-visible) { transform:scale(.97) }
+  }
 }

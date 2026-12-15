@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
+import { dashboardSpec } from "../src/presentation/spec.js";
+import { calendarLabels, groupedView, measureText } from "../web/presentation/state.js";
+import { option } from "../web/presentation/plots.js";
 import { harness, plan, queries } from "./support-phase6.js";
 
 const publish = (result_id: string, rows = [1, 0]) => ({
@@ -7,6 +10,53 @@ const publish = (result_id: string, rows = [1, 0]) => ({
   args: { dashboard: { result_id, title: "地区销售额", dimension: "region", measure: "amount", rows } },
 });
 const summary = { content: "[[dashboard]]" };
+
+it("pairs a dashboard only when the filter, reviewed metrics and both views share the same bindings", () => {
+  const spec = dashboardSpec(publish("res_12345678").args.dashboard);
+  const group = groupedView(spec.components)!;
+  assert.equal(group.plot.fields[0], "region");
+  assert.equal(group.measure.row, 1);
+  assert.equal(groupedView([...spec.components].reverse())!.table.id, "table");
+  for (const [id, changes] of [
+    ["filter", { link: [{ result_id: "res_other123", field: "region" }] }],
+    ["table", { fields: ["amount", "region"] }],
+    ["table", { result_id: "res_other123" }],
+    ["value", { row: 0 }],
+    ["trend", { kind: "scatter" }],
+    ["details", { label: "独立图表" }],
+  ]) {
+    assert.equal(groupedView(spec.components.map(c => c.id === id ? { ...c, ...changes } : c)), undefined);
+  }
+});
+
+it("labels calendar days without losing the year, time zone or distinct control values", () => {
+  assert.deepEqual(calendarLabels(["2026-12-07", "2026-12-13T00:00:00.000Z"]), [
+    { full: "2026-12-07", short: "12/07", week: "周一" },
+    { full: "2026-12-13", short: "12/13", week: "周日" },
+  ]);
+  for (const values of [[], [null], ["2026-02-29"], ["2026-12-31", "2027-01-01"],
+    ["2026-12-10T01:00:00Z"], ["2026-12-10", "2026-12-10T00:00:00Z"], ["12/10", 0]]) {
+    assert.equal(calendarLabels(values), undefined);
+  }
+});
+
+it("keeps the full series, exact tooltip values and typed highlights in the grouped chart", () => {
+  const focus = { chosen: 1, color: "#2563eb", border: "#bbb" };
+  const rows = [["1", "12345.0000"], [1, "-5000.123456789012345"], [null, 0], [1, 83]];
+  for (const kind of ["bar", "line"]) {
+    const plot = { kind, fields: ["region", "minutes"], label: "停留时长" };
+    const chart = option(plot, rows, "#111", {}, focus);
+    assert.equal(chart.tooltip.renderMode, "richText");
+    const series = chart.series[0];
+    assert.deepEqual(series.data.map((p: any) => p.itemStyle.opacity), [.25, 1, .25, 1]);
+    assert.equal(series.tooltip.valueFormatter(null, 0), "12,345.0000");
+    assert.equal(series.tooltip.valueFormatter(null, 1), "-5,000.123456789012345");
+    assert.equal(series.name, "停留时长");
+    assert.deepEqual(option(plot, rows, "#111").series[0].data, rows.map(r => Number(r[1])));
+  }
+  assert.equal(measureText("0.000100"), "0.000100");
+  assert.equal(measureText("1234e-9"), "1234e-9");
+});
 
 it("builds an interactive dashboard and exact visible citations in one call after the query", async () => {
   const h = await harness((turn, ids) => {

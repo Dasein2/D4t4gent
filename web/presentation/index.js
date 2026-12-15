@@ -5,14 +5,19 @@ import { html, nothing } from "lit";
 import { z } from "zod3";
 import { draw } from "./plots.js";
 import { project } from "./whatif.js";
-import { applies, controlValues, fieldOf, predicate, savedView } from "./state.js";
+import { applies, controls, controlValues, fieldOf, groupedView, measureText, predicate, savedView } from "./state.js";
+import { selector } from "./selector.js";
 import styles from "./style.css" with { type: "text" };
 
 const layouts = ["Row", "Column", "Grid", "Card", "Tabs"];
 const leaves = ["Text", "Metric", "EvidenceLink", "DataTable", "Select", "Slider", "DateRange", "Artifact", "ECharts", "VegaLite", "Mermaid", "WhatIf"];
 const plots = ["ECharts", "VegaLite", "Mermaid"];
-const controls = ["Select", "Slider", "DateRange"];
 const switchable = ["bar", "line"];
+const modes = [
+  ["bar", "柱状", "M4 18V9h3v9zM10 18V4h3v14zM16 18v-6h3v6z"],
+  ["line", "折线", "M3 17l6-7 5 3 7-9"],
+  ["table", "表格", "M3 4h18v16H3zM3 10h18M3 15h18M10 10v10"],
+];
 const contexts = new WeakMap();
 const value = cell => cell === null ? "空值" : String(cell);
 const token = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -21,13 +26,18 @@ const token = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte 
  * Send queued interactions one at a time, each on the revision the previous reply confirmed. A
  * rejected interaction stops the queue; a conflict reloads the re-authorized snapshot.
  */
-async function flush(state) {
+function flush(state) {
+  if (state.saving) return state.saving;
+  if (!state.actions.interact || !state.queue.length) return;
+  clearTimeout(state.timer);
+  return state.saving = drain(state).finally(() => { state.saving = undefined; });
+}
+
+async function drain(state) {
   const { interact, apply } = state.actions;
-  if (!interact || state.saving) return;
-  state.saving = true;
   try {
     while (state.queue.length) {
-      const input = state.queue.shift();
+      const input = state.pending = state.queue.shift();
       try {
         await apply(await interact({ ...input, surface_id: state.id, revision: state.revision, idempotency_key: token() }));
       } catch (error) {
@@ -35,12 +45,14 @@ async function flush(state) {
         state.status.textContent = conflict ? "视图已更新，正在重新加载…" : "操作未保存：" + (error?.message || "未知错误");
         state.status.hidden = false;
         state.queue.length = 0;
+        state.pending = undefined;
+        if (state.group) state.host.querySelector("d4-grid")?.requestUpdate();
         if (conflict) await apply(null).catch(() => undefined);
         break;
       }
     }
   } finally {
-    state.saving = false;
+    state.pending = undefined;
   }
 }
 
@@ -58,6 +70,11 @@ class Panel extends A2uiLitElement {
     const state = this.state;
     // A staged preview is read-only: its controls stay local and nothing is queued for the server.
     if (!state.actions.interact) return;
+    const previous = state.queue.at(-1);
+    // Holding an arrow key should save only the last pending value for this control.
+    if (input.action === "filter" && previous?.action === "filter" && previous.component_id === input.component_id) {
+      state.queue.pop();
+    }
     state.queue.push(input);
     clearTimeout(state.timer);
     if (now) void flush(state);
@@ -66,6 +83,17 @@ class Panel extends A2uiLitElement {
 
   layout(c) {
     const children = this.controller.props.children;
+    const group = this.state.group;
+    if (group && c.component === "Column") {
+      // Keep the two reviewed Metric cells together, separate from the interactive chart readout.
+      return html`<div class="grouped-view">
+        <h4>${group.summary.label}</h4>
+        ${this.renderNode(children[1])}
+        ${this.renderNode(children[2])}
+        <div class="original"><span>原文引用</span>${this.renderNode(children[0])}</div>
+      </div>`;
+    }
+    if (group && c.component === "Grid") return this.explore(group, children);
     if (c.component !== "Tabs") return html`<div class=${c.component}>${children.map(child => this.renderNode(child))}</div>`;
     return html`<div class="choices" role="group" aria-label=${c.label || "切换视图"}>
       ${c.children.map((id, i) => html`<button type="button" aria-pressed=${this.active === i}
@@ -73,11 +101,52 @@ class Panel extends A2uiLitElement {
     </div>${children.map((child, i) => html`<div ?hidden=${i !== this.active}>${this.renderNode(child)}</div>`)}`;
   }
 
+  explore({ plot, table, filter, measure }, children) {
+    this.dataset.filterable = "";
+    const { filters, tables, actions } = this.state;
+    const data = tables.find(t => t.id === table.result_id);
+    const dimension = data.fields.indexOf(filter.field);
+    const col = data.fields.indexOf(measure.field);
+    const chosen = filters.get(filter.id);
+    const matches = data.rows.flatMap((row, i) => chosen === undefined || row[dimension] === chosen ? [i] : []);
+    const single = chosen !== undefined && matches.length === 1;
+    const pending = [...this.state.queue].reverse().find(item => item.action === "restyle") ?? this.state.pending;
+    const chartKind = pending?.action === "restyle" ? pending.kind : plot.kind;
+    const mode = this.showTable ? "table" : chartKind;
+    const change = kind => {
+      this.showTable = kind === "table";
+      this.requestUpdate();
+      if (!this.showTable && kind !== chartKind) this.send({ action: "restyle", component_id: plot.id, kind }, true);
+    };
+    return html`<div class="view-head">
+      <div class="readout" aria-live="polite">
+        <span>${plot.label || measure.label || measure.field}</span>
+        ${single ? html`<button type="button" title="查看所选行的原始值"
+          @click=${() => actions.openRef(data.id + "#row=" + matches[0] + "&col=" + data.columns[col])}>
+          ${measureText(data.rows[matches[0]][col])} ↗</button>` : nothing}
+      </div>
+      <div class="modes" role="group" aria-label="展示方式">
+        ${modes.map(([kind, name, path]) => kind !== "table" && kind !== plot.kind && !actions.interact ? nothing
+          : html`<button type="button" aria-pressed=${kind === mode} @click=${() => change(kind)}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${path}/></svg>${name}</button>`)}
+      </div>
+    </div>
+    <div ?hidden=${this.showTable}>${this.renderNode(children[0])}</div>
+    <div ?hidden=${!this.showTable}>${this.renderNode(children[1])}</div>
+    <div class="view-hint" role="status">
+      ${chosen === undefined ? "共 " + data.rows.length + " 行" : "已选 " + value(chosen) + " · " + matches.length + " 行"}
+      <span>${this.showTable ? "点击单元格查看证据" : "点击数据点查看证据"}</span>
+    </div>`;
+  }
+
   filter(c, data) {
     const values = controlValues(c, data);
     const current = this.state.filters.get(c.id);
     const choose = chosen => {
+      if (current === chosen && c.component === "Select") return;
       if (chosen === undefined) this.state.filters.delete(c.id); else this.state.filters.set(c.id, chosen);
+      if (c.component === "Select") this.requestUpdate();
       for (const panel of this.state.host.querySelectorAll("[data-filterable]")) {
         panel.page = 0;
         panel.requestUpdate();
@@ -85,14 +154,7 @@ class Panel extends A2uiLitElement {
       this.send(chosen === undefined ? { action: "clear", component_id: c.id } : { action: "filter", component_id: c.id, value: chosen });
     };
     const title = c.label || c.field;
-    if (c.component === "Select") {
-      const selected = values.findIndex(candidate => candidate === current);
-      return html`<label>${title}
-        <select @change=${event => {
-          const picked = event.target.value;
-          choose(picked === "" ? undefined : values[Number(picked)]);
-        }}><option value="" ?selected=${selected < 0}>全部</option>${values.map((candidate, i) => html`<option value=${i} ?selected=${i === selected}>${value(candidate)}</option>`)}</select></label>`;
-    }
+    if (c.component === "Select") return selector(this, title, values, current, choose);
     if (c.component === "Slider") {
       const position = Math.max(0, values.findIndex(candidate => Number(candidate) === Number(current)));
       return html`<label>${title} ≥ <output>${value(current ?? values[0])}</output>
@@ -140,12 +202,19 @@ class Panel extends A2uiLitElement {
     if (c.component === "WhatIf") return this.whatif(c, data, ref);
     if ("row" in c) {
       const col = data.fields.indexOf(c.field);
+      if (this.state.group) {
+        const cell = data.rows[c.row][col];
+        return html`<button type="button" class="source-cell" title=${(c.label || c.field) + " · 查看证据"}
+          @click=${() => openRef(ref(c.row, col))}>${c === this.state.group.measure ? measureText(cell) : value(cell)} ↗</button>`;
+      }
       return html`<button class=${c.component} @click=${() => openRef(ref(c.row, col))}>
         ${c.label || c.field}<b>${value(data.rows[c.row][col])}</b><small>查看证据 ↗</small></button>`;
     }
     this.dataset.filterable = "";
     // A control filters its own result and every result it links, by the field declared for that link.
     const filters = [...this.state.filters].flatMap(([id, chosen]) => {
+      // The paired chart keeps its comparison context. Only its matching table narrows to the selection.
+      if (this.state.group?.plot === c) return [];
       const control = this.state.nodes.find(node => node.id === id);
       const field = control && applies(control, data) ? fieldOf(control, data) : undefined;
       return field ? [predicate(control, field, data, chosen)] : [];
@@ -158,13 +227,15 @@ class Panel extends A2uiLitElement {
     const start = this.page * 10;
     const kind = c.kind ?? c.mark;
     const figure = plots.includes(c.component);
+    const grouped = this.state.group;
     return html`${figure ? html`<div class="plot" role="img" aria-label=${c.label || c.fields.join(" · ")}></div>`
       : html`<div class="scroll"><table><thead><tr>${c.fields.map((f, i) => html`<th scope="col">${c.column_labels?.[i] || f}</th>`)}</tr></thead>
         <tbody>${rows.slice(start, start + 10).map(({ cells, i }) => html`<tr>${cells.map((v, k) =>
-          html`<td><button @click=${() => openRef(ref(i, indexes[k]))}>${value(v)}</button></td>`)}</tr>`)}</tbody></table></div>`}
-      <div class="foot"><button @click=${() => openResult(data.id)}>原始结果 ↗</button>
-      <span aria-live="polite">${rows.length} / ${data.rows.length} 行</span>
-      ${figure && switchable.includes(kind) && this.state.actions.interact ? html`
+          html`<td><button title="查看证据" @click=${() => openRef(ref(i, indexes[k]))}>${grouped && k === 1 ? measureText(v) : value(v)}</button></td>`)}</tr>`)}</tbody></table></div>`}
+      <div class="foot" ?hidden=${grouped && (figure || rows.length <= 10)}>
+      ${grouped ? nothing : html`<button @click=${() => openResult(data.id)}>原始结果 ↗</button>
+      <span aria-live="polite">${rows.length} / ${data.rows.length} 行</span>`}
+      ${!grouped && figure && switchable.includes(kind) && this.state.actions.interact ? html`
         <button @click=${() => this.send({ action: "restyle", component_id: c.id, kind: kind === "bar" ? "line" : "bar" }, true)}>切换为${kind === "bar" ? "折线" : "柱状"}</button>` : nothing}
       ${c.component === "DataTable" && rows.length > 10 ? html`
         <button ?disabled=${!start} @click=${() => { this.page--; this.requestUpdate(); }}>上一页</button>
@@ -177,7 +248,7 @@ class Panel extends A2uiLitElement {
     const c = this.definition;
     this.hidden = Boolean(this.state.actions.canvasStyle?.hidden.includes(c.id));
     if (this.hidden) return nothing;
-    const title = c.label && !["Text", "Metric", "EvidenceLink", "WhatIf", ...controls].includes(c.component);
+    const title = !this.state.group && c.label && !["Text", "Metric", "EvidenceLink", "WhatIf", ...controls].includes(c.component);
     return html`${title ? html`<h4>${c.label}</h4>` : nothing}${this.body(c, this.state.tables.find(t => t.id === c.result_id))}`;
   }
 
@@ -223,14 +294,14 @@ function dispose(host) {
   host.surfaceState = undefined;
 }
 
-function caption(payload, nodes) {
+function caption(payload, nodes, group) {
   const notes = [payload.status === "preview"
-    ? "分析进行中 · 预览仅含已复核的原始数据，筛选不保存，最终结论以完成后的答复为准"
-    : nodes.some(node => controls.includes(node.component))
+    ? "分析进行中 · 筛选不保存，最终结论以完成后的答复为准"
+    : group ? "" : nodes.some(node => controls.includes(node.component))
       ? "筛选仅更新图表和表格，指标卡保留原值" : "交互视图"];
   if (payload.review?.status === "limited") notes.push("适用范围有限：" + (payload.review.limitations ?? []).join(" · "));
   if (nodes.some(node => node.link?.length)) notes.push("联动筛选按控件声明的字段作用于关联结果");
-  return notes.join(" · ");
+  return notes.filter(Boolean).join(" · ");
 }
 
 /**
@@ -253,16 +324,20 @@ function adopt(mounted, payload) {
     state.nodes = mounted.surface.dataModel.get("/nodes");
     state.tables = mounted.surface.dataModel.get("/tables");
     state.artifacts = mounted.surface.dataModel.get("/artifacts");
-    const { filters, scenarios } = savedView(payload.view, state.nodes);
-    state.filters = filters;
-    state.scenarios = scenarios;
+    // A restyle reply may predate more recent local picks waiting in the same queue.
+    if (!state.queue.length) {
+      const { filters, scenarios } = savedView(payload.view, state.nodes);
+      state.filters = filters;
+      state.scenarios = scenarios;
+    }
+    state.group = !state.actions.canvasStyle && groupedView(state.nodes);
   }
   // A state reply confirmed what the controls already show, so only the revision moves.
   state.revision = mounted.revision = payload.revision;
-  state.caption.textContent = caption(payload, state.nodes);
+  state.caption.textContent = caption(payload, state.nodes, state.group);
   state.status.textContent = "";
   state.status.hidden = true;
-  for (const panel of state.host.querySelectorAll("*")) panel.requestUpdate?.();
+  if (payload.mode !== "state") for (const panel of state.host.querySelectorAll("*")) panel.requestUpdate?.();
 }
 
 /**
@@ -300,33 +375,50 @@ export async function mount(host, id, payload, actions) {
   if (!surface) throw Error("Invalid surface");
   const root = new A2uiSurface();
   const nodes = surface.dataModel.get("/nodes");
+  const group = !actions.canvasStyle && groupedView(nodes);
   const { filters, scenarios } = savedView(snapshot.view, nodes);
   const style = document.createElement("style");
   style.textContent = styles;
   const bar = document.createElement("div");
   bar.className = "scope bar";
   const captionEl = document.createElement("span");
-  captionEl.textContent = caption(snapshot, nodes);
-  bar.append(captionEl);
+  captionEl.className = "scope note";
+  captionEl.textContent = caption(snapshot, nodes, group);
+  if (group) {
+    const result = document.createElement("button");
+    result.type = "button";
+    result.className = "source-result";
+    result.textContent = "原始结果 ↗";
+    result.onclick = () => actions.openResult(group.table.result_id);
+    bar.append(result);
+  }
   if (actions.followUp) {
     const ask = document.createElement("button");
     ask.type = "button";
     ask.textContent = "追问此视图";
-    ask.onclick = () => actions.followUp({
-      surface_id: id, revision: snapshot.revision,
-      filters: [...filters].map(([component, chosen]) => ({ component, chosen })),
-      scenarios: [...scenarios].map(([component, percent]) => ({ component, percent })),
-    });
+    ask.onclick = async () => {
+      const current = contexts.get(root);
+      ask.disabled = true;
+      try { await flush(current); } finally { ask.disabled = false; }
+      if (!root.isConnected || host.surfaceState?.root !== root) return;
+      actions.followUp({
+        surface_id: id, revision: current.revision,
+        filters: [...current.filters].map(([component, chosen]) => ({
+          component, label: current.nodes.find(c => c.id === component)?.label, chosen,
+        })),
+        scenarios: [...current.scenarios].map(([component, percent]) => ({ component, percent })),
+      });
+    };
     bar.append(ask);
   }
   const status = document.createElement("p");
   status.className = "scope";
   status.setAttribute("role", "status");
   status.hidden = true;
-  contexts.set(root, { host, id, revision: snapshot.revision, actions, filters, scenarios, queue: [], timer: 0, saving: false,
+  contexts.set(root, { host, id, group, revision: snapshot.revision, actions, filters, scenarios, queue: [], timer: 0,
     caption: captionEl, status, nodes, tables: surface.dataModel.get("/tables"), artifacts: surface.dataModel.get("/artifacts") });
   root.surface = surface;
-  host.replaceChildren(style, bar, status, root);
+  host.replaceChildren(style, captionEl, status, root, bar);
   host.surfaceState = { id, revision: snapshot.revision, status: snapshot.status, processor, surface, root };
   await root.updateComplete;
   if (!root.firstElementChild) throw Error("Empty surface");

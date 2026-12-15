@@ -2,6 +2,12 @@
 
 [PresentationRuntime](../../src/presentation/runtime.ts) 接收模型的组件树，通过 [DataBindingResolver](../../src/presentation/bindings.ts) 复用工作空间授权，再由 [A2UIAdapter](../../src/presentation/adapter.ts) 编译 A2UI v1.0 消息。浏览器用 [项目 Lit 目录](../../web/presentation/index.js) 挂载在原生工作台。原 ChartSpec、图解和 d4t4-view 继续可用。
 
+### 对话内的分组图表
+
+- [筛选组件](../../web/presentation/selector.js)沿用 Select 的单值合同。至多 8 个短选项直接平铺，同年且不重复的 ISO 日期显示月日和星期。跨年、有歧义或带具体时刻的值保留原文。长列表或长标签用可搜索的内嵌列表，支持方向键、回车及 Esc。筛选保留原值、类型和顺序。
+- [分组视图](../../web/presentation/state.js)根据组件结构和绑定识别同一结果的维度、度量、图、表及摘要。选择一项后，图保留完整序列并突出匹配点，表只列匹配行。仅匹配一行时显示该行度量，可直接查原始单元格。原文引用保留最初复核的两个单元格。展示值按字符串分组，不对金额等小数重新舍入。其他布局、跨结果联动和独立画布继续使用各自的筛选与展示方式。
+- 悬停预览和切换表格只改变本地显示。选择、清除和切换柱状或折线沿用原交互队列。追问前等待保存队列完成，从当前视图读取版本及筛选，生成可编辑草稿。操作不触发模型调用或新的源查询。
+
 ## 7C 持久画布（可选）
 
 - 在会话内从成功发布的 Task 生成独立 board ID；原图不变。GET /v1/sessions/:id/canvases 列表，POST 同路径传 title 和 task_id。GET 子路径 /:board 可选 version 读历史。POST 子路径用当前 revision 做并发控制，支持 favorite、rename、replace、restore、interact、style、scenario、delete。跨任务 replace 只接受同会话成功视图，清空旧方案，保留外观。恢复以新版本追加，标题及收藏属于画布而非版本。
@@ -78,7 +84,7 @@ ECharts 字段按下表顺序传入。分析环节先计算五数概括、累计
 
 ### 预览、晋升与撤回
 
-- 任务运行中，`GET /v1/tasks/:id/presentation` 返回暂存视图，`status: preview`，每次读取都重新鉴权并重新编译。预览只包含已通过 `analysis_review` 的单元格，界面标注“分析进行中 · 筛选不保存”，不提供换图按钮。
+- 任务运行中，`GET /v1/tasks/:id/presentation` 返回暂存视图，`status: preview`，每次读取都重新鉴权并重新编译。复核约束见上文“生命周期与安全”。图表和表格还可包含同一授权结果的其他行。界面标注“分析进行中 · 筛选不保存”，预览期间可以查看明细，不能提交换图操作。
 - 复核被 `analysis_plan`、`ask_user` 或任何分析执行工具使失效时发布 `ui_error`，客户端移除预览；重新复核后的暂存从 revision 1 重新开始。
 - 任务成功时先提交视图再发布 `ui_ready`，客户端用快照替换预览。取消、超时、未通过复核或会话清除都不会留下 surface。
 
