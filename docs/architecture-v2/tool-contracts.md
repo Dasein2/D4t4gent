@@ -114,6 +114,12 @@ interface SandboxManager {
 
 `AuthorizedTask` 包含 owner/session/task、可信工具调用 ID、许可上下文和剩余预算，且不送入 Python。首版 adapter 从 ResultStore 分行转换输入，runner 通过 HTTPS 和 stdin/stdout 交换有上限的 JSON 请求/结果。任务包只含执行 ID、时限、代码与已授权的 typed rows。Python SDK 提供 `workspace.describe(alias)`、`workspace.load(alias)` 和 `workspace.save(alias, rows, schema=[(name, type), ...])`。内部接口、HTTP 配置和 SDK 示例见 [运行说明](../../sandbox/README.md)。
 
+## Pi 轮次与响应边界
+
+`turn_started` 补充当轮的 `model` 与 `thinking_level`。Pi SDK 发出助手消息的 `message_end` 后，运行时追加 `model_response` 事件，记录 `turn`、`has_tools`、可用的 `stop_reason`、`input_tokens` 和 `output_tokens`。该事件不含消息正文或工具参数。`usage` 仍是轮次结束的累计用量快照，可能晚于工具执行。
+
+调用链按任务和事件序号还原步骤，工具按 `call_id` 配对，数据源请求按对应的请求 ID 配对。模型响应计时从该轮开始至同轮首次响应完成，包含网络和 SDK 开销。报告只读取 `reasoning_delta` 是否出现，丢弃正文、原始工具载荷及未成功查询的 SQL。已获授权的保存结果仍可单独查看查询依据。
+
 ## Phase 5 事件与交互入口
 
 模型工具集合在 Phase 5 不变。`DATA_AGENT_V2_UI_EVENTS` 只增加任务事件和一个已认证的客户端端点。

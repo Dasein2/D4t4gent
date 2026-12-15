@@ -20,8 +20,24 @@
 .diagram-links button{max-width:100%;overflow-wrap:anywhere;text-align:start}
 .diagram-figure{width:min(960px,calc(100vw - 40px));max-width:none;max-height:calc(100dvh - 40px)}
 .diagram-figure-content{min-height:0;overflow:auto;padding:12px 16px}
-.task-diagram-actions{margin:9px 0 3px}
-.task-diagram-actions button{font-size:12px}
+.task-diagram-actions{margin:10px 0 3px;gap:2px 5px}
+.task-diagram-actions button.ghost,.report-nav button.ghost{font-size:13px;border:0;background:transparent;box-shadow:none;color:var(--text-secondary,var(--muted));padding:6px 9px;min-height:32px;white-space:nowrap}
+.task-diagram-actions button.ghost[data-report=brief]{color:var(--accent)}
+.task-diagram-actions button.ghost:hover,.report-nav button.ghost:hover{background:var(--panel-2);color:var(--text)}
+.diagram-header .report-heading{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+.report-nav{display:flex;justify-content:space-between;gap:4px;max-width:100%}
+.report-nav button.ghost[aria-pressed=true]{background:var(--accent-soft);color:var(--accent);font-weight:650}
+.dark .report-nav button.ghost[aria-pressed=true],.dark .task-diagram-actions button.ghost[data-report=brief]{color:#93b6ff}
+.diagram-header:has(.report-nav){padding-block:9px}
+.diagram-header:has(.report-nav) .diagram-actions{margin-inline-start:auto}
+@media(max-width:650px){
+  .diagram-header:has(.report-nav){gap:5px}
+  .report-nav{width:100%;gap:0;order:2}
+  .report-nav button.ghost,.task-diagram-actions button.ghost{padding:6px 4px;min-height:38px;font-size:12px}
+  .report-nav button.ghost{flex:1}
+  .diagram-header:has(.report-nav) .report-heading{position:static;width:auto;height:auto;clip-path:none;font-size:14px}
+  .diagram-header:has(.report-nav) .diagram-actions button{padding:5px 7px;font-size:12px}
+}
 .catalog-erd-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:5px 0}
 .catalog-erd-bar[hidden],.diagram-evidence[hidden],.diagram-actions [hidden]{display:none}
 .catalog-erd-bar label{display:inline-flex;align-items:center;gap:4px;color:var(--muted);font-size:12px}

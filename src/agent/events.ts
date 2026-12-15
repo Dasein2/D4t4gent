@@ -12,6 +12,7 @@ export type TaskEventType =
   | "db_operation"
   | "source_request"
   | "turn_started"
+  | "model_response"
   | "usage"
   | "retry"
   | "context_compacting"

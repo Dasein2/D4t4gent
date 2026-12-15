@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { TaskReport } from "./task-report.js";
 
 const taskId = z.string().regex(/^task_[a-z0-9]{8,40}$/);
 const resultId = z.string().regex(/^res_[a-z0-9]{8,40}$/);
@@ -39,14 +40,15 @@ export interface DiagramArtifact {
   created_at: string;
   links: DiagramLink[];
   notes: string[];
+  asset_version?: number;
 }
 
-export interface DiagramDraft {
-  type: "erd" | "dataflow" | "waterfall" | "explainer";
+export type DiagramDraft = {
   title: string;
-  source: object | string;
   attachments?: Record<string, object>;
   figures?: Array<{ title: string; option: Record<string, unknown> }>;
   links: DiagramLink[];
   notes: string[];
-}
+  asset_version?: number;
+} & ({ type: "erd" | "dataflow" | "waterfall" | "explainer"; source: object | string }
+  | { type: "report"; source: TaskReport });

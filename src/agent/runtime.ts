@@ -1336,7 +1336,10 @@ export class AnalysisSession {
           this.broker.publish(task.id, "notice", { code: "TURN_BUDGET_EXCEEDED", max_turns: this.maxTurns });
           void this.agent.abort();
         }
-        this.broker.publish(task.id, "turn_started", { turn: this.turns, context_usage: safeContextUsage(this.agent) });
+        this.broker.publish(task.id, "turn_started", {
+          turn: this.turns, model: this.agent.model?.id, thinking_level: this.agent.thinkingLevel,
+          context_usage: safeContextUsage(this.agent),
+        });
         break;
       }
       case "turn_end": {
@@ -1489,7 +1492,8 @@ export class AnalysisSession {
       }
       case "message_end": {
         const message = event.message as
-          | { role?: string; stopReason?: string; errorMessage?: string; content?: Array<{ type?: string; text?: string }> }
+          | { role?: string; stopReason?: string; errorMessage?: string; content?: Array<{ type?: string; text?: string }>;
+              usage?: { input?: number; output?: number } }
           | undefined;
         if (message?.role === "assistant") {
           const rawText = (message.content ?? [])
@@ -1498,6 +1502,14 @@ export class AnalysisSession {
             .join("")
             .trim();
           const hasTools = (message.content ?? []).some(part => part.type === "toolCall");
+          // A response boundary is distinct from turn_end (which includes tool execution).
+          // Only the envelope is needed to account for model response time.
+          this.broker.publish(task.id, "model_response", {
+            turn: this.turns, has_tools: hasTools,
+            stop_reason: ["stop", "toolUse", "error", "length", "aborted"].includes(message.stopReason ?? "") ? message.stopReason : undefined,
+            input_tokens: Number.isSafeInteger(message.usage?.input) ? message.usage?.input : undefined,
+            output_tokens: Number.isSafeInteger(message.usage?.output) ? message.usage?.output : undefined,
+          });
           // A standalone acknowledgement opts into the server-rendered answer. Never
           // silently replace a model's own claims or scope notes with the template.
           const summary = this.staged?.task === task && this.staged.review === task.analysis_review

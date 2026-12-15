@@ -259,6 +259,14 @@ for (const concurrent of [false, true]) it(`removes source declarations after a 
     assert.deepEqual(result.rows.map(([region, total, share]) => [region, Number(total), Number(share)]), [["华北", 15, .75], ["华南", 5, .25]]);
     assert.equal((await service.results.get(result.id))?.lineage?.parent_result_id, saved.id);
     const events = service.broker.list(task.id);
+    const turns = events.filter(e => e.type === "turn_started");
+    const replies = events.filter(e => e.type === "model_response");
+    assert.equal(replies.length, calls.length);
+    assert.deepEqual(replies.map(e => e.data.turn), turns.map(e => e.data.turn));
+    assert.ok(turns.every(e => e.data.model === "local" && e.data.thinking_level === "off"));
+    assert.ok(replies[0]!.seq < events.find(e => e.type === "tool_started")!.seq);
+    assert.deepEqual(replies.map(e => e.data.has_tools), [true, true, false]);
+    assert.ok(replies.every(e => !("text" in e.data) && !("content" in e.data)));
     const recovery = events.find(e => e.type === "notice" && e.data.code === "SESSION_UNAVAILABLE")!;
     assert.ok(recovery);
     assert.ok(events.filter(e => e.seq > recovery.seq && e.type === "source_request").every(e => e.data.phase !== "started"));

@@ -192,7 +192,7 @@ for (const kind of ["follow_up", "intent_confirmation"]) for (const freeText of 
   assert.ok(host.textContent.includes(kind === "intent_confirmation" ? "需求确认" : "需要你确认"));
   assert.ok(!host.textContent.includes("确认并开始分析"));
   const buttons = host.querySelectorAll("button");
-  const metric = buttons.find(button => button.textContent === "查看口径图");
+  const metric = buttons.find(button => button.textContent === "查看指标口径");
   assert.ok(metric);
   metric.onclick!();
   assert.equal(diagrams.length, 1);
@@ -241,7 +241,7 @@ for (const kind of ["follow_up", "intent_confirmation"]) for (const freeText of 
   } };
   assert.equal(JSON.stringify(requests), JSON.stringify(failFirst ? [request, request] : [request]));
   assert.match(host.textContent, /已确认：按支付时间/);
-  assert.deepEqual(host.querySelectorAll("button").map(button => button.textContent), ["查看口径图"]);
+  assert.deepEqual(host.querySelectorAll("button").map(button => button.textContent), ["查看指标口径"]);
   assert.equal(state.pendingQuestion, null);
   assert.equal(elements.goal.value, "保留原草稿");
   assert.equal(elements.btnSend.hidden, true, "the existing task resumes instead of starting a new task");

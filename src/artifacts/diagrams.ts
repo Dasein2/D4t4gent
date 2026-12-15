@@ -1,24 +1,26 @@
 import { join } from "node:path";
 import type { TaskRecord } from "../agent/runtime.js";
 import type { TaskEvent } from "../agent/events.js";
-import { answerValueRefs, replaceAnswerValueRefs } from "../agent/analysis-workflow.js";
+import { answerValueRefs } from "../agent/analysis-workflow.js";
 import type { DbSession } from "../db/session.js";
 import type { ObjectDescription } from "../db/types.js";
-import { cellText } from "../db/engines/base.js";
 import { parseResultValueRef } from "../business/types.js";
 import { AppError } from "../errors.js";
 import { parentResultIds, type ResultMeta, type ResultStore } from "../results/store.js";
 import type { ArtifactService } from "./service.js";
 import type { Artifact } from "./types.js";
-import { buildBrief, buildErd, buildLineage, buildMetric, buildTiming } from "./diagram-content.js";
+import { buildErd, buildLineage, buildMetric } from "./diagram-content.js";
+import { buildTaskReport } from "./task-report.js";
 import { DiagramRenderer } from "./diagram-renderer.js";
-import { MAX_ERD_OBJECTS, type DiagramLink, type DiagramRequest } from "./diagram-types.js";
+import { MAX_ERD_OBJECTS, type DiagramDraft, type DiagramLink, type DiagramRequest } from "./diagram-types.js";
 
 interface DiagramContext {
   sessionId: string;
   db?: DbSession;
   task(id: string): TaskRecord;
   events(id: string): TaskEvent[];
+  assetVersion?: number;
+  authorizeResults?(ids: string[]): Promise<void>;
 }
 
 const qualified = (item: ObjectDescription) => `${item.object.schema}.${item.object.name}`;
@@ -62,49 +64,49 @@ export class DiagramService {
   }
 
   private async build(context: DiagramContext, request: DiagramRequest) {
+    const save = (draft: DiagramDraft) => {
+      if (context.assetVersion !== undefined) draft.asset_version = context.assetVersion;
+      return this.renderer.create(context.sessionId, request.kind, draft);
+    };
     const checkedTask = (id: string) => {
       const task = context.task(id);
       if (task.session_id !== context.sessionId) throw new AppError("NOT_FOUND", "该任务不在当前会话");
       return task;
     };
+    const report = async (task: TaskRecord, view: "lineage" | "timing" | "metric" | "brief") => {
+      const records = await this.lineage(context, task);
+      const events = view === "lineage" || view === "timing" ? context.events(task.id) : [];
+      const draft = await buildTaskReport(view, task, records, events, this.results, this.charts);
+      return save(draft);
+    };
     switch (request.kind) {
       case "erd":
-        return this.renderer.create(context.sessionId, request.kind, await this.erd(context.db, request));
+        return save(await this.erd(context.db, request));
       case "metric": {
         if (request.target.type === "result") {
           const result = await this.result(context.sessionId, request.target.id);
-          return this.renderer.create(context.sessionId, request.kind, buildMetric(undefined, result));
+          await context.authorizeResults?.([result.id]);
+          return save(buildMetric(result));
         }
-        const task = checkedTask(request.target.id);
-        const business = task.business_results?.[0];
-        const metric = business ? await this.result(context.sessionId, business) : undefined;
-        return this.renderer.create(context.sessionId, request.kind, buildMetric(task, metric));
+        return report(checkedTask(request.target.id), "metric");
       }
       case "lineage": {
         const target = request.target;
-        const task = target.type === "task" ? checkedTask(target.id) : undefined;
-        const records = await this.lineage(context.sessionId, task, target.type === "result" ? target.id : undefined,
+        if (target.type === "task") return report(checkedTask(target.id), "lineage");
+        const records = await this.lineage(context, undefined, target.type === "result" ? target.id : undefined,
           target.type === "chart" ? target.id : undefined);
-        return this.renderer.create(context.sessionId, request.kind,
-          buildLineage(records.results, records.charts, Boolean(task?.answer), records.links, records.notes));
+        return save(buildLineage(records.results, records.charts, records.links, records.notes));
       }
       case "timing": {
         const task = checkedTask(request.task_id);
-        return this.renderer.create(context.sessionId, request.kind, buildTiming(task, context.events(task.id)));
+        if (!task.finished_at) throw new AppError("INVALID_INPUT", "任务结束后可以查看耗时");
+        return report(task, "timing");
       }
       case "brief": {
         const task = checkedTask(request.task_id);
         if (task.status !== "succeeded" || !task.answer?.trim())
           throw new AppError("INVALID_INPUT", "需要已完成的分析回答才能生成简报");
-        const records = await this.lineage(context.sessionId, task);
-        const flow = records.results.size ? buildLineage(records.results, records.charts, true, records.links, records.notes) : undefined;
-        const answer = await this.briefAnswer(task.answer, records.links, records.charts, records.results);
-        const brief = buildBrief({ ...task, answer }, flow, records.links);
-        if (records.notes.length) brief.notes.push(...records.notes);
-        brief.figures = records.charts.flatMap(chart => chart.compiled?.option
-          ? [{ title: chart.spec.title || "分析图表", option: chart.compiled.option }]
-          : []);
-        return this.renderer.create(context.sessionId, request.kind, brief);
+        return report(task, "brief");
       }
     }
   }
@@ -113,24 +115,6 @@ export class DiagramService {
     const result = await this.results.get(id);
     if (!result || result.sessionId !== sessionId || result.error) throw new AppError("NOT_FOUND", "已保存结果不可用");
     return result;
-  }
-
-  private async briefAnswer(answer: string, links: DiagramLink[], charts: Artifact[], results: Map<string, ResultMeta>) {
-    const refs = new Set(links.filter(link => link.type === "ref").map(link => link.id));
-    const entries = await Promise.all([...refs].map(async ref => {
-      const result = parseResultValueRef(ref);
-      if (result && results.has(result.id)) {
-        const page = await this.results.read(result.id, result.row, 1, 200);
-        const row = page?.rows[0];
-        if (page?.offset === result.row && row && result.column < row.length)
-          return [ref, cellText(row[result.column], 200)] as const;
-      }
-      const chart = charts.find(item => ref.startsWith(item.id + "#"));
-      const cell = chart && this.charts.resolve(ref, chart);
-      return [ref, cell ? cellText(cell.value, 200) : "〔依据已不可用〕"] as const;
-    }));
-    const values = new Map(entries);
-    return replaceAnswerValueRefs(answer, ref => values.get(ref) ?? "〔依据已不可用〕");
   }
 
   private async erd(db: DbSession | undefined, request: Extract<DiagramRequest, { kind: "erd" }>) {
@@ -173,26 +157,35 @@ export class DiagramService {
     return buildErd(described.map(item => ({ ...item, foreignKeys: item.foreignKeys.filter(fk => names.has(fk.references)) })), notes);
   }
 
-  private async lineage(sessionId: string, task?: TaskRecord, resultId?: string, chartId?: string) {
+  private async lineage({ sessionId, authorizeResults }: DiagramContext, task?: TaskRecord, resultId?: string, chartId?: string) {
     const results = new Map<string, ResultMeta>();
     const charts: Artifact[] = [];
     const links: DiagramLink[] = [];
     const notes: string[] = [];
-    const refs = [...new Set(task?.analysis_review?.refs ?? answerValueRefs(task?.answer ?? ""))].slice(0, 16);
+    const reviewed = task?.analysis_review?.refs;
+    const cited = answerValueRefs(task?.answer ?? "").filter(ref => !reviewed || reviewed.includes(ref));
+    const allRefs = [...new Set([...cited, ...(reviewed ?? [])])];
+    const refs = allRefs.slice(0, 16);
+    if (allRefs.length > refs.length) notes.push("仅列出前 16 个数值引用。");
     const chartIds = [...new Set([...(chartId ? [chartId] : []),
-      ...refs.filter(ref => ref.startsWith("art_")).map(ref => ref.split("#")[0]!),
+      ...allRefs.filter(ref => ref.startsWith("art_")).map(ref => ref.split("#")[0]!),
       ...(task?.artifacts ?? [])])];
     if (chartIds.length > maxCharts) notes.push("制图来源展示最先引用的 3 张图表。");
-    for (const id of chartIds.slice(0, maxCharts)) {
+    for (const id of authorizeResults ? chartIds : chartIds.slice(0, maxCharts)) {
       const chart = await this.charts.get(id);
-      if (!chart || chart.session_id !== sessionId) {
+      if (!chart || chart.session_id !== sessionId || chart.status !== "ready" ||
+          chart.source.session_id !== sessionId || chart.source.result_id !== chart.spec.result_id) {
         if (chartId) throw new AppError("NOT_FOUND", "该图表不在当前会话");
+        if (!notes.includes("部分历史图表已不可用。")) notes.push("部分历史图表已不可用。");
         continue;
       }
       charts.push(chart);
     }
     const roots = [...new Set([...(resultId ? [resultId] : []), ...charts.map(chart => chart.source.result_id),
-      ...refs.flatMap(ref => parseResultValueRef(ref)?.id ?? []), ...(refs.length ? [] : task?.results ?? [])])];
+      ...allRefs.flatMap(ref => parseResultValueRef(ref)?.id ?? []), ...(task?.business_results ?? []),
+      ...(task?.results ?? []), ...(task?.reused_results ?? []), ...(task?.recovery_results ?? [])])];
+    // The answer can discuss more results than the bounded view can display.
+    await authorizeResults?.(roots);
     const load = async (id: string, root: boolean) => {
       try {
         return await this.result(sessionId, id);
@@ -213,13 +206,14 @@ export class DiagramService {
     if (roots.length > maxResults || [...results.values()].some(result => parentResultIds(result).some(parent => !results.has(parent))))
       notes.push("部分上游结果超出展示范围或已不可用。");
     if (selected.some(item => !item)) notes.push("部分历史结果已不可用。");
-    const linkedCharts = charts.filter(chart => results.has(chart.source.result_id));
+    const linkedCharts = charts.slice(0, maxCharts).filter(chart => results.has(chart.source.result_id));
     for (const ref of refs) {
       const resultRef = parseResultValueRef(ref);
       const chart = resultRef ? undefined : linkedCharts.find(item => ref.startsWith(item.id + "#"));
       if (resultRef ? results.has(resultRef.id) : chart && this.charts.resolve(ref, chart))
         links.push({ type: "ref", id: ref, label: `数值引用 ${links.length + 1}` });
     }
+    if (links.length < refs.length) notes.push("部分历史数值依据已不可用。");
     for (const record of results.values()) links.push({ type: "result", id: record.id,
       label: record.label || (record.lineage || record.lineage_v2 ? "查看派生结果" : "查看保存结果") });
     for (const chart of linkedCharts) links.push({ type: "chart", id: chart.id, label: chart.spec.title || "查看图表" });

@@ -1,6 +1,4 @@
 import { AppError } from "../errors.js";
-import type { TaskRecord } from "../agent/runtime.js";
-import type { TaskEvent } from "../agent/events.js";
 import type { ObjectDescription } from "../db/types.js";
 import { parentResultIds, type ResultMeta } from "../results/store.js";
 import type { Artifact } from "./types.js";
@@ -143,14 +141,14 @@ function flow(title: string, labels: string[], nodes: FlowNode[], flows: FlowEdg
 }
 
 export function buildLineage(
-  results: Map<string, ResultMeta>, charts: Artifact[], answer: boolean, links: DiagramLink[], notes: string[],
+  results: Map<string, ResultMeta>, charts: Artifact[], links: DiagramLink[], notes: string[],
 ): DiagramDraft {
   const title = "计算链路";
   const nodes: FlowNode[] = [];
   const edges: FlowEdge[] = [];
   const byResult = new Map<string, string>();
-  const baseStages = ["来源", "保存结果", "派生结果", "图表", "回答"];
-  const rows = [0, 0, 0, 0, 0];
+  const baseStages = ["来源", "保存结果", "派生结果", "图表"];
+  const rows = baseStages.map(() => 0);
   const node = (type: string, label: string, stage: number, sublabel?: string, explanation?: string) => {
     const id = `step_${nodes.length}`;
     const row = rows[stage]!; rows[stage] = row + 1;
@@ -194,7 +192,6 @@ export function buildLineage(
     return id;
   };
   for (const result of results.values()) resultNode(result);
-  const chartNodes = new Map<string, string>();
   for (const chart of charts) {
     const source = byResult.get(chart.source.result_id);
     if (!source) continue;
@@ -208,18 +205,7 @@ export function buildLineage(
       spec.scope ? `记录的图表口径：${scoped([spec.scope.metric, spec.scope.population, spec.scope.window, spec.scope.grain, spec.scope.baseline].filter(Boolean).join(" · "), 260)}` : undefined,
       spec.scope ? `定义依据：${scoped(spec.scope.definition_basis, 160)}` : undefined,
     ));
-    chartNodes.set(chart.id, id);
     edges.push({ from: source, to: id, label: "绘制" });
-  }
-  if (answer) {
-    const cited = links.filter(link => link.type === "ref")
-      .map(link => link.id.split("#")[0]!)
-      .map(id => chartNodes.get(id) ?? byResult.get(id)).filter((id): id is string => Boolean(id));
-    if (cited.length) {
-      const count = links.filter(link => link.type === "ref").length;
-      const id = node("frontend", "分析回答", 4, `${count} 条数值引用`, `回答引用了 ${count} 条已保存的数值证据。可从工作台的「来源与说明」打开对应引用。`);
-      for (const source of new Set(cited)) edges.push({ from: source, to: id, label: "引用" });
-    }
   }
   if (nodes.length < 2 || !edges.length) throw new AppError("NOT_FOUND", "没有可绘制的计算证据");
   const present = [...new Set(nodes.map(n => n.stage))].sort((a, b) => a - b);
@@ -246,16 +232,11 @@ export function buildLineage(
     links, notes: hasSqlExcerpt ? [...notes, "较长的 SQL 在节点内显示节选，可从「来源与说明」打开对应结果查看完整 SQL。"] : notes };
 }
 
-export function buildMetric(task: TaskRecord | undefined, result: ResultMeta | undefined): DiagramDraft {
+export function buildMetric(result: ResultMeta): DiagramDraft {
   const title = "指标口径图";
-  const plan = task?.analysis_plan;
-  const evidence = result?.business;
-  const question = task?.clarifications?.at(-1);
-  const name = evidence?.metric.label ?? plan?.metric ?? task?.glossary_hits?.[0]?.term ?? question?.question;
-  if (!name) throw new AppError("NOT_FOUND", "没有已记录的指标口径");
-  const pending = plan?.scope_status === "needs_clarification" || Boolean(question && !question.answer);
-  const nodes: FlowNode[] = [{ id: "metric", type: "frontend", label: scoped(name, 32), stage: 0, row: 0,
-    sublabel: pending ? "待确认" : undefined }];
+  const evidence = result.business;
+  if (!evidence) throw new AppError("NOT_FOUND", "没有已记录的指标口径");
+  const nodes: FlowNode[] = [{ id: "metric", type: "frontend", label: scoped(evidence.metric.label, 32), stage: 0, row: 0 }];
   const edges: FlowEdge[] = [];
   const add = (label: string, text: string | undefined) => {
     if (!text) return;
@@ -264,158 +245,15 @@ export function buildMetric(task: TaskRecord | undefined, result: ResultMeta | u
       sublabel: scoped(text, 28), explanation: scoped(text, 400) });
     edges.push({ from: "metric", to: id, label: "口径" });
   };
-  add("定义依据", evidence?.metric.definition ?? plan?.definition_basis ?? task?.glossary_hits?.[0]?.definition);
-  add("统计对象", plan?.population);
-  add("时间范围", evidence ? `[${evidence.request.window.start}, ${evidence.request.window.end}) · ${evidence.timezone}` : plan?.window);
-  add("对比基线", evidence?.request.comparison ? `[${evidence.request.comparison.start}, ${evidence.request.comparison.end})` : plan?.baseline);
-  add("统计粒度", evidence ? (evidence.request.grain === "day" ? "按日" : "整个期间") : plan?.grain);
-  if (evidence?.request.filters.length) add("已用筛选", evidence.request.filters.map(item => `${item.id}=${item.value}`).join(" · "));
+  add("定义依据", evidence.metric.definition);
+  add("时间范围", `[${evidence.request.window.start}, ${evidence.request.window.end}) · ${evidence.timezone}`);
+  if (evidence.request.comparison)
+    add("对比基线", `[${evidence.request.comparison.start}, ${evidence.request.comparison.end})`);
+  add("统计粒度", evidence.request.grain === "day" ? "按日" : "整个期间");
+  if (evidence.request.filters.length) add("已用筛选", evidence.request.filters.map(item => `${item.id}=${item.value}`).join(" · "));
   const measures = { count: "计数", sum: "求和", distinct: "实体去重计数", ratio: "分子除以分母", net: "扣减后的净值" };
-  add("计算方法", evidence?.measure ? measures[evidence.measure] : task?.glossary_hits?.[0]?.expression);
-  if (evidence?.tables.length) add("来源表", evidence.tables.map(table => `${table.schema}.${table.name}`).join(" · "));
-  if (question?.answer) add("已选口径", question.answer.text);
-  else if (pending) {
-    for (const option of question?.options ?? []) add("待选口径", [option.label, option.field_ref].filter(Boolean).join(" · "));
-  }
-  if (!edges.length) add("待确认", question?.impact || "当前任务尚未记录详细口径");
-  const source = flow(title, ["指标", "口径依据"], nodes, edges,
-    evidence ? `目录版本 ${scoped(evidence.version, 45)}` : pending ? "待确认" : undefined);
-  return { type: "dataflow", title, source, links: result ? [{ type: "result", id: result.id, label: "查看指标结果" }] : [],
-    notes: evidence ? evidence.reasons : [] };
-}
-
-const toolLabels: Record<string, string> = {
-  data_discover: "发现数据", catalog_search: "查找库表", object_describe: "读取表结构", catalog_overview: "读取目录概览",
-  data_profile: "样本检查", query_execute: "查询数据", query_explain: "检查查询计划",
-  result_read: "读取保存结果", result_compute: "计算保存结果", result_transform: "转换结果",
-  analysis_plan: "确定口径", analysis_review: "核对证据", chart_create: "生成图表", erd_create: "生成关系图",
-};
-
-const sourceLabels: Record<string, string> = { source_select: "源查询", metadata: "目录请求", preflight: "查询预检", control: "连接控制" };
-
-function timingToolInput(args: unknown) {
-  if (!args || typeof args !== "object") return undefined;
-  const input = args as Record<string, unknown>;
-  const strings = [["label", "用途"], ["schema", "库或模式"], ["search", "搜索词"], ["result_id", "结果"], ["chart_id", "图表"]] as const;
-  const objects = Array.isArray(input.objects) ? input.objects.slice(0, 8).flatMap(item =>
-    item && typeof item.name === "string" ? [typeof item.schema === "string" ? `${item.schema}.${item.name}` : item.name] : []) : [];
-  return evidenceText(
-    ...strings.map(([key, label]) => typeof input[key] === "string" && input[key] ? `${label}：${scoped(input[key], 100)}` : undefined),
-    objects.length ? `对象：${scoped(objects.join("、"), 180)}` : undefined,
-    typeof input.max_rows === "number" ? `保存行数上限：${input.max_rows}` : undefined,
-    input.dry_run === true ? "执行方式：仅预检" : undefined,
-    typeof input.sql === "string" ? sqlEvidence(input.sql, "请求 SQL", 650) : undefined,
-  );
-}
-
-function timingToolOutput(details: unknown) {
-  if (!details || typeof details !== "object") return undefined;
-  const output = details as Record<string, unknown>;
-  return evidenceText(
-    typeof output.result_id === "string" ? `输出结果：${scoped(output.result_id, 80)}` : undefined,
-    typeof output.chart_id === "string" ? `输出图表：${scoped(output.chart_id, 80)}` : undefined,
-    typeof output.row_count === "number" ? `已保存行数：${output.row_count}` : undefined,
-    output.cached === true ? "复用了已保存结果。" : undefined,
-    output.truncated === "rows" || output.truncated === "bytes" ? "保存结果已截断。" : undefined,
-  );
-}
-
-type TimingSpan = { id: string; name: string; start: number; end: number; parent?: string; service?: string;
-  status: "ok" | "error" | "cancelled" | "incomplete"; detail: string };
-
-export function buildTiming(task: TaskRecord, events: TaskEvent[]): DiagramDraft {
-  const title = "分析耗时";
-  const origin = Date.parse(task.started_at ?? "");
-  const end = Date.parse(task.finished_at ?? "");
-  if (!Number.isFinite(origin) || !(end >= origin)) throw new AppError("INVALID_INPUT", "任务结束后可以查看耗时");
-  const elapsed = end - origin;
-  const status = task.status === "succeeded" ? "ok" : task.status === "failed" ? "error" : task.status === "cancelled" ? "cancelled" : "incomplete";
-  const taskSpan: TimingSpan = { id: "task", name: "分析任务", start: 0, end: elapsed, status, detail: evidenceText(
-    task.goal ? `任务目标：${scoped(task.goal, 240)}` : undefined,
-    `任务状态：${{ ok: "已完成", error: "失败", cancelled: "已取消", incomplete: "未完成" }[status]}`,
-    `开始：${task.started_at}\n结束：${task.finished_at}\n总历时：${elapsed} ms`,
-    typeof task.execution_ms === "number" ? `记录执行时间：${task.execution_ms} ms` : undefined,
-    typeof task.waiting_ms === "number" ? `记录等待时间：${task.waiting_ms} ms` : undefined,
-    "总历时来自任务起止记录。阶段可能重叠，阶段之和不代表总历时。",
-  ) };
-  const spans: TimingSpan[] = [];
-  const started = new Map<string, TaskEvent>();
-  for (const event of events) {
-    const source = event.type === "source_request";
-    const callId = source ? event.data.id : event.data.call_id;
-    if (typeof callId !== "string" && typeof callId !== "number") continue;
-    const key = `${source ? "source" : "tool"}:${callId}`;
-    if (event.type === "tool_started" || (source && event.data.phase === "started")) started.set(key, event);
-    if (event.type !== "tool_finished" && !(source && event.data.phase === "finished")) continue;
-    const first = started.get(key);
-    started.delete(key);
-    const start = Date.parse(first?.at ?? "") - origin;
-    const endAt = Date.parse(event.at) - origin;
-    if (!first || !(start >= 0 && endAt >= start && endAt <= elapsed)) continue;
-    const operation = String((source ? first.data.kind ?? event.data.kind : first.data.tool ?? event.data.tool) ?? "");
-    const name = source ? sourceLabels[operation] ?? "源请求" : toolLabels[operation] ?? "工具调用";
-    const code = source ? event.data.code : event.data.error_code;
-    const status = code === "QUERY_CANCELLED" || code === "TASK_CANCELLED" ? "cancelled" : code || event.data.is_error === true ? "error" : "ok";
-    spans.push({ id: `span_${spans.length + 1}`, name, start, end: endAt, parent: "task", service: source ? "数据源" : "Pi",
-      status, detail: evidenceText(
-        operation ? `${source ? "请求类型" : "工具"}：${scoped(operation, 80)}` : undefined,
-        `状态：${{ ok: "完成", error: "失败", cancelled: "已取消" }[status]}${typeof code === "string" ? ` · ${scoped(code, 80)}` : ""}`,
-        `开始：${first.at}\n结束：${event.at}`,
-        typeof event.data.duration_ms === "number" ? `记录耗时：${event.data.duration_ms} ms` : undefined,
-        event.data.duration_ms !== endAt - start ? `时间轴区间：${endAt - start} ms` : undefined,
-        source ? undefined : timingToolOutput(event.data.details),
-        source ? undefined : timingToolInput(first.data.args),
-      ) });
-  }
-  for (const question of task.clarifications ?? []) {
-    const start = Date.parse(question.asked_at) - origin;
-    const endAt = question.answer ? Date.parse(question.answer.answered_at) - origin : elapsed;
-    if (start >= 0 && endAt >= start && endAt <= elapsed)
-      spans.push({ id: `span_${spans.length + 1}`, name: "等待用户确认", start, end: endAt, parent: "task", service: "工作台",
-        status: question.answer ? "ok" : "incomplete", detail: evidenceText(
-          `问题：${scoped(question.question, 360)}`, `开始等待：${question.asked_at}`,
-          question.answer ? `用户选择：${scoped(question.answer.text, 350)}\n答复时间：${question.answer.answered_at}` : "截至任务结束未收到确认。",
-        ) });
-  }
-  const limit = 40;
-  const priority = (span: TimingSpan) => span.status === "error" || span.status === "cancelled" ? 2 : span.service === "工作台" ? 1 : 0;
-  const children = (spans.length > limit ? spans.sort((a, b) => priority(b) - priority(a) || (b.end - b.start) - (a.end - a.start)).slice(0, limit) : spans)
-    .sort((a, b) => a.start - b.start);
-  const notes = ["时间轴为实际事件记录。并行或嵌套阶段的耗时可能重叠。"];
-  if (spans.length > limit) notes.push(`共记录 ${spans.length} 个有起止时间的阶段。图中优先展示失败、取消、等待确认和耗时较长的阶段，共 ${limit} 个。`);
-  if (started.size) notes.push(`${started.size} 个调用缺少对应的结束事件，未计算耗时。`);
-  if (!children.length) notes.push("此任务仅保存了总耗时。");
-  return { type: "waterfall", title, source: { schema_version: 1, diagram_type: "waterfall",
-    meta: { ...meta(title), evidence: "measured", unit: "ms" }, spans: [taskSpan, ...children] },
-    links: [], notes };
-}
-
-function reportText(text: string) {
-  const literals: Record<string, string> = { "<": "＜", ">": "＞", "*": "＊", "`": "｀", "[": "［", "]": "］", "{": "｛", "}": "｝" };
-  return oneLine(text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/^(?:#{1,6}|>|[-*+])\s+/gm, "")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/[<>*`\[\]{}]/g, marker => literals[marker]!)
-    .replace(/^(\s*)(@|\|)/, (_, space, marker) => space + (marker === "@" ? "＠" : "｜")));
-}
-
-export function buildBrief(task: TaskRecord, lineage: DiagramDraft | undefined, links: DiagramLink[]): DiagramDraft {
-  const title = "分析简报";
-  const answer = task.answer?.trim();
-  if (task.status !== "succeeded" || !answer) throw new AppError("INVALID_INPUT", "需要已完成的分析回答才能生成简报");
-  const sections = answer.replace(/(?:`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:`{3,}|~{3,})/g, "")
-    .split(/\n\s*\n/).map(reportText).filter(Boolean);
-  if (!sections.length) throw new AppError("INVALID_INPUT", "回答中没有可用于简报的结论");
-  const body = crop(sections.slice(1).join("\n\n"), 5500);
-  const notes = (task.analysis_review?.limitations ?? []).map(reportText).filter(Boolean);
-  const shortened = sections[0]!.length > 1600 || sections.slice(1).join("\n\n").length > body.length;
-  const lines = ["# 分析简报", "", crop(sections[0]!, 1600), "", '@meta locale=zh-CN quality_profile=standard style=product', ""];
-  const scope = task.analysis_plan;
-  if (scope) lines.push("## 分析口径", "", reportText([scope.metric, scope.population, scope.window, scope.baseline].filter(Boolean).join(" · ")), "");
-  if (body) lines.push("## 主要发现", "", body, "");
-  if (notes.length) lines.push("## 结论限制", "", ...notes.flatMap(note => [note, ""]));
-  if (lineage) lines.push("## 证据链路 {#evidence-flow}", "", "@diagram dataflow source=lineage.json", "");
-  return { type: "explainer", title, source: lines.join("\n"), links, notes: shortened ? [...notes, "简报摘录了原回答。"] : notes,
-    attachments: lineage ? { "lineage.json": lineage.source as object } : undefined };
+  add("计算方法", evidence.measure ? measures[evidence.measure] : undefined);
+  if (evidence.tables.length) add("来源表", evidence.tables.map(table => `${table.schema}.${table.name}`).join(" · "));
+  const source = flow(title, ["指标", "口径依据"], nodes, edges, `目录版本 ${scoped(evidence.version, 45)}`);
+  return { type: "dataflow", title, source, links: [{ type: "result", id: result.id, label: "查看指标结果" }], notes: evidence.reasons };
 }

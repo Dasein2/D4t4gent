@@ -3095,7 +3095,7 @@ function clarificationCard(host, question, taskId) {
     const metric = document.createElement("button");
     metric.type = "button";
     metric.className = "ghost";
-    metric.textContent = "查看口径图";
+    metric.textContent = "查看指标口径";
     metric.onclick = () => diagrams.generate({ kind: "metric", target: { type: "task", id: taskId } });
     card.append(metric);
   }

@@ -763,12 +763,16 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
     res.status(201).json({ artifact });
   });
   app.get("/v1/sessions/:id/diagrams", async (req, res) => {
-    service.sessionSnapshot(req.params.id, ownerOf(req));
-    res.json({ diagrams: await service.diagrams.renderer.list(req.params.id) });
+    const version = service.diagramAssetVersion(req.params.id, ownerOf(req));
+    const diagrams = await service.diagrams.renderer.list(req.params.id);
+    service.assertDiagramVersion(req.params.id, ownerOf(req), version);
+    res.json({ diagrams: diagrams.filter(item => item.asset_version === version) });
   });
   app.get("/v1/sessions/:id/diagrams/:diagramId", async (req, res) => {
     service.sessionSnapshot(req.params.id, ownerOf(req));
-    res.json({ artifact: await service.diagrams.renderer.get(req.params.id, req.params.diagramId) });
+    const artifact = await service.diagrams.renderer.get(req.params.id, req.params.diagramId);
+    service.assertDiagramVersion(req.params.id, ownerOf(req), artifact.asset_version);
+    res.json({ artifact });
   });
   app.get("/v1/sessions/:id/diagrams/:diagramId/:file", async (req, res) => {
     service.sessionSnapshot(req.params.id, ownerOf(req));
@@ -777,6 +781,7 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
     const compressed = file === "html" && req.acceptsEncodings("gzip", "identity") === "gzip"
       ? await renderer.readCompressed(req.params.id, req.params.diagramId) : undefined;
     const document = compressed ?? await renderer.read(req.params.id, req.params.diagramId, file);
+    service.assertDiagramVersion(req.params.id, ownerOf(req), document.artifact.asset_version);
     if (file === "html") {
       res.vary("Accept-Encoding");
       res.setHeader("content-security-policy", diagramResponsePolicy);

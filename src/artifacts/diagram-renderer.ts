@@ -8,6 +8,7 @@ import { gzip as compress } from "node:zlib";
 import { AppError } from "../errors.js";
 import { stableStringify } from "./charts.js";
 import { diagramReaderHtml } from "./diagram-reader.js";
+import { reportHtml } from "./task-report-html.js";
 import { DiagramId, type DiagramArtifact, type DiagramDraft, type DiagramKind } from "./diagram-types.js";
 
 const runtime = fileURLToPath(new URL("../../vendor/archify/bin/archify.mjs", import.meta.url));
@@ -144,7 +145,7 @@ export class DiagramRenderer {
   }
 
   async create(sessionId: string, kind: DiagramKind, draft: DiagramDraft) {
-    const id = `dia_${hash(stableStringify({ revision, kind, draft })).slice(0, 32)}`;
+    const id = `dia_${hash(stableStringify({ revision: draft.type === "report" ? "task-report-1" : revision, kind, draft })).slice(0, 32)}`;
     const destination = join(this.directory(sessionId), id);
     const previous = await this.metadata(destination);
     if (previous) return previous;
@@ -194,26 +195,42 @@ export class DiagramRenderer {
         await writeFile(join(stage, name), serialized(contents), { mode: 0o600 });
       }
       const child = { cwd: stage, env: childEnvironment(stage), timeout: 18_000 };
-      if (draft.type === "explainer") await writeFile(join(stage, "source.bundle.json"),
-        serialized({ markdown: draft.source, attachments: draft.attachments ?? {}, figures: draft.figures ?? [] }), { mode: 0o600 });
-      await run(process.execPath, [runtime, "deliver", draft.type, input, "diagram.html", "--quality", "standard", "--json", "--no-update-notice"], child);
       const html = join(stage, "diagram.html");
-      if ((await stat(html)).size > maxHtmlBytes) throw new AppError("ARTIFACT_LIMIT_REACHED", "分析图超出体积上限，请缩小范围");
-      let body = diagramReaderHtml(await readFile(html, "utf8"));
+      let body: string;
+      if (draft.type === "report") {
+        if (kind === "brief") await writeFile(join(stage, "source.bundle.json"),
+          serialized({ report: draft.source, figures: draft.figures ?? [] }), { mode: 0o600 });
+        body = reportHtml(draft.source, draft.title, draft.links);
+      } else {
+        if (draft.type === "explainer") await writeFile(join(stage, "source.bundle.json"),
+          serialized({ markdown: draft.source, attachments: draft.attachments ?? {}, figures: draft.figures ?? [] }), { mode: 0o600 });
+        await run(process.execPath, [runtime, "deliver", draft.type, input, "diagram.html", "--quality", "standard", "--json", "--no-update-notice"], child);
+        if ((await stat(html)).size > maxHtmlBytes) throw new AppError("ARTIFACT_LIMIT_REACHED", "分析图超出体积上限，请缩小范围");
+        body = diagramReaderHtml(await readFile(html, "utf8"));
+      }
       if (draft.figures?.length) {
         await writeFile(join(stage, "figures.json"), JSON.stringify(draft.figures), { mode: 0o600 });
-        await run(process.execPath, [figuresRuntime], { ...child, timeout: 6_000 });
-        const rendered: Array<{ title: string; svg: string }> = JSON.parse(await readFile(join(stage, "figures.rendered.json"), "utf8"));
+        let rendered: Array<{ title: string; svg: string }> = [];
+        try {
+          await run(process.execPath, [figuresRuntime], { ...child, timeout: 6_000 });
+          rendered = JSON.parse(await readFile(join(stage, "figures.rendered.json"), "utf8"));
+        } catch (error) {
+          if (draft.type !== "report") throw error;
+        }
         const gallery = rendered.map(figure => `<figure style="margin:0"><figcaption style="font-weight:600;margin-bottom:.6rem">${escape(figure.title)}</figcaption><img style="display:block;width:100%;border:1px solid #dae3ed;border-radius:12px;background:#fff" alt="${escape(figure.title)}" src="data:image/svg+xml;base64,${figure.svg}"></figure>`).join("");
         const section = `<section class="panel span12" aria-label="分析图表" style="grid-column:1/-1"><h2 style="margin-top:0">分析图表</h2><div style="display:grid;gap:1rem">${gallery}</div></section>`;
         const anchor = /<section\b[^>]*\bid="evidence-flow"[^>]*>/i;
-        body = anchor.test(body) ? body.replace(anchor, match => section + match) : body.replace(/<\/main>/i, section + "</main>");
+        if (draft.type === "report") {
+          const include = rendered.length && Buffer.byteLength(body) + Buffer.byteLength(section) <= maxHtmlBytes;
+          body = body.replace('<div id="report-figures"></div>', () => include ? section :
+            '<p class="hint">图表未能嵌入简报，可在原会话查看来源图表。</p>');
+        } else body = anchor.test(body) ? body.replace(anchor, match => section + match) : body.replace(/<\/main>/i, () => section + "</main>");
         await Promise.all(["figures.json", "figures.rendered.json"].map(file => rm(join(stage!, file), { force: true })));
       }
       if (Buffer.byteLength(body) > maxHtmlBytes) throw new AppError("ARTIFACT_LIMIT_REACHED", "分析图超出体积上限，请缩小范围");
       const securedHead = body.replace(/<head(\s[^>]*)?>/i, head => head + `<meta http-equiv="Content-Security-Policy" content="${documentPolicy}">`);
-      if (body === securedHead) throw new Error("Archify returned an unexpected document");
-      const secured = securedHead.replace(/<\/head>/i, mobileReader + "</head>");
+      if (body === securedHead) throw new Error("Unexpected diagram document");
+      const secured = draft.type === "report" ? securedHead : securedHead.replace(/<\/head>/i, mobileReader + "</head>");
       await Promise.all([
         writeFile(html, secured, { mode: 0o600 }),
         gzip(secured, { level: 4 }).then(compressed => writeFile(join(stage!, "diagram.reader.html.gz"), compressed, { mode: 0o600 })),
@@ -221,7 +238,7 @@ export class DiagramRenderer {
       // Archify's receipt covers its original HTML. This copy uses the workbench reader and CSP.
       await rm(join(stage, "diagram.delivery.json"), { force: true });
       const artifact: DiagramArtifact = { id, kind, title: draft.title, session_id: sessionId,
-        created_at: new Date().toISOString(), notes: draft.notes, links: draft.links };
+        created_at: new Date().toISOString(), notes: draft.notes, links: draft.links, asset_version: draft.asset_version };
       await writeFile(join(stage, "artifact.json"), JSON.stringify(artifact), { mode: 0o600 });
       try {
         await rename(stage, destination);

@@ -1,6 +1,19 @@
 const titles = {
   erd: "库表关系图", lineage: "计算链路", metric: "指标口径图", timing: "分析耗时", brief: "分析简报",
 };
+const taskTitles = { lineage: "调用链路", metric: "指标口径", timing: "耗时分析", brief: "分析简报" };
+
+export function taskReportRequests(task) {
+  const target = { type: "task", id: task.id };
+  const requests = [{ kind: "lineage", target }];
+  if (task.analysis_plan || task.glossary_hits?.length || task.business_results?.length ||
+      task.clarifications?.length || task.results?.length || task.reused_results?.length || task.recovery_results?.length ||
+      task.analysis_review?.limitations?.length || task.artifacts?.length)
+    requests.push({ kind: "metric", target });
+  if (task.finished_at && (task.started_at || task.execution_ms != null)) requests.push({ kind: "timing", task_id: task.id });
+  if (task.status === "succeeded" && task.answer?.trim()) requests.push({ kind: "brief", task_id: task.id });
+  return requests;
+}
 
 const make = (tag, className, text) => {
   const node = document.createElement(tag);
@@ -67,20 +80,85 @@ function setupBriefFollowUp(parentOrigin) {
   });
 }
 
+// Runs inside the opaque-origin sandbox. Only ordinal links are accepted by the parent.
+function setupTaskReport(parentOrigin, canAsk) {
+  document.documentElement.classList.add("embedded");
+  const create = (tag, text) => {
+    const el = document.createElement(tag);
+    if (text) el.textContent = text;
+    return el;
+  };
+  if (!canAsk) document.querySelectorAll("[data-ask]").forEach(node => node.remove());
+  const dialog = create("dialog"), title = create("h2"), excerpt = create("p"), area = create("textarea");
+  const note = create("p"), buttons = create("div"), back = create("button", "取消"), send = create("button", "带回会话");
+  note.className = excerpt.className = "hint";
+  note.setAttribute("role", "status");
+  buttons.className = "line";
+  area.maxLength = 4000;
+  area.rows = 4;
+  area.placeholder = "输入你的追问…";
+  area.setAttribute("aria-label", "追问内容");
+  dialog.setAttribute("aria-label", "追问简报");
+  buttons.append(back, send);
+  dialog.append(title, excerpt, area, note, buttons);
+  if (canAsk) document.body.append(dialog);
+  back.onclick = () => dialog.close();
+  let section;
+  send.onclick = () => {
+    if (!area.value.trim()) { note.textContent = "请输入追问内容。"; area.focus(); return; }
+    send.disabled = true;
+    parent.postMessage({ type: "d4t4gent-brief-follow-up", question: area.value.trim(), section, excerpt: excerpt.textContent }, parentOrigin);
+  };
+  area.onkeydown = event => {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) { event.preventDefault(); send.click(); }
+  };
+  window.addEventListener("message", event => {
+    if (event.source !== parent || event.origin !== parentOrigin || event.data?.type !== "d4t4gent-brief-follow-up-error") return;
+    send.disabled = false;
+    note.textContent = event.data.message;
+    area.focus();
+  });
+  document.addEventListener("click", event => {
+    const link = event.target.closest("[data-link]");
+    if (link) {
+      event.preventDefault();
+      parent.postMessage({ type: "d4t4gent-report-link", index: Number(link.dataset.link) }, parentOrigin);
+      return;
+    }
+    const panel = event.target.closest("[data-ask]")?.closest("[data-section]");
+    if (!canAsk || !panel) return;
+    section = panel.dataset.section.slice(0, 160);
+    title.textContent = "追问 · " + section;
+    const selection = getSelection();
+    const selected = selection?.rangeCount && panel.contains(selection.getRangeAt(0).commonAncestorContainer) && selection.toString().trim();
+    excerpt.textContent = (selected || panel.querySelector("p,ul")?.innerText || "").slice(0, 1000);
+    note.textContent = "带回原会话后可继续编辑，不会自动发送。";
+    send.disabled = false;
+    area.value = "";
+    dialog.showModal();
+    area.focus();
+  });
+}
+
 function previewDocument(html, theme, enableFollowUp) {
   const sync = `<script>document.addEventListener("DOMContentLoaded",function(){
     const theme="${theme}", root=document.documentElement;
+    if (root.dataset.report) {
+      root.dataset.theme=theme;
+      (${setupTaskReport.toString()})(${JSON.stringify(location.origin)}, ${Boolean(enableFollowUp)});
+      return;
+    }
     const choice=document.querySelector('[data-theme-choice="'+theme+'"]');
     if (choice) choice.click();
     else if (root.dataset.theme!==theme) document.querySelector("#btn-theme")?.click();
     ${enableFollowUp ? `(${setupBriefFollowUp.toString()})(${JSON.stringify(location.origin)});` : ""}
   });</script>`;
-  return html.replace(/<\/body>/i, sync + "</body>");
+  return html.replace(/<\/body>/i, () => sync + "</body>");
 }
 
 export function createDiagramViewer({ api, state, authHeaders, openResult, openRef, renderChart, onCreated, onFollowUp }) {
   let current;
-  function launch(session, kind, load) {
+  function launch(session, kind, load, choices) {
     if (!session) return;
     current?.close();
     const origin = document.activeElement;
@@ -95,6 +173,27 @@ export function createDiagramViewer({ api, state, authHeaders, openResult, openR
     exportButton.hidden = true;
     topActions.append(exportButton, close);
     head.append(heading, topActions);
+    if (choices?.length > 1) {
+      const nav = make("div", "report-nav");
+      nav.setAttribute("role", "group");
+      nav.setAttribute("aria-label", "本轮分析详情");
+      heading.className = "report-heading";
+      heading.textContent = "本轮分析详情";
+      for (const request of choices) {
+        const item = button(taskTitles[request.kind]);
+        item.setAttribute("aria-pressed", String(request.kind === kind));
+        item.autofocus = request.kind === kind;
+        item.onclick = () => {
+          if (kind === request.kind) return;
+          kind = request.kind;
+          for (const other of nav.children) other.setAttribute("aria-pressed", String(other === item));
+          load = signal => create(request, session, signal);
+          void show();
+        };
+        nav.append(item);
+      }
+      head.insertBefore(nav, topActions);
+    }
     const main = make("div", "diagram-workspace");
     const stage = make("div", "diagram-stage");
     const evidence = make("details", "diagram-evidence");
@@ -186,21 +285,26 @@ export function createDiagramViewer({ api, state, authHeaders, openResult, openR
 
     async function show() {
       run?.abort();
+      exportButton.hidden = evidence.hidden = true;
+      evidence.open = false;
+      exportButton.disabled = false;
+      exportButton.textContent = "下载 HTML";
       const sessionRun = new AbortController(), signal = sessionRun.signal;
       run = sessionRun;
-      status.replaceChildren(make("span", "diagram-spinner"), make("p", "", "正在准备分析图…"));
+      status.replaceChildren(make("span", "diagram-spinner"), make("p", "", "正在整理记录…"));
       stage.replaceChildren(status);
       stage.setAttribute("aria-busy", "true");
       try {
         const artifact = await load(signal);
         if (signal.aborted) return;
-        heading.textContent = artifact.title || diagramTitle(artifact.kind);
+        const title = artifact.title || diagramTitle(artifact.kind);
+        if (!(choices?.length > 1)) heading.textContent = title;
         evidencePanel(artifact);
         const response = await file("html", artifact, signal);
         const html = await response.text();
         if (signal.aborted) return;
         const frame = make("iframe", "diagram-frame");
-        frame.title = heading.textContent;
+        frame.title = title;
         frame.setAttribute("sandbox", "allow-scripts allow-downloads");
         frame.referrerPolicy = "no-referrer";
         const theme = document.documentElement.classList.contains("dark") ? "dark" : "light";
@@ -212,8 +316,18 @@ export function createDiagramViewer({ api, state, authHeaders, openResult, openR
           frame.classList.add("ready");
         }, { once: true });
         const enableFollowUp = artifact.kind === "brief" && Boolean(onFollowUp);
-        if (enableFollowUp) window.addEventListener("message", event => {
+        window.addEventListener("message", event => {
           if (!dialog.open || current !== dialog || event.source !== frame.contentWindow || event.origin !== "null") return;
+          if (event.data?.type === "d4t4gent-report-link") {
+            const index = event.data.index;
+            if (!Number.isInteger(index) || index < 0 || index >= (artifact.links?.length ?? 0)) return;
+            const link = artifact.links[index];
+            if (link.type === "result") return void openResult(link.id);
+            if (link.type === "ref") return void openRef(link.id);
+            if (link.type === "chart") openChart(link.id);
+            return;
+          }
+          if (!enableFollowUp) return;
           const { type, question, section, excerpt } = event.data || {};
           if (type !== "d4t4gent-brief-follow-up" || typeof question !== "string" || !question.trim() || question.length > 4000 ||
             typeof section !== "string" || section.length > 160 || typeof excerpt !== "string" || excerpt.length > 1000) return;
@@ -237,12 +351,13 @@ export function createDiagramViewer({ api, state, authHeaders, openResult, openR
     void show();
   }
 
-  function generate(request, session = state.sessionId) {
-    launch(session, request.kind, async signal => {
-      const { artifact } = await api(endpoint(session), { method: "POST", body: request, signal });
-      if (!signal.aborted) onCreated?.(session);
-      return artifact;
-    });
+  async function create(request, session, signal) {
+    const { artifact } = await api(endpoint(session), { method: "POST", body: request, signal });
+    if (!signal.aborted) onCreated?.(session);
+    return artifact;
+  }
+  function generate(request, session = state.sessionId, choices) {
+    launch(session, request.kind, signal => create(request, session, signal), choices);
   }
   function open(id, session = state.sessionId, kind) {
     launch(session, kind, async signal => (await api(endpoint(session) + "/" + encodeURIComponent(id), { signal })).artifact);
@@ -250,18 +365,13 @@ export function createDiagramViewer({ api, state, authHeaders, openResult, openR
   function attachTask(host, task, session = state.sessionId) {
     if (!task?.id || !session || host.querySelector(".task-diagram-actions")) return;
     const actions = make("div", "task-diagram-actions");
-    const target = { type: "task", id: task.id };
-    function action(label, request) {
-      const item = button(label);
-      item.onclick = () => generate(request, session);
+    const choices = taskReportRequests(task);
+    for (const request of choices) {
+      const item = button(taskTitles[request.kind]);
+      item.dataset.report = request.kind;
+      item.onclick = () => generate(request, session, choices);
       actions.append(item);
     }
-    if (task.results?.length || task.artifacts?.length || task.analysis_review?.refs?.length)
-      action("计算链路", { kind: "lineage", target });
-    if (task.analysis_plan || task.glossary_hits?.length || task.business_results?.length)
-      action("指标口径图", { kind: "metric", target });
-    if (task.started_at && task.finished_at) action("分析耗时", { kind: "timing", task_id: task.id });
-    if (task.status === "succeeded" && task.answer) action("分析简报", { kind: "brief", task_id: task.id });
     for (const [index, id] of (task.diagrams || []).entries()) {
       const item = button(task.diagrams.length === 1 ? "查看生成的分析图" : "查看分析图 " + (index + 1));
       item.onclick = () => open(id, session);

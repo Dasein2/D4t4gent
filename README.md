@@ -401,11 +401,20 @@ for the behavior checks against the old 24-tool setup.
 
 ## Charts and artifacts
 
-The workbench opens Archify diagrams from selected directory objects, answer actions and saved
-charts. Diagram generation uses catalog metadata, saved results, or recorded task events. ERDs
+Open the actions below a reply to inspect Pi turns and tool outcomes, compare planned and
+executed metric definitions, review elapsed time, or download an evidence-linked brief. These
+task reports use saved events and results without rerunning queries or calling the model.
+Incomplete histories retain the available steps and mark time without recorded boundaries as
+unattributed. Reports include public actions and reasoning settings only. Online references
+open the original evidence. The offline brief retains the referenced values and their units
+as stated in the answer.
+
+Archify still renders catalog ERDs and the lineage of saved results and charts. ERDs
 accept up to 15 objects, up to 250 columns total, with optional one-hop expansion of outgoing
 declared foreign keys. Diagram HTML is saved with private session artifacts and opened in a
-sandboxed viewer. The pinned runtime is packaged in the Docker image and needs no browser on the server.
+sandboxed viewer. For a shared asset, the owner must still have access and the artifact must
+match its current version. Regenerate older shared files without a version from authorized
+sources. The pinned runtime is packaged in the Docker image and needs no browser on the server.
 
 `chart_create(result_id, type, …)` turns an executed result into an immutable artifact. It does not
 run SQL and it cannot aggregate: the numbers must already be grouped by the query (`GROUP BY`), so the

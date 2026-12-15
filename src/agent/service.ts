@@ -9,7 +9,7 @@ import { CanvasStore } from "../presentation/canvases.js";
 import { PresentationRuntime } from "../presentation/runtime.js";
 import { InteractionRequest } from "../presentation/interaction.js";
 import { DataBindingResolver } from "../presentation/bindings.js";
-import { AnalysisWorkspace, type WorkspaceQuery } from "../analysis/workspace.js";
+import { AnalysisWorkspace, assertWorkspaceResult, type WorkspaceQuery } from "../analysis/workspace.js";
 import { SnapshotStore } from "../analysis/snapshots.js";
 import { checkLocalSize } from "../analysis/privacy.js";
 import { tmpdir } from "node:os";
@@ -1238,15 +1238,35 @@ export class AnalysisService {
     return this.artifacts.listBySession(sessionId);
   }
 
+  diagramAssetVersion(sessionId: string, ownerKey: string) {
+    const ref = this.sessionSnapshot(sessionId, ownerKey).assetRef;
+    return typeof ref === "string" && ref.startsWith("shared:") ? this.shared.versionFor(ownerKey, ref.slice(7)) : undefined;
+  }
+
+  assertDiagramVersion(sessionId: string, ownerKey: string, expected: number | undefined) {
+    if (this.diagramAssetVersion(sessionId, ownerKey) !== expected)
+      throw new AppError("ASSET_CHANGED", "分析记录与当前共享资产版本不一致，请重新生成");
+  }
+
   async createDiagram(sessionId: string, ownerKey: string, request: DiagramRequest) {
-    this.sessionSnapshot(sessionId, ownerKey);
+    const assetVersion = this.diagramAssetVersion(sessionId, ownerKey);
     if (this.sessionTransitions.has(sessionId)) throw new AppError("SESSION_BUSY", "会话正在切换或清理");
     const db = request.kind === "erd" ? this.getSession(sessionId, ownerKey).db : undefined;
-    return this.diagrams.create({
-      sessionId, db,
+    const artifact = await this.diagrams.create({
+      sessionId, db, assetVersion,
+      authorizeResults: assetVersion === undefined ? undefined : async ids => {
+        if (this.workspace) await this.workspace.authorizedLineages(sessionId, ownerKey, ids);
+        else {
+          const ref = this.sessionSnapshot(sessionId, ownerKey).assetRef;
+          for (const id of ids) await assertWorkspaceResult(this.results, sessionId, id, { ref, version: assetVersion });
+        }
+        this.assertDiagramVersion(sessionId, ownerKey, assetVersion);
+      },
       task: id => this.findTask(id, ownerKey).task,
       events: id => this.history.listEvents(id),
     }, request);
+    this.assertDiagramVersion(sessionId, ownerKey, assetVersion);
+    return artifact;
   }
 
   /**
