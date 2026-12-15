@@ -82,6 +82,7 @@ export interface AppConfig {
   analysisSkills?: boolean;
   compactTools?: boolean;
   leanTools?: boolean;
+  coreTools?: boolean;
   /** Opt-in evaluation counters. Never store provider payloads. */
   measureTools?: boolean;
   presentation?: boolean;
@@ -242,6 +243,7 @@ export function loadConfig(): AppConfig {
     analysisWorkspace: bool("DATA_AGENT_V2_WORKSPACE", false),
     analysisSkills: bool("DATA_AGENT_V2_SKILLS", false),
     compactTools: bool("DATA_AGENT_V2_COMPACT_TOOLS", false),
+    coreTools: bool("DATA_AGENT_V2_CORE_TOOLS", false) && bool("DATA_AGENT_V2_WORKSPACE", false),
     leanTools: bool("DATA_AGENT_V2_LEAN_TOOLS", false) && bool("DATA_AGENT_V2_WORKSPACE", false),
     presentation: bool("DATA_AGENT_V2_PRESENTATION", false),
     persistentCanvases: bool("DATA_AGENT_V2_CANVASES", false) && bool("DATA_AGENT_V2_WORKSPACE", false) && bool("DATA_AGENT_V2_PRESENTATION", false) && bool("DATA_AGENT_V2_UI_EVENTS", false),

@@ -25,7 +25,13 @@ it("exposes the dashboard shorthand before review and never mutates the full cat
   assert.equal(projectTools(list, { ...ready, reviewed: true })[0], list[0]);
   assert.ok(!projectTools(list.slice(3), ready).some(t => t.name === "execute_code"));
   assert.equal(toolFootprint({ tools: [{ unknown: true }] }), undefined);
-  assert.doesNotMatch(JSON.stringify(toolFootprint({ tools: list, messages: ["private"], headers: ["private"] })), /private|query_execute/);
+  assert.doesNotMatch(JSON.stringify(toolFootprint({ tools: list, messages: ["private"], headers: ["private"] })), /private/);
+  assert.deepEqual(toolFootprint({ tools: list })?.names, list.map(t => t.name));
+  const google = [{ functionDeclarations: list.map(({ name, parameters }) => ({ name, parametersJsonSchema: parameters })) }];
+  const sample = toolFootprint({ tools: google });
+  assert.equal(sample?.count, list.length);
+  assert.equal(sample?.declaration_bytes, Buffer.byteLength(JSON.stringify(google)));
+  assert.deepEqual(sample?.names, list.map(t => t.name));
 });
 
 it("projects group declarations only for the requesting task and measures actual Pi requests", async () => {

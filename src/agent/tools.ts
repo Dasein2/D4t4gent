@@ -13,7 +13,7 @@ import { AppError, isAppError } from "../errors.js";
 import type { ColumnMeta } from "../db/engines/base.js";
 import { cellText } from "../db/engines/base.js";
 import type { DbSession } from "../db/session.js";
-import { analysisTools, recoveryHint } from "./analysis-tools.js";
+import { analysisTools, catalogOverview, OverviewInput, recoveryHint } from "./analysis-tools.js";
 import { analysisWorkflowTools, type AnalysisPlan, type AnalysisPlanInput, type AnalysisReview } from "./analysis-workflow.js";
 import { diagramTools } from "./diagram-tools.js";
 import type { DiagramArtifact, DiagramRequest } from "../artifacts/diagram-types.js";
@@ -25,7 +25,7 @@ import { SkillLoadRequest, type TaskSkills } from "../skills/registry.js";
 const TOOL_TEXT_BUDGET = 12_000;
 const WorkspaceToolInput = WorkspaceQuery.extend({ limit: z.number().int().min(1).max(3).optional() });
 
-export const SOURCE_TOOLS = new Set(["query_execute", "query_explain", "catalog_overview", "catalog_search", "object_describe", "data_profile", "dataset_create", "dataset_list", "dataset_drop", "erd_create"]);
+export const SOURCE_TOOLS = new Set(["query_execute", "query_explain", "data_discover", "catalog_overview", "catalog_search", "object_describe", "data_profile", "dataset_create", "dataset_list", "dataset_drop", "erd_create"]);
 const ANALYSIS_EXECUTION_TOOLS = new Set(["query_execute", "result_compute", "result_transform", "chart_create", "dataset_create", "execute_code"]);
 
 export interface ToolRuntime {
@@ -48,6 +48,7 @@ export interface ToolRuntime {
   invalidateAnalysisReview?(): void;
   createDiagram?(request: DiagramRequest): Promise<DiagramArtifact>;
   science?: boolean;
+  coreTools?: boolean;
   revealGroup?(group: ToolGroup): void;
   executeCode?(callId: string, input: unknown, signal?: AbortSignal): ReturnType<AnalysisRuntime["execute"]>;
   workspaceList?(input: WorkspaceRequest): Promise<Record<string, unknown>>;
@@ -252,9 +253,11 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
         }
         const snapshot = db.snapshot();
         const capabilities = snapshot.capabilities;
+        const task = runtime.coreTools ? runtime.taskStatus() : undefined;
         const targetScope = runtime.targetScope?.();
         const text = [
           `session_id=${snapshot.session_id}`,
+          ...(task ? [`task_id=${runtime.currentTaskId() ?? "none"} status=${task.status ?? "unknown"}`] : []),
           `engine=${snapshot.engine} (${capabilities.engineLabel}) environment=${snapshot.environment} database=${snapshot.database}`,
           ...(targetScope ? [`target_database_or_schema=${targetScope}`] : []),
           `server_version=${capabilities.serverVersion || "unknown"}`,
@@ -272,6 +275,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
         ].join("\n");
         return textOutput(text, {
           session_id: snapshot.session_id,
+          ...(task && { task_id: runtime.currentTaskId(), status: task.status }),
           engine: snapshot.engine,
           ...(targetScope && { target_scope: targetScope }),
           query_timeout: capabilities.queryTimeout,
@@ -286,6 +290,35 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
     },
   });
 
+  const SearchInput = Type.Object({
+    search: Type.Optional(Type.String(runtime.coreTools ? {} : { description: "Substring to match against object or schema name" })),
+    schema: Type.Optional(Type.String(runtime.coreTools ? {} : { description: "Restrict to this schema/database" })),
+    search_columns: Type.Optional(Type.Boolean()),
+    refresh: Type.Optional(Type.Boolean({ description: "Bypass metadata TTL cache" })),
+    kinds: Type.Optional(
+      Type.Array(Type.Union([Type.Literal("table"), Type.Literal("view"), Type.Literal("materialized_view"), Type.Literal("foreign_table"), Type.Literal("sequence")]), {
+        description: "Restrict by relation kind",
+      }),
+    ),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
+  });
+
+  async function searchCatalog(params: Type.Static<typeof SearchInput>) {
+    const objects = await db.catalogSearch({
+      search: params.search,
+      searchColumns: params.search_columns,
+      refresh: params.refresh,
+      schema: params.schema ?? runtime.targetScope?.(),
+      kinds: params.kinds,
+      limit: params.limit ?? 100,
+    });
+    const lines = objects.map(
+      (object) =>
+        `${object.schema}.${object.name} [${object.kind}]${object.rowEstimate !== null && object.rowEstimate !== undefined ? ` ~${object.rowEstimate} rows` : ""}${object.comment ? ` — ${object.comment}` : ""}${(object.rowEstimate ?? 0) > 1_000_000 ? " [LARGE: use selective filters; LIMIT does not cap scans]" : ""}${object.matchedColumns?.length ? " columns=" + object.matchedColumns.map(c => c.name + ":" + c.type + (c.comment ? "(" + c.comment + ")" : "")).join(", ") : ""}`,
+    );
+    return textOutput(clampText(lines.length ? lines.join("\n") : "No matching relations."), { objects });
+  }
+
   const catalogSearch = defineTool({
     name: "catalog_search",
     label: "Search catalog",
@@ -296,39 +329,10 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
       "Start with broad search terms (e.g. 'order', 'customer'); refine with schema when names collide.",
       "Estimated row counts may be stale; they are not exact counts.",
     ],
-    parameters: Type.Object({
-      search: Type.Optional(Type.String({ description: "Substring to match against object or schema name" })),
-      schema: Type.Optional(Type.String({ description: "Restrict to this schema/database" })),
-      search_columns: Type.Optional(Type.Boolean()),
-      refresh: Type.Optional(Type.Boolean({ description: "Bypass metadata TTL cache" })),
-      kinds: Type.Optional(
-        Type.Array(Type.Union([Type.Literal("table"), Type.Literal("view"), Type.Literal("materialized_view"), Type.Literal("foreign_table"), Type.Literal("sequence")]), {
-          description: "Restrict by relation kind",
-        }),
-      ),
-      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
-    }),
+    parameters: SearchInput,
     executionMode: "sequential",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    execute: async (_id, params) => {
-      try {
-        const objects = await db.catalogSearch({
-          search: params.search,
-          searchColumns: params.search_columns,
-          refresh: params.refresh,
-          schema: params.schema ?? runtime.targetScope?.(),
-          kinds: params.kinds as never,
-          limit: params.limit ?? 100,
-        });
-        const lines = objects.map(
-          (object) =>
-            `${object.schema}.${object.name} [${object.kind}]${object.rowEstimate !== null && object.rowEstimate !== undefined ? ` ~${object.rowEstimate} rows` : ""}${object.comment ? ` — ${object.comment}` : ""}${(object.rowEstimate ?? 0) > 1_000_000 ? " [LARGE: use selective filters; LIMIT does not cap scans]" : ""}${object.matchedColumns?.length ? " columns=" + object.matchedColumns.map(c => c.name + ":" + c.type + (c.comment ? "(" + c.comment + ")" : "")).join(", ") : ""}`,
-        );
-        return textOutput(clampText(lines.length ? lines.join("\n") : "No matching relations."), { objects });
-      } catch (error) {
-        return errorOutput(error);
-      }
-    },
+    execute: async (_id, params) => searchCatalog(params),
   });
 
   const objectDescribe = defineTool({
@@ -721,6 +725,29 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
     },
   });
 
+  const dataDiscover = defineTool({
+    name: "data_discover",
+    label: "Discover data sources",
+    description: "Search table names/comments by substring, optionally columns (limit 1–200, default 100). For keys and relationships use mode=overview (limit 1–20, default 12) or objects. Do not mix search filters and overview. Verify inferred joins.",
+    promptSnippet: "Find data sources or inspect a bounded schema overview",
+    parameters: Type.Object({
+      ...SearchInput.properties,
+      mode: Type.Optional(Type.Union([Type.Literal("search"), Type.Literal("overview")])),
+      objects: OverviewInput.properties.objects,
+    }, { additionalProperties: false }),
+    executionMode: "sequential",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    execute: async (_id, { mode, objects, ...params }) => {
+      if (mode === "overview" || objects) {
+        const { schema, limit, ...filters } = params;
+        if (mode === "search" || Object.keys(filters).length || (limit !== undefined && limit > 20))
+          throw new AppError("INVALID_INPUT", "Overview takes only schema, objects and limit (1–20). Use search separately.");
+        return catalogOverview(runtime, { schema, limit, objects });
+      }
+      return searchCatalog(params);
+    },
+  });
+
   const tools: ToolDefinition[] = [
     ...analysisWorkflowTools(runtime),
     ...diagramTools(runtime),
@@ -739,6 +766,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
       },
     }),
     ...analysisTools(runtime),
+    ...(runtime.coreTools ? [dataDiscover] : []),
     sessionInfo,
     catalogSearch,
     objectDescribe,
@@ -818,7 +846,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
   const parallel = new Set(["session_info", "catalog_search", "result_read", "job_get", "job_cancel"]);
   let retryTask: string | undefined, sqlErrors = 0;
   const successful = new Map<string, string>();
-  const tracked = new Set(["query_execute", "result_compute", "result_transform", "result_read", "object_describe", "catalog_search", "catalog_overview"]);
+  const tracked = new Set(["query_execute", "result_compute", "result_transform", "result_read", "object_describe", "catalog_search", "catalog_overview", "data_discover"]);
   const failedLocal = new Set<string>();
   let workerStopped = false;
   const failedPlans = new Set<string>();

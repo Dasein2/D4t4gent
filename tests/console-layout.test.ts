@@ -155,6 +155,20 @@ test("the tool pane follows the active session and ignores stale catalogue respo
   assert.equal(elements.toolScope?.textContent, "服务工具目录");
   pending[2]!.resolve({ tools: [] });
   await history;
+
+  state.session = { status: "ready" };
+  for (const names of [[], ["data_discover"], ["old_session_tool"]]) {
+    const request = runInContext("loadTools()", context);
+    pending.at(-1)!.resolve({
+      tools: [{ name: "data_discover" }, { name: "chart_archive" }],
+      runtime: { core: true, model_last_request: { names, count: names.length, schema_bytes: 12 } },
+    });
+    await request;
+    assert.match(elements.toolList!.innerHTML!, /核心注册 已启用/);
+    const fallback = names.includes("old_session_tool");
+    assert.equal(elements.toolCountSide?.textContent, fallback ? "2" : String(names.length));
+    assert.equal(elements.toolList!.innerHTML!.includes("chart_archive"), fallback);
+  }
 });
 
 function historyHarness() {

@@ -48,12 +48,12 @@ const ReviewInput = z.strictObject({
 });
 export type AnalysisReview = z.infer<typeof ReviewInput>;
 
-const descriptiveGuide = `Descriptive statistics guide
+const descriptiveGuide = (core: boolean) => `Descriptive statistics guide
 Use only the steps relevant to the question. The guide is not a required output format.
 - Establish what one row represents, the population, unit, filters and time window. Check whether the data is complete for that scope, sampled, truncated or already aggregated. A distribution of daily averages describes days, not individual events.
 - Choose statistics by field and question. For numeric distributions consider valid count, missingness, median and relevant quantiles or spread. For categories use counts and shares with a defined denominator. For time series check coverage, missing periods and whether the latest period is complete. For identifiers check uniqueness and duplicates where relevant.
 - Use data_profile for bounded source exploration and result_read(mode="summary") for an overview of saved rows. Summary median is approximate over the first numeric values, distinct counts can be capped, and candidate frequencies may omit the global top categories. Compute a requested percentile or exact Top K directly over the applicable data.
-- Use result_compute for supported aggregations, shares and rates on complete saved results. For custom calculations use result_transform with the saved result as its source and the local table named data. For example, SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount) FROM data computes the median of amount. Query the source when saved data lacks the needed rows, fields, grain or freshness. Avoid paging all rows or repeating an equivalent calculation.
+- ${core ? "Use" : "Use result_compute for supported aggregations, shares and rates on complete saved results. For custom calculations use"} result_transform with the saved result as its source and the local table named data. For example, SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount) FROM data computes the median of amount. Query the source when saved data lacks the needed rows, fields, grain or freshness. Avoid paging all rows or repeating an equivalent calculation.
 - Check material risks, such as JOIN fan-out, denominator coverage or a flagged outlier. Save the values used for the main findings. Review their exact cell refs with analysis_review and write every reviewed ref in full next to its value in the answer, for example res_abc12345#row=0&col=1. A result id without the #row and &col suffix is not a citation. Report the scope and disclose material limitations. A complete saved result can support findings about the saved scope.`;
 
 function reply<T extends Record<string, unknown>>(value: T) {
@@ -77,7 +77,7 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
         const plan = runtime.setAnalysisPlan(input.data);
         const result = reply(plan);
         if (plan.kind === "descriptive" && plan.scope_status === "ready" && !runtime.loadSkill) {
-          result.content.push({ type: "text", text: descriptiveGuide });
+          result.content.push({ type: "text", text: descriptiveGuide(Boolean(runtime.coreTools)) });
         }
         return result;
       },

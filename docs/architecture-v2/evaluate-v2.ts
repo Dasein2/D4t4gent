@@ -452,6 +452,7 @@ const owner = "account/eval";
 const python = app.pythonSandbox;
 const compact = process.argv.includes("--compact-tools");
 const lean = process.argv.includes("--lean-tools");
+const core = process.argv.includes("--core-tools");
 app.measureTools = true;
 let service: AnalysisService | undefined;
 const records: Array<Record<string, unknown>> = [];
@@ -478,6 +479,7 @@ try {
     app.analysisWorkspace = app.analysisSkills = app.presentation = app.uiEvents = v2;
     app.compactTools = v2 && compact;
     app.leanTools = v2 && lean;
+    app.coreTools = v2 && core;
     app.pythonSandbox = v2 && (driver === "model" || process.argv.includes("--science")) ? python : undefined;
     service = await AnalysisService.create(app);
     if (!probed) {
@@ -489,10 +491,11 @@ try {
     for (const scenario of selected) {
     if (!scenario.variants.includes(variant)) continue;
     for (let run = 1; run <= repeat; run++) {
-      const flags = { workspace: v2, skills: v2, presentation: v2, uiEvents: v2, compactTools: app.compactTools, leanTools: app.leanTools, python: false };
+      const flags = { workspace: v2, skills: v2, presentation: v2, uiEvents: v2, compactTools: app.compactTools, leanTools: app.leanTools, coreTools: app.coreTools, python: false };
 
       current = { scenario, variant };
       const session = await service.createSession(config, owner);
+      const registered = session.tools.map(tool => tool.name);
       flags.python = session.effectiveTools.some(tool => tool.name === "execute_code");
       if (scenario.requiresScience && v2 && driver === "reference" && (!app.pythonSandbox?.science || !flags.python)) {
         records.push({ case: scenario.id, variant, run, driver, flags, skipped: "Requires --science and an authorized isolated science runner" });
@@ -604,7 +607,7 @@ try {
         if (scenario.view === "diagram" && !last.surface_id && !(Number(last.diagrams) > 0 && Number(last.artifacts) > 0)) issues.push("diagram_missing");
         const sum = (key: string) => turns.reduce((total, turn) => total + Number(turn[key] ?? 0), 0);
         records.push({
-          case: scenario.id, title: scenario.title, variant, run, driver, flags, goals: scenario.goals, expected: scenario.expected,
+          case: scenario.id, title: scenario.title, variant, run, driver, flags, registered, goals: scenario.goals, expected: scenario.expected,
           status: turns.every(turn => turn.status === "succeeded") ? "succeeded" : "incomplete",
           accuracy: { matched: scenario.oracle.length - missing.length, total: scenario.oracle.length },
           evidence: { claims: scenario.oracle.length, evidenced, coverage: scenario.oracle.length ? evidenced / scenario.oracle.length : null },
@@ -635,9 +638,14 @@ try {
 } finally {
   const summary = variants.map(variant => {
     const rows = records.filter(row => row.variant === variant && !row.skipped) as Array<Record<string, any>>;
+    const first = rows.flatMap(row => row.turns[0]?.tool_footprint?.slice(0, 1) ?? []);
     const rate = (predicate: (row: Record<string, any>) => boolean) => rows.length ? rows.filter(predicate).length / rows.length : null;
     return {
       variant, runs: rows.length, skipped: records.filter(row => row.variant === variant && row.skipped).length,
+      median_registered: midpoint(rows.map(row => row.registered.length)),
+      median_initial_tools: midpoint(first.map(t => t.count)),
+      median_initial_schema_bytes: midpoint(first.map(t => t.schema_bytes)),
+      median_initial_declaration_bytes: midpoint(first.map(t => t.declaration_bytes)),
       completion_rate: rate(row => row.status === "succeeded"),
       accuracy_rate: rate(row => row.accuracy.total === 0 || row.accuracy.matched === row.accuracy.total),
       evidence_coverage: rate(row => row.evidence.coverage === null || row.evidence.coverage === 1),

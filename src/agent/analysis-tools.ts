@@ -31,6 +31,19 @@ function output(value: unknown) {
   };
 }
 
+export const OverviewInput = Type.Object({
+  schema: Type.Optional(Type.String()),
+  limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
+  objects: Type.Optional(Type.Array(Type.Object({
+    name: Type.String({ minLength: 1, maxLength: 256 }),
+    schema: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+  }, { additionalProperties: false }), { minItems: 1, maxItems: 20 })),
+});
+
+export async function catalogOverview(runtime: ToolRuntime, p: Type.Static<typeof OverviewInput>) {
+  return output(await runtime.db.catalogOverview(p.schema ?? runtime.targetScope?.(), p.limit ?? 12, p.objects));
+}
+
 export function analysisTools(runtime: ToolRuntime): ToolDefinition[] {
   const { db } = runtime;
   return [
@@ -52,17 +65,10 @@ export function analysisTools(runtime: ToolRuntime): ToolDefinition[] {
       label: "Catalog overview",
       description:
         "Overview of tables, time columns, primary keys and relationships. Pass objects for relationships among those tables only; otherwise limit bounds the catalog sample. Name matches are hints, not foreign keys. Verify JOIN cardinality before aggregating.",
-      parameters: Type.Object({
-        schema: Type.Optional(Type.String()),
-        limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
-        objects: Type.Optional(Type.Array(Type.Object({
-          name: Type.String({ minLength: 1, maxLength: 256 }),
-          schema: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
-        }, { additionalProperties: false }), { minItems: 1, maxItems: 20 })),
-      }),
+      parameters: OverviewInput,
       executionMode: "parallel",
       annotations,
-      execute: async (_id, p) => output(await db.catalogOverview(p.schema ?? runtime.targetScope?.(), p.limit ?? 12, p.objects)),
+      execute: async (_id, p) => catalogOverview(runtime, p),
     }),
     defineTool({
       name: "result_transform",
@@ -193,7 +199,7 @@ export function recoveryHint(error: unknown): string {
   if (!(error instanceof AppError))
     return "Narrow the request and inspect session capabilities; do not repeat the same failing call.";
   if (error.details?.worker_reason)
-    return "Worker unavailable. Do not retry result_compute or result_transform. Use isolated Python only if available and permitted, otherwise report incomplete.";
+    return "Worker unavailable. Do not retry local SQL calculations. Use isolated Python only if available and permitted, otherwise report incomplete.";
   switch (error.code) {
     case "QUERY_TIMEOUT":
       return "The connection SQL time limit was reached. Do not widen/repeat the scan. Check session_info; if unavailable, stop and request reconnect. Otherwise inspect partition filters/plan or summarize saved evidence. Timeout changes require connection settings, not SQL.";

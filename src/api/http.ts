@@ -345,11 +345,20 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
     res.json(await service.testModel());
   });
 
-  // With no session, this is a discovery catalogue, not the model's effective toolset.
+  // Without a session this is the service catalogue; with one, report both capability and last model projection.
   app.get("/v1/tools", (req, res) => {
     const sessionId = z.string().regex(/^sess_[a-z0-9]+$/).optional().parse(req.query.session_id);
-    const selected = sessionId ? service.getSession(sessionId, ownerOf(req)).effectiveTools : tools;
-    res.json({ tools: selected });
+    const session = sessionId ? service.getSession(sessionId, ownerOf(req)) : undefined;
+    const selected = session ? session.effectiveTools : tools;
+    const lastRequest = session?.listTasks().findLast(task => task.tool_footprint?.length)?.tool_footprint?.at(-1);
+    res.json({ tools: selected, runtime: {
+      service_count: tools.length,
+      session_count: session?.effectiveTools.length ?? null,
+      model_last_request: lastRequest ? { count: lastRequest.count, schema_bytes: lastRequest.schema_bytes,
+        declaration_bytes: lastRequest.declaration_bytes, names: lastRequest.names } : null,
+      core: session ? session.tools.some(t => t.name === "data_discover") : Boolean(config.coreTools), compact: config.compactTools, lean: config.leanTools, skills: config.analysisSkills,
+      python: Boolean(service.sandboxMetrics.available), session_connected: Boolean(session),
+    } });
   });
 
   app.get("/v1/capabilities", (_req, res) => {

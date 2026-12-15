@@ -285,7 +285,7 @@ export function buildMetric(task: TaskRecord | undefined, result: ResultMeta | u
 }
 
 const toolLabels: Record<string, string> = {
-  catalog_search: "查找库表", object_describe: "读取表结构", catalog_overview: "读取目录概览",
+  data_discover: "发现数据", catalog_search: "查找库表", object_describe: "读取表结构", catalog_overview: "读取目录概览",
   data_profile: "样本检查", query_execute: "查询数据", query_explain: "检查查询计划",
   result_read: "读取保存结果", result_compute: "计算保存结果", result_transform: "转换结果",
   analysis_plan: "确定口径", analysis_review: "核对证据", chart_create: "生成图表", erd_create: "生成关系图",

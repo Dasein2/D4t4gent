@@ -41,15 +41,17 @@ export const CHART_SLOT = 10;
 
 /** One service, one loopback model and one HTTP app over a synthetic PGlite source. */
 export async function harness(script: (turn: number, ids: string[], phase: number) => Step | Promise<Step>,
-  flags: { canvases?: boolean; leanTools?: boolean; compactTools?: boolean; uiEvents?: boolean; sandbox?: { manager: SandboxManager; owners?: string[]; science?: boolean }; owner?: string } = {}) {
+  flags: { coreTools?: boolean; presentation?: boolean; canvases?: boolean; leanTools?: boolean; compactTools?: boolean; uiEvents?: boolean; sandbox?: { manager: SandboxManager; owners?: string[]; science?: boolean }; owner?: string } = {}) {
   const app = await testConfig();
-  app.analysisWorkspace = app.presentation = true;
+  app.analysisWorkspace = true;
+  app.presentation = flags.presentation ?? true;
+  app.coreTools = flags.coreTools;
   app.uiEvents = flags.uiEvents ?? true;
   app.compactTools = flags.compactTools;
   app.leanTools = flags.leanTools;
   app.measureTools = true;
   app.persistentCanvases = flags.canvases;
-  const declarations: Array<{ names: string[]; bytes: number }> = [];
+  const declarations: Array<{ system: string; names: string[]; bytes: number }> = [];
   if (flags.sandbox) {
     app.pythonSandbox = { science: flags.sandbox.science, owners: flags.sandbox.owners ?? [callerKey(app.apiToken)], url: "https://runner.fixture",
       token: "t".repeat(43), image: "sha256:" + "f".repeat(64) };
@@ -72,8 +74,10 @@ export async function harness(script: (turn: number, ids: string[], phase: numbe
     try {
     let raw = "";
     for await (const chunk of req) raw += chunk;
-    const tools = (JSON.parse(raw).tools ?? []).map((t: any) => t.function);
-    declarations.push({ names: tools.map((t: any) => t.name), bytes: Buffer.byteLength(JSON.stringify(tools.map((t: any) => t.parameters))) });
+    const payload = JSON.parse(raw);
+    const system = payload.messages.find((m: any) => m.role === "system")?.content ?? "";
+    const tools = (payload.tools ?? []).map((t: any) => t.function);
+    declarations.push({ system, names: tools.map((t: any) => t.name), bytes: Buffer.byteLength(JSON.stringify(tools.map((t: any) => t.parameters))) });
     const step = await script(turn++, ids, phase);
     const call = "name" in step ? step : undefined;
     const delta = call
@@ -109,7 +113,7 @@ export async function harness(script: (turn: number, ids: string[], phase: numbe
     const task = session.submit(goal);
     const events: TaskEvent[] = [];
     live.set(task.id, events);
-    service!.broker.subscribe(task.id, event => {
+    session.watch(task.id, event => {
       events.push(event);
       if (event.type === "dataset_ready") ids.push(event.data.result_id as string);
     });

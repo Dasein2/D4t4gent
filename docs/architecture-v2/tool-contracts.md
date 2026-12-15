@@ -9,9 +9,24 @@
 - verify 只向模型提供 `result_read` 与 `analysis_review`。工具调用时复查父任务的结果、图表范围和资产授权；不调用源工具，仍产生模型调用。recalculate 需要用户在界面确认，禁用本次 SQL 和结构化计算的缓存复用；supported 复核至少引用一个本轮新结果。允许只用已存明细重算，不能据此承诺源数据已刷新。证据不足时保留限制或未完成状态。修改口径走原引用追问草稿，不自动提交。
 - 普通任务开启 `DATA_AGENT_V2_COMPACT_TOOLS=1` 时，Pi 每轮在 context_with_system 按口径状态过滤尚不可执行的 analysis_review、presentation_publish、execute_code 声明。ready 后仅恢复会话原本具备且当前可用的能力。权限和可执行性仍由工具实现检查，不以模型是否看见声明为准。
 
+## Phase 2 核心注册与兼容
+
+`DATA_AGENT_V2_CORE_TOOLS=1` 要求 Workspace 可用，默认关闭。数据库能力筛选后，[注册策略](../../src/agent/tool-profile.ts)产生 Pi 的可执行工具列表。Pi 的工具名、实现、会话目录和系统提示均来自同一列表。精简投影只能从这份列表筛选。授权、只读、预算、恢复和源库暂停仍在执行时检查。
+
+| 旧模型入口 | 核心模式的调用方式 | 保留范围 |
+| --- | --- | --- |
+| `catalog_search`、`catalog_overview` | `data_discover` 默认搜索，`mode="overview"` 或指定 objects 查看关系 | 共用原查询、目标范围、输出裁剪。搜索 1–200，默认 100。概览 1–20，默认 12。指定对象时按对象列表选取，最多 20 个。拒绝混用搜索条件和概览。 |
+| `result_compute` | `result_transform` 对已存结果或快照运行受控本地 SQL | 结构化计算保留在 Analytics SDK、旧模型目录和 HTTP compute 接口。无需 Python。 |
+| `job_get` | `session_info` 提供当前任务 ID、状态和查询预算 | 历史运行见 Workspace。仅取消 SQL 的 `job_cancel` 与取消整个任务语义不同，保留独立操作。 |
+| `snapshot_list`、`chart_list` | `workspace_list` 分页读取 snapshots、artifacts | 快照创建和删除、图表改名和归档仍可按需使用。源库内的 dataset 操作由原能力条件控制。 |
+
+图表、ER 图和分析图解保留原实现，保证未启用 Presentation 的会话仍能生成产物。Skills 的图表示例仍可调用。已移出注册的六个旧入口不能通过工具组重新加载。未开启 CORE 时保留旧入口。
+
+`GET /v1/tools` 无会话时返回基础目录，按需扩展不计入基础数。带 session_id 时返回当前有效目录、注册模式及最近一次可计量请求的声明名称和字节数。普通任务仅保留最后一条，评测开启 measureTools 后逐次保留。历史没有名称、名称已不适用时界面回到会话目录。零条声明与无请求记录分开处理。
+
 ## 7B 工具声明与本地 SDK
 
-- `DATA_AGENT_V2_LEAN_TOOLS=1` 要求启用 Workspace，包含 COMPACT 的口径就绪限制。它只调整提供商收到的声明，不授予额外权限。关闭两项开关可恢复完整目录；verify 任务始终保持两项白名单。
+- `DATA_AGENT_V2_LEAN_TOOLS=1` 要求启用 Workspace，包含 COMPACT 的口径就绪限制。关闭 LEAN 和 COMPACT 可恢复当前注册集合的完整声明。恢复原始注册还需关闭 CORE。verify 任务始终保持两项白名单。
 - Agent 通过现有 `session_info(tool_group="compute"|"visuals"|"management")` 按需请求工具，不带参数仍查会话。计算组也会在已有保存结果或计划就绪时出现。管理组含任务、图表及快照管理。显式组租期为三轮，组内调用续期，下一任务重置。相同任务内最近 48 个成功调用指纹用于提示，不绕过现有授权、缓存或刷新。源库暂停、账户权限和沙箱健康条件优先。
 - 需要视图的就绪计划先提供 `presentation_publish.dashboard` 简写，复核后才展开自定义组件树。完整服务端校验和最终答案验证不变。无须规划的简单查数不必额外加载分组。
 - HTTP 和 Pi 共用 `summarizeSavedResult`、`computeSavedResult` 和 `transformSavedResult`。精简模式下只自动复用完整非业务结果上、单表 data 的简单 count/sum/min/max/avg 查询；按原始 SQL 和 Result ID 建键，走会话 TTL、权限复核及本地 SQL Guard。部分结果、显式重算或其他 SQL 不走该缓存；命中标记 cached 和 cache_age_ms，不等同于数据刷新。

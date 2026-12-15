@@ -7,8 +7,21 @@ export const TOOL_GROUPS = ["compute", "visuals", "management"] as const;
 export type ToolGroup = typeof TOOL_GROUPS[number];
 const compute = new Set(["result_compute", "result_transform"]);
 const visuals = new Set(["analysis_diagram", "erd_create", "chart_create"]);
-const management = new Set(["job_get", "job_cancel", "chart_list", "chart_archive", "chart_revise", "snapshot_create", "snapshot_list", "snapshot_drop"]);
+const edits = new Set(["job_cancel", "chart_archive", "chart_revise", "snapshot_create", "snapshot_drop"]);
+const management = new Set([...edits, "job_get", "chart_list", "snapshot_list"]);
 const readyOnly = new Set(["analysis_review", "presentation_publish", "execute_code"]);
+
+// Retain specialized operations without an equivalent, including source-side datasets.
+const coreRegistration = new Set([
+  "analysis_plan", "analysis_review", "ask_user", "session_info", "data_discover", "object_describe", "data_profile",
+  "query_execute", "query_explain", "result_read", "result_transform", "skill_load", "workspace_list", "execute_code", "presentation_publish",
+  ...visuals, ...edits, "dataset_create", "dataset_list", "dataset_drop",
+]);
+
+export function selectModelTools<T extends { name: string }>(authorized: readonly T[], core: boolean): T[] {
+  return core ? authorized.filter(tool => coreRegistration.has(tool.name)) : [...authorized];
+}
+
 const dashboard = z.toJSONSchema(z.strictObject({ dashboard: Dashboard }), { io: "input" });
 
 /** Explicit groups expire after three idle model turns; implicit capabilities depend on state. */
@@ -58,22 +71,28 @@ export function projectTools<T extends { name: string; parameters: unknown; desc
   });
 }
 
-export const LEAN_GUIDANCE = [
-  "Task-scoped declarations: call only currently offered tools. session_info(tool_group=compute|visuals|management) reveals that group for three idle turns. Request it again only after expiry.",
-  "Saved result or ready plan reveals local compute. For plots use chart_create after saving rows; for diagrams request visuals. A ready chart/report plan reveals dashboard; analysis_review reveals components. An enabled Python runner requires a ready plan. Never add a plan for a simple lookup just to unlock tools.",
-  "Use workspace_list for saved datasets, snapshots, artifacts and runs. Budget is included in tool replies. Request management only for snapshot edits, chart history/edits or explicit job actions."
-].join("\n");
+export function leanGuidance(names: ReadonlySet<string>) {
+  return [
+    "Call only currently offered tools. session_info(tool_group=compute|visuals|management) reveals that group for three idle turns.",
+    "Saved results or a ready plan reveal local compute. For plots use chart_create after saving rows. Request visuals for diagrams.",
+    names.has("presentation_publish") && "A ready chart/report plan reveals dashboard. Review first for custom components.",
+    names.has("execute_code") && "Python requires a ready plan.",
+    "Never add a plan for a simple lookup just to unlock tools. Budget is included in tool replies. Request management for snapshot edits, chart edits or explicit job actions."
+  ].filter(Boolean).join("\n");
+}
 
-export interface ToolFootprint { count: number; schema_bytes: number; declaration_bytes: number; output_limit?: number }
-/** Only aggregate sizes, never request headers, message text, argument values or credentials. */
+export interface ToolFootprint { count: number; schema_bytes: number; declaration_bytes: number; names?: string[]; output_limit?: number }
+/** Only tool declaration metadata and aggregate sizes; never request headers, messages, arguments or credentials. */
 export function toolFootprint(payload: unknown): ToolFootprint | undefined {
   if (!payload || typeof payload !== "object") return;
   const request = payload as Record<string, unknown>;
   if (request.tools !== undefined && !Array.isArray(request.tools)) return;
   const tools = request.tools ?? [];
-  const schemas = tools.map(item => item?.function?.parameters ?? item?.parameters ?? item?.input_schema);
+  const declarations = tools.flatMap(item => Array.isArray(item?.functionDeclarations) ? item.functionDeclarations : [item]);
+  const schemas = declarations.map(item => item?.function?.parameters ?? item?.parameters ?? item?.input_schema ?? item?.parametersJsonSchema);
   if (schemas.some(value => !value)) return;
+  const names = declarations.map(item => item?.function?.name ?? item?.name).filter((name): name is string => typeof name === "string");
   const limit = request.max_tokens ?? request.max_completion_tokens ?? request.max_output_tokens;
-  return { count: tools.length, schema_bytes: Buffer.byteLength(JSON.stringify(schemas)),
-    declaration_bytes: Buffer.byteLength(JSON.stringify(tools)), ...(typeof limit === "number" && { output_limit: limit }) };
+  return { count: declarations.length, schema_bytes: Buffer.byteLength(JSON.stringify(schemas)),
+    declaration_bytes: Buffer.byteLength(JSON.stringify(tools)), names, ...(typeof limit === "number" && { output_limit: limit }) };
 }

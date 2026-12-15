@@ -388,10 +388,16 @@ it("serves scoped business documents and projects only the active revision into 
     assert.equal(first.status, "succeeded", JSON.stringify(first.error));
     const latest = () => requests.at(-1).messages.map(textContent).join("\n");
     assert.equal(latest().split(oldText).length - 1, 1);
-    const liveTools = (await request(`/v1/tools?session_id=${session.id}`, 200)).tools;
+    const live = await request(`/v1/tools?session_id=${session.id}`, 200);
+    const liveTools = live.tools;
     const liveNames = liveTools.map((t: any) => t.name).sort();
-    const catalogue = (await request("/v1/tools", 200)).tools;
+    const catalogueResponse = (await request("/v1/tools", 200));
+    const catalogue = catalogueResponse.tools;
     assert.equal(catalogue.length, 27);
+    assert.equal(catalogueResponse.runtime.service_count, 27);
+    assert.equal(catalogueResponse.runtime.model_last_request, null);
+    assert.equal(live.runtime.model_last_request.count, requests.at(-1).tools.length);
+    assert.deepEqual(live.runtime.model_last_request.names, requests.at(-1).tools.map((t: any) => t.function.name));
     assert.ok(catalogue.every((tool: { name: string }) => !tool.name.startsWith("business_")));
     assert.deepEqual(liveNames, catalogue.map((t: any) => t.name).filter((name: string) => !name.startsWith("dataset_")).sort());
     assert.deepEqual(requests.at(-1).tools.map((t: any) => t.function.name).sort(), liveNames);

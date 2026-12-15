@@ -9,7 +9,8 @@
 | `DATA_AGENT_V2_WORKSPACE` | 无 | 不声明 `workspace_list`，`/v1/sessions/:id/workspace` 返回 409 |
 | `DATA_AGENT_V2_SKILLS` | 无 | 使用旧提示词指南 |
 | `DATA_AGENT_V2_COMPACT_TOOLS` | 口径就绪前延迟声明 | LEAN 同时关闭时恢复普通完整声明 |
-| `DATA_AGENT_V2_LEAN_TOOLS` | Workspace；包含 COMPACT 行为 | 回到 COMPACT 或完整声明，不移除旧工具 |
+| `DATA_AGENT_V2_LEAN_TOOLS` | Workspace；包含 COMPACT 行为 | 回到当前注册集合的 COMPACT 或完整声明 |
+| `DATA_AGENT_V2_CORE_TOOLS` | Workspace，默认关闭，可独立于 LEAN 启用 | 恢复旧注册入口，保留当前声明策略和 HTTP 数据 |
 | `DATA_AGENT_V2_SCIENCE` | Workspace、EXECUTE_CODE、白名单与已验收的科学镜像；runner 设 SANDBOX_SCIENCE=1 | 不声明科学 SDK 和附件能力；切回轻量环境还须恢复匹配的镜像与固定 ID |
 | `DATA_AGENT_V2_PRESENTATION` | 工作空间；`npm run build` | 不声明 `presentation_publish`，读取端点返回 409 |
 | `DATA_AGENT_V2_UI_EVENTS` | 工作空间和展示 | 不发布新事件，交互端点返回 409，回到每任务一份完成态快照 |
@@ -59,7 +60,8 @@
 
 ## 回滚
 
-- 工具回退：关闭 LEAN_TOOLS 与 COMPACT_TOOLS，再重启。科学计算回退：先停发新任务、排空或取消作业，关闭 EXECUTE_CODE 和 SCIENCE 并重启。若要恢复原轻量运行器，按 [隔离运行手册](../../sandbox/README.md) 恢复配套镜像、ID 和配置并重新验收。保留 Workspace 时历史附件可继续按权限下载。
+- 工具回退时先关闭 CORE_TOOLS，重启并重连会话。在授权源可用的普通会话检查 `/v1/tools?session_id=…` 中 core 为 false，catalog_search 与 result_compute 恢复。若还需关闭每轮精简，同时关闭 LEAN_TOOLS 与 COMPACT_TOOLS。无需清理历史或数据。
+- 科学计算回退时先停发新任务、排空或取消作业，关闭 EXECUTE_CODE 和 SCIENCE 并重启。若要恢复原轻量运行器，按 [隔离运行手册](../../sandbox/README.md) 恢复配套镜像、ID 和配置并重新验收。保留 Workspace 时历史附件可继续按权限下载。
 - 完整回退再依次关闭 UI_EVENTS、PRESENTATION、SKILLS、WORKSPACE。备份保留执行批次和历史，不清理旧结果。
 - 二进制回退前确认目标版本能读取已保存的 `view` 和 `revision`；不能时按上面的 404 行为接受。
 - 先在独立数据目录用备份验证，再恢复生产目录。

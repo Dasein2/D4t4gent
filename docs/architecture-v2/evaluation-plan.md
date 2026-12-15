@@ -2,6 +2,19 @@
 
 用三层证据做新旧架构对照。第一层是冻结真值/安全回归，第二层是脚本化 Pi provider + PGlite，第三层是固定真实模型 + 同一份合成数据。第一、二层适合作为回归，第三层用于评估 Agent 自行选路、真实 token 和响应时间。真实环境的资源与浏览器首绘各自独立量化。
 
+## 2026-12-15 核心注册与动态声明的独立对照
+
+运行 `node --import tsx docs/architecture-v2/evaluate-v2.ts --driver reference --variant v2 --output .tmp/full.json`。其余三组分别追加下表开关并指定不同输出路径。四组均使用同一合成 PostgreSQL 数据、Pi 回环、Workspace、Skills、Presentation 和 UI 事件，无源侧可写 Workspace，未启用 Python。每条记录保存注册名称，汇总按场景取首任务首次请求的中位数。
+
+| 追加参数 | Pi 注册 | 首轮声明 | 参数 Schema B | 含包装声明 B | 通过 / 跳过 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 无 | 27 | 27 | 22,719 | 32,721 | 11 / 1 |
+| `--lean-tools` | 27 | 12 | 6,012 | 10,065 | 11 / 1 |
+| `--core-tools` | 22 | 22 | 20,489 | 29,239 | 11 / 1 |
+| `--lean-tools --core-tools` | 22 | 11 | 5,906 | 9,677 | 11 / 1 |
+
+已执行场景的完成、真值与证据覆盖均为 100%，工具调用中位数为 4，源 SELECT 中位数为 1。每组多数据集科学计算因未使用隔离 runner 跳过。[核心专项](../../tests/core-tools.test.ts)另测数据发现、会话重连回滚、组租期、SQL 与旧 HTTP 计算结果、图表和快照。参考驱动指定调用顺序，不能推断真实模型选路、Token、缓存费用和生产延迟。推广前按同一矩阵运行授权真实模型，记录失败样本。
+
 ## Phase 7B 真实模型小样本
 
 同一 Pi 渠道 deepseek-v4.1-flash-1017，medium，输出上限 4096，16 轮、20 次查询预算、180 秒。两组都是 v2，均启用 Workspace、Skills、Presentation 和 UI_EVENTS，未运行 Python。对照组不开工具精简，实验组只加 --lean-tools。先前未固定输出上限的探测和联调不计入下表。只使用合成 PGlite 数据。

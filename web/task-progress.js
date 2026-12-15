@@ -2,7 +2,7 @@ import { formatActivityDuration } from "./task-activity.js";
 
 const terminal = new Set(["succeeded", "failed", "cancelled", "incomplete", "submission_failed"]);
 const labels = { succeeded: "分析完成", failed: "分析失败", cancelled: "已取消", incomplete: "分析未完成", submission_failed: "任务未提交成功" };
-const discovery = new Set(["session_info", "catalog_search", "catalog_overview", "object_describe", "data_profile"]);
+const discovery = new Set(["session_info", "data_discover", "catalog_search", "catalog_overview", "object_describe", "data_profile"]);
 const local = new Set(["result_read", "result_compute", "result_transform", "snapshot_list"]);
 export function toolProgressLabel(tool) {
   if (discovery.has(tool)) return "正在了解相关数据";

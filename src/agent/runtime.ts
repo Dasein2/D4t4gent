@@ -26,7 +26,7 @@ import type { DiagramArtifact, DiagramRequest } from "../artifacts/diagram-types
 import { buildSystemPrompt } from "./prompts.js";
 import { localTools, missingDelivery, type Deliveries } from "./completion.js";
 import { modelTool } from "./model-schema.js";
-import { LEAN_GUIDANCE, projectTools, toolFootprint, ToolLeases, type ToolFootprint, type ToolGroup } from "./tool-profile.js";
+import { leanGuidance, selectModelTools, projectTools, toolFootprint, ToolLeases, type ToolFootprint, type ToolGroup } from "./tool-profile.js";
 import { createDatabaseTools, selectTools, toolCatalog, SOURCE_TOOLS, type ToolInfo, type ToolRuntime } from "./tools.js";
 import { EventBroker, type TaskEvent } from "./events.js";
 import type { ModelHandle } from "./model.js";
@@ -297,6 +297,7 @@ export class AnalysisSession {
           return taskSkills.load(callId, input);
         } : undefined,
         science: python?.science,
+        coreTools: Boolean(app.coreTools && options.workspaceList),
         revealGroup: app.leanTools && options.workspaceList ? group => {
           if (sessionRef.current?.status !== "running") throw new AppError("NO_ACTIVE_TASK", "Missing active task");
           analysis.requestedGroups.grant(group, analysis.turns);
@@ -321,7 +322,9 @@ export class AnalysisSession {
       };
       const caps = db.capabilitiesView;
       const customTools = selectTools(createDatabaseTools(toolRuntime), caps);
-      tools = toolCatalog(customTools);
+      const modelTools = selectModelTools(customTools, Boolean(toolRuntime.coreTools));
+      const modelNames = new Set(modelTools.map(tool => tool.name));
+      tools = toolCatalog(modelTools);
       const settingsManager = SettingsManager.inMemory({ compaction: { enabled: true } });
       const resourceLoader = new DefaultResourceLoader({
         cwd,
@@ -332,15 +335,18 @@ export class AnalysisSession {
         noPromptTemplates: true,
         noThemes: true,
         noContextFiles: true,
-        systemPrompt: buildSystemPrompt(caps, app.budgets, new Set(customTools.map((tool) => tool.name)))
+        systemPrompt: buildSystemPrompt(caps, app.budgets, modelNames)
           + (skills ? "\n\n" + skills.prompt : "")
-          + (toolRuntime.revealGroup ? "\n" + LEAN_GUIDANCE : app.compactTools ? "\nOnly tools currently declared are callable. A ready analysis_plan reveals enabled review, Python and presentation tools. Do not plan a simple lookup just to unlock tools." : ""),
+          + (toolRuntime.revealGroup ? "\n" + leanGuidance(modelNames) : app.compactTools ? "\nOnly tools currently declared are callable. A ready analysis_plan reveals enabled review, Python and presentation tools. Do not plan a simple lookup just to unlock tools." : ""),
         extensionFactories: [(pi) => {
-          if (app.measureTools) pi.on("before_provider_request", event => {
+          pi.on("before_provider_request", event => {
             const task = sessionRef.current;
             if (task?.status !== "running") return;
             const footprint = toolFootprint(event.payload);
-            if (footprint) (task.tool_footprint ??= []).push(footprint);
+            if (footprint) {
+              if (app.measureTools) (task.tool_footprint ??= []).push(footprint);
+              else task.tool_footprint = [footprint];
+            }
           });
           // Pi snapshots executable tools for a prompt. Also filter the provider's
           // declarations on every turn; the tool wrapper blocks stale/in-flight calls.
@@ -390,9 +396,9 @@ export class AnalysisSession {
         settingsManager,
         resourceLoader,
         noTools: "builtin",
-        tools: customTools.map(tool => tool.name),
+        tools: [...modelNames],
         excludeTools: ["mcp__*"],
-        customTools,
+        customTools: modelTools,
       });
       session = created.session;
     } catch (error) {

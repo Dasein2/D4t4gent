@@ -3516,17 +3516,27 @@ async function loadTools() {
   $("toolDetail").textContent = "";
   try {
     const path = activeId ? "/v1/tools?session_id=" + encodeURIComponent(activeId) : "/v1/tools";
-    const { tools } = await api(path);
+    const { tools, runtime } = await api(path);
     if (requestId !== toolRequestId) return;
     state.tools = tools;
-    $("toolCount").textContent = String(tools.length);
-    $("toolCountSide").textContent = String(tools.length);
-    $("toolList").innerHTML = tools.map((tool) =>
+    const actualNames = runtime?.model_last_request?.names;
+    const showRequest = activeId && Array.isArray(actualNames) && actualNames.length === runtime.model_last_request.count
+      && actualNames.every(name => tools.some(tool => tool.name === name));
+    const displayed = showRequest ? tools.filter(tool => actualNames.includes(tool.name)) : tools;
+    const countLabel = showRequest ? `${runtime.model_last_request.count}（最近一次请求）` : String(displayed.length);
+    $("toolCount").textContent = countLabel;
+    $("toolCountSide").textContent = String(displayed.length);
+    const runtimeSummary = runtime ? '<section class="hint" style="grid-column:1/-1;margin-bottom:12px;padding:12px;border:1px solid var(--border);border-radius:8px">' +
+      '<b>工具实际状态</b><div style="margin-top:6px">基础目录 ' + runtime.service_count + ' · 会话可用 ' + (runtime.session_count ?? '未连接') +
+      ' · 最近一次模型请求 ' + (runtime.model_last_request ? runtime.model_last_request.count + ' 个工具 / Schema ' + runtime.model_last_request.schema_bytes + ' B' : '尚无请求记录') +
+      '<br>核心注册 ' + (runtime.core ? '已启用' : '关闭') + ' · 精简模式 ' + (runtime.compact || runtime.lean ? '已启用' : '关闭') + ' · Skills ' + (runtime.skills ? '已启用' : '关闭') + ' · Python Sandbox ' + (runtime.python ? '可用' : '未启用') +
+      '<br><small>' + (showRequest ? '下方列出最近一次模型请求声明的工具，参数详情取自会话目录。' : activeId ? '下方列出当前会话可用的工具。' : '基础目录不含按会话启用的扩展工具。') + '</small></div></section>' : '';
+    $("toolList").innerHTML = runtimeSummary + displayed.map((tool) =>
       '<div class="chan-row" data-tool="' + escapeHtml(tool.name) + '">' +
         '<span class="id">' + escapeHtml(tool.name) + "</span>" +
         (tool.readOnly ? "" : '<span class="tag" style="color:var(--warn)">写</span>') +
       "</div>").join("");
-    renderToolDetail(tools[0]);
+    renderToolDetail(displayed[0]);
   } catch (error) {
     if (requestId !== toolRequestId) return;
     $("toolList").textContent = error.message;
@@ -3535,7 +3545,7 @@ async function loadTools() {
 }
 
 function renderToolDetail(tool) {
-  if (!tool) { $("toolDetail").innerHTML = '<div class="hint">这个服务没有注册工具。</div>'; return; }
+  if (!tool) { $("toolDetail").innerHTML = '<div class="hint">当前列表中没有工具。</div>'; return; }
   $("toolList").querySelectorAll("[data-tool]").forEach((row) =>
     row.classList.toggle("active", row.dataset.tool === tool.name));
   const params = tool.parameters || [];
