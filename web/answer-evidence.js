@@ -37,7 +37,7 @@ export function renderAnswer(node, source, { renderMarkdown, renderView, status 
   if (parts.answer) {
     const prose = document.createElement("div"); prose.className = "answer-prose";
     prose.innerHTML = renderMarkdown(parts.answer);
-    // The opening line is the conclusion; supporting prose keeps the body size.
+    // Preserve the opening paragraph marker independently of the answer's typography.
     const lead = prose.querySelector("p");
     if (lead) lead.classList.add("answer-lead");
     node.append(prose);

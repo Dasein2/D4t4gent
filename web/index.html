@@ -259,13 +259,32 @@
   .msg.assistant .body { font-size: var(--text-body); line-height: 1.72; overflow-x: auto; }
   .msg.assistant .body p { margin: 0 0 10px; max-width: var(--reading); }
   .msg.assistant .body p:last-child { margin-bottom: 0; }
-  /* The first paragraph is the conclusion: one step above the supporting copy. */
-  .msg.assistant .body .answer-lead { color: var(--text); font-size: calc(var(--text-body) + 1px); line-height: 1.66; font-weight: 600; }
-  .msg.assistant .body h3, .msg.assistant .body h4, .msg.assistant .body h5 { margin: 18px 0 7px; font-weight: 650; }
+  /* Match streamed and saved prose. The opening paragraph can be the entire answer. */
+  .msg.assistant :is(.answer-prose, .task-process-body > .text) {
+    --answer-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    --text-body: 16px;
+    --reading: 42em;
+  }
+  .msg.assistant :is(.answer-prose, .task-process-body > .text) > :is(p, ul, ol) {
+    font: 400 var(--text-body)/1.8 var(--answer-font);
+    color: color-mix(in srgb, var(--text) 35%, var(--text-secondary));
+    text-wrap: pretty;
+    line-break: strict;
+  }
+  .msg.assistant :is(.answer-prose, .task-process-body > .text) > :is(p, ul, ol) :is(strong, .cited-value) {
+    color: var(--text);
+    font-weight: 550;
+  }
+  .msg.assistant .body :is(h3, h4, h5, h6) {
+    margin: 18px 0 7px;
+    font-family: var(--answer-font, inherit);
+    font-size: var(--text-body);
+    font-weight: 600;
+    line-height: 1.5;
+  }
   .msg.assistant .body h3 { font-size: var(--text-title); line-height: 1.4; letter-spacing: -.015em; }
-  .msg.assistant .body h4 { font-size: 16px; line-height: 1.45; }
-  .msg.assistant .body h5 { font-size: var(--text-body); }
-  .msg.assistant .body h3:first-child, .msg.assistant .body h4:first-child { margin-top: 0; }
+  .msg.assistant .body h4 { font-size: calc(var(--text-body) + 1px); line-height: 1.45; }
+  .msg.assistant .body :is(h3, h4, h5, h6):first-child { margin-top: 0; }
   .msg.assistant .body ul, .msg.assistant .body ol { margin: 6px 0 12px; padding-left: 20px; max-width: var(--reading); }
   .msg.assistant .body li { margin: 3px 0; }
   /* A wide result table scrolls inside its own frame; the conversation never pans sideways. */

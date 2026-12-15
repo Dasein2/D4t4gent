@@ -225,3 +225,11 @@ test("the answer's opening paragraph is marked as the conclusion", async () => {
   assert.match(source, /const lead = prose\.querySelector\("p"\)/);
   assert.match(source, /lead\.classList\.add\("answer-lead"\)/);
 });
+
+test("streamed and saved answer prose share regular weight, with emphasis reserved for inline content", async () => {
+  const html = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
+  const css = html.slice(html.indexOf("<style>"), html.indexOf("</style>"));
+  assert.match(css, /:is\(\.answer-prose, \.task-process-body > \.text\) > :is\(p, ul, ol\)\s*\{[^}]*font:\s*400\b/);
+  assert.doesNotMatch(css, /\.answer-lead\s*\{[^}]*font(?:-weight)?:\s*(?:bold|[5-9]00)/);
+  assert.match(css, /:is\(strong, \.cited-value\)\s*\{[^}]*font-weight:\s*550/);
+});
