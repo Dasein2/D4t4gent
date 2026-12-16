@@ -19,7 +19,7 @@ import { toolCatalog } from "../agent/tools.js";
 import { ClarificationAnswer } from "../agent/clarification.js";
 import { z } from "zod";
 import { ResultOperation } from "../analysis/operations.js";
-import { WorkspaceQuery } from "../analysis/workspace.js";
+import { resultTrendEligible, WorkspaceQuery } from "../analysis/workspace.js";
 import { BusinessContextDraft, BusinessContextIds, BusinessContextImport } from "../business-context/types.js";
 import { contextSummary } from "../business-context/store.js";
 import { GlossaryDraft, GlossaryMatchRequest } from "../glossary/types.js";
@@ -761,14 +761,19 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
   app.get("/v1/results/:id", async (req, res) => {
     const offset = intParam(req.query.offset, 0, 0, 10_000_000, "offset");
     const limit = intParam(req.query.limit, 50, 1, 1_000, "limit");
-    const page = await service.readResult(req.params.id, ownerOf(req), offset, limit);
+    const owner = ownerOf(req);
+    const page = await service.readResult(req.params.id, owner, offset, limit);
     if (typeof req.query.columns === "string") {
       const names = req.query.columns.split(","); if (names.length > 100) throw new AppError("INVALID_INPUT", "At most 100 projected columns");
       const indexes = names.map(name => { const found = page.columns.map((c,i) => c.name === name ? i : -1).filter(i => i >= 0); if (found.length !== 1) throw new AppError("INVALID_INPUT", `Column ${name} is missing or ambiguous`); return found[0]!; });
       page.columns = indexes.map(i => page.columns[i]!); page.rows = page.rows.map(r => indexes.map(i => r[i]));
     }
     const meta = await service.results.get(req.params.id);
-    res.json({ ...page, sessionId: meta?.sessionId, label: meta?.label, durationMs: meta?.durationMs, bytes: meta?.bytes, timezone: meta?.timezone, warnings: meta?.warnings, lineage: meta?.lineage, lineage_v2: meta?.lineage_v2, privacy: meta?.privacy });
+    const trend_eligible = !!meta && meta.id === req.params.id && page.id === meta.id && page.rowCount === meta.rowCount
+      && page.createdAt === meta.createdAt && page.truncated === "none" && !page.synthetic
+      && (page.offset !== 0 || page.nextOffset !== null || page.rows.length === page.rowCount)
+      && await resultTrendEligible(service, owner, meta);
+    res.json({ ...page, trend_eligible, sessionId: meta?.sessionId, label: meta?.label, durationMs: meta?.durationMs, bytes: meta?.bytes, timezone: meta?.timezone, warnings: meta?.warnings, lineage: meta?.lineage, lineage_v2: meta?.lineage_v2, privacy: meta?.privacy });
   });
 
   // Streaming keeps a large export to one pass over the file instead of paging from the start.

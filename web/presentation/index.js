@@ -3,14 +3,15 @@ import { Catalog, MessageProcessor, STRICT_VALIDATION } from "@a2ui/web_core";
 import { ChildListSchema, CreateSurfaceMessageSchema, UpdateDataModelMessageSchema } from "@a2ui/web_core/v1_0";
 import { html, nothing } from "lit";
 import { z } from "zod3";
-import { draw } from "./plots.js";
+import { createPlot, invalidateFilters, cancelFilters } from "./plots.js";
 import { project } from "./whatif.js";
 import { applies, controls, controlValues, fieldOf, groupedView, measureText, predicate, savedView } from "./state.js";
 import { selector } from "./selector.js";
+import "./trend.js";
 import styles from "./style.css" with { type: "text" };
 
 const layouts = ["Row", "Column", "Grid", "Card", "Tabs"];
-const leaves = ["Text", "Metric", "EvidenceLink", "DataTable", "Select", "Slider", "DateRange", "Artifact", "ECharts", "VegaLite", "Mermaid", "WhatIf"];
+const leaves = ["Text", "Metric", "EvidenceLink", "DataTable", "Select", "Slider", "DateRange", "Artifact", "ECharts", "VegaLite", "Mermaid", "WhatIf", "Trend"];
 const plots = ["ECharts", "VegaLite", "Mermaid"];
 const switchable = ["bar", "line"];
 const modes = [
@@ -21,6 +22,12 @@ const modes = [
 const contexts = new WeakMap();
 const value = cell => cell === null ? "空值" : String(cell);
 const token = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+
+function displayKind(state, node) {
+  const matches = item => item?.action === "restyle" && item.component_id === node.id;
+  const pending = state.queue.findLast(matches) ?? (matches(state.pending) ? state.pending : null);
+  return pending?.kind ?? node.kind ?? node.mark;
+}
 
 /**
  * Send queued interactions one at a time, each on the revision the previous reply confirmed. A
@@ -128,13 +135,15 @@ class Panel extends A2uiLitElement {
     const chosen = filters.get(filter.id);
     const matches = data.rows.flatMap((row, i) => chosen === undefined || row[dimension] === chosen ? [i] : []);
     const single = chosen !== undefined && matches.length === 1;
-    const pending = [...this.state.queue].reverse().find(item => item.action === "restyle") ?? this.state.pending;
-    const chartKind = pending?.action === "restyle" ? pending.kind : plot.kind;
+    const chartKind = displayKind(this.state, plot);
     const mode = this.showTable ? "table" : chartKind;
     const change = kind => {
       this.showTable = kind === "table";
       this.requestUpdate();
-      if (!this.showTable && kind !== chartKind) this.send({ action: "restyle", component_id: plot.id, kind }, true);
+      if (!this.showTable && kind !== chartKind) {
+        this.send({ action: "restyle", component_id: plot.id, kind }, true);
+        this.querySelector("d4-echarts")?.requestUpdate();
+      }
     };
     return html`<div class="view-head">
       <div class="readout" aria-live="polite">
@@ -150,8 +159,8 @@ class Panel extends A2uiLitElement {
               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${path}/></svg>${name}</button>`)}
       </div>
     </div>
-    <div ?hidden=${this.showTable}>${this.renderNode(children[0])}</div>
-    <div ?hidden=${!this.showTable}>${this.renderNode(children[1])}</div>
+    <div class="view-body" ?hidden=${this.showTable}>${this.renderNode(children[0])}</div>
+    <div class="view-body" ?hidden=${!this.showTable}>${this.renderNode(children[1])}</div>
     <div class="view-hint" role="status">
       ${chosen === undefined ? "共 " + data.rows.length + " 行" : "已选 " + value(chosen) + " · " + matches.length + " 行"}
       <span>${this.showTable ? "点击单元格查看证据" : "点击数据点查看证据"}</span>
@@ -165,10 +174,7 @@ class Panel extends A2uiLitElement {
       if (current === chosen && c.component === "Select") return;
       if (chosen === undefined) this.state.filters.delete(c.id); else this.state.filters.set(c.id, chosen);
       if (c.component === "Select") this.requestUpdate();
-      for (const panel of this.state.host.querySelectorAll("[data-filterable]")) {
-        panel.page = 0;
-        panel.requestUpdate();
-      }
+      invalidateFilters(this.state, c);
       this.send(chosen === undefined ? { action: "clear", component_id: c.id } : { action: "filter", component_id: c.id, value: chosen });
     };
     const title = c.label || c.field;
@@ -215,6 +221,13 @@ class Panel extends A2uiLitElement {
     if (layouts.includes(c.component)) return this.layout(c);
     if (c.component === "Text") return html`<strong>${c.label}</strong>`;
     if (c.component === "Artifact") return html`<div class="artifact"></div>`;
+    if (c.component === "Trend") return html`
+      <d4-trend-view .node=${c} .data=${data} .selection=${this.state.filters.get(c.id)}
+        .openRef=${openRef} .onSelect=${value => {
+          this.state.filters.set(c.id, value);
+          this.send({ action: "filter", component_id: c.id, value }, !!this.state.actions.canvasStyle);
+          this.requestUpdate();
+        }}></d4-trend-view>`;
     if (controls.includes(c.component)) {
       const targets = this.state.group ? [] : this.state.nodes.filter(n =>
         (plots.includes(n.component) || n.component === "DataTable") && applies(c, { id: n.result_id }))
@@ -247,12 +260,13 @@ class Panel extends A2uiLitElement {
     const rows = data.rows.flatMap((row, i) => this.state.actions.matchesRow?.(data.id, row) !== false && filters.every(filter => filter(row))
       ? [{ cells: indexes.map(j => row[j]), i }] : []);
     this.points = rows;
-    if (!rows.length) return html`<p role="status">当前筛选没有匹配数据</p>`;
-    const start = this.page * 10;
-    const kind = c.kind ?? c.mark;
     const figure = plots.includes(c.component);
+    if (!rows.length && !figure) return html`<p role="status">当前筛选没有匹配数据</p>`;
+    const start = this.page * 10;
+    const kind = displayKind(this.state, c);
     const grouped = this.state.group;
-    return html`${figure ? html`<div class="plot" role="img" aria-label=${c.label || c.fields.join(" · ")}></div>`
+    return html`${figure ? html`<div class="plot" ?hidden=${!rows.length} role="img" aria-label=${c.label || c.fields.join(" · ")}></div>
+        ${!rows.length ? html`<p class="empty-plot" role="status">当前筛选没有匹配数据</p>` : nothing}`
       : html`<div class="scroll"><table><thead><tr>${c.fields.map((f, i) => html`<th scope="col">${c.column_labels?.[i] || f}</th>`)}</tr></thead>
         <tbody>${rows.slice(start, start + 10).map(({ cells, i }) => html`<tr>${cells.map((v, k) =>
           html`<td><button title="查看证据" @click=${() => openRef(ref(i, indexes[k]), "", [grouped && k === 1 && value(cells[0]), c.column_labels?.[k] || c.fields[k]].filter(Boolean).join(" · "))}>${grouped && k === 1 ? measureText(v) : value(v)}</button></td>`)}</tr>`)}</tbody></table></div>`}
@@ -260,7 +274,10 @@ class Panel extends A2uiLitElement {
       ${grouped ? nothing : html`<button @click=${() => openResult(data.id)}>原始结果 ↗</button>
       <span aria-live="polite">${rows.length} / ${data.rows.length} 行</span>`}
       ${!grouped && figure && switchable.includes(kind) && this.state.actions.interact ? html`
-        <button @click=${() => this.send({ action: "restyle", component_id: c.id, kind: kind === "bar" ? "line" : "bar" }, true)}>切换为${kind === "bar" ? "折线" : "柱状"}</button>` : nothing}
+        <button @click=${() => {
+          this.send({ action: "restyle", component_id: c.id, kind: kind === "bar" ? "line" : "bar" }, true);
+          this.requestUpdate();
+        }}>切换为${kind === "bar" ? "折线" : "柱状"}</button>` : nothing}
       ${c.component === "DataTable" && rows.length > 10 ? html`
         <button ?disabled=${!start} @click=${() => { this.page--; this.requestUpdate(); }}>上一页</button>
         ${this.page + 1} / ${Math.ceil(rows.length / 10)}
@@ -283,16 +300,22 @@ class Panel extends A2uiLitElement {
     if (c.component === "Artifact") {
       const artifact = this.state.artifacts.find(item => item.id === c.artifact_id);
       const holder = this.querySelector(".artifact");
-      if (!holder.firstChild && artifact) holder.append(this.state.actions.buildChartCard(artifact, { animate: false }));
+      if (holder && !holder.firstChild && artifact) holder.append(this.state.actions.buildChartCard(artifact, { animate: false }));
     }
     if (!plots.includes(c.component)) return;
-    this.cleanup?.();
     const plot = this.querySelector(".plot");
-    if (plot) this.cleanup = draw(plot, c, this.points, this.state);
+    if (this.graph?.element !== plot) {
+      this.graph?.dispose();
+      this.graph = plot ? createPlot(plot, this.state) : undefined;
+    }
+    const kind = displayKind(this.state, c);
+    const visual = kind && kind !== (c.kind ?? c.mark) ? { ...c, [c.kind ? "kind" : "mark"]: kind } : c;
+    this.graph?.update(visual, this.points);
   }
 
   disconnectedCallback() {
-    this.cleanup?.();
+    this.graph?.dispose();
+    this.graph = undefined;
     super.disconnectedCallback();
   }
 }
@@ -308,11 +331,23 @@ const catalog = new Catalog("d4t4gent:analysis-v1", "1.0", [...layouts, ...leave
 }));
 
 customElements.define("d4-analysis", class extends HTMLElement {
-  disconnectedCallback() { clearTimeout(contexts.get(this.surfaceState?.root)?.timer); this.processor?.dispose(); }
+  disconnectedCallback() { dispose(this); }
 });
 
+export async function flushView(host) {
+  const current = contexts.get(host.surfaceState?.root);
+  if (!current) return false;
+  await flush(current);
+  if (!current.status.hidden) current.status.scrollIntoView({ block: "nearest" });
+  return host.isConnected && current.status.hidden && contexts.get(host.surfaceState?.root) === current;
+}
+
 function dispose(host) {
-  clearTimeout(contexts.get(host.surfaceState?.root)?.timer);
+  const state = contexts.get(host.surfaceState?.root);
+  if (state) {
+    clearTimeout(state.timer);
+    cancelFilters(state);
+  }
   host.processor?.dispose();
   host.processor = undefined;
   host.surfaceState = undefined;
@@ -407,12 +442,13 @@ export async function mount(host, id, payload, actions) {
   const captionEl = document.createElement("span");
   captionEl.className = "scope note";
   captionEl.textContent = caption(snapshot, nodes, group);
-  if (group) {
+  const trend = nodes.find(n => n.component === "Trend");
+  if (group || trend) {
     const result = document.createElement("button");
     result.type = "button";
     result.className = "source-result";
     result.textContent = "原始结果 ↗";
-    result.onclick = () => actions.openResult(group.table.result_id);
+    result.onclick = () => actions.openResult((trend || group.table).result_id);
     bar.append(result);
   }
   if (actions.followUp && snapshot.status === "published") {
@@ -431,10 +467,14 @@ export async function mount(host, id, payload, actions) {
       actions.followUp({
         revision: current.revision,
         title: current.nodes.find(n => n.component === "Text" && n.label)?.label ||
-          current.nodes.find(n => n.children && n.label)?.label,
-        filters: current.nodes.filter(n => current.filters.has(n.id)).map(n => ({
-          label: n.label || n.field, type: n.component, value: current.filters.get(n.id),
-        })),
+          current.nodes.find(n => (n.children || n.component === "Trend") && n.label)?.label,
+        filters: current.nodes.filter(n => current.filters.has(n.id)).map(n => {
+          const value = current.filters.get(n.id);
+          if (n.component !== "Trend") return { label: n.label || n.field, type: n.component, value };
+          const split = n.groups[value.split];
+          const field = value.focus ? split?.fields[value.focus - 1] : n.measure_label || n.fields[1];
+          return { label: [split?.label, field].filter(Boolean).join(" · "), type: "Trend", value };
+        }),
         scenarios: current.nodes.filter(n => current.scenarios.has(n.id)).map(n => ({
           label: n.label || n.field, percent: current.scenarios.get(n.id),
         })),
@@ -456,7 +496,7 @@ export async function mount(host, id, payload, actions) {
   if (snapshot.status === "published" && actions.onResultLabels && host.surfaceState?.root === root) {
     const labels = new Map();
     for (const node of nodes) {
-      if (node.component !== "DataTable" || labels.has(node.result_id)) continue;
+      if (!["DataTable", "Trend"].includes(node.component) || labels.has(node.result_id)) continue;
       const title = node.label?.trim() || group?.summary.label;
       if (title) labels.set(node.result_id, title);
     }

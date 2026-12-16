@@ -18,15 +18,19 @@ export function businessTrendOption({ days, comparison, index, type, zoom, anima
 }
 
 export function createBusinessReports({ api, ensureEcharts, openRef }) {
-  async function render(host, id) {
+  async function render(host, id, { signal } = {}) {
     if ([...host.querySelectorAll("[data-business-result]")].some(n => n.dataset.businessResult === id)) return;
     const card = el("section", undefined, "business-report");
     card.dataset.businessResult = id;
     card.append(el("p", "正在读取已保存的分析结果…", "muted"));
     // Put the result before the transcript/activity; the chat stays available for follow-ups.
     host.prepend(card);
-    try { mount(card, await api(`/v1/results/${encodeURIComponent(id)}/business-report`)); }
-    catch (error) { card.replaceChildren(el("p", `无法读取结果：${error.message}`)); }
+    try {
+      const report = await api(`/v1/results/${encodeURIComponent(id)}/business-report`, { signal });
+      if (!signal?.aborted) mount(card, report);
+    } catch (error) {
+      if (!signal?.aborted) card.replaceChildren(el("p", `无法读取结果：${error.message}`));
+    }
   }
 
   function mount(card, report) {

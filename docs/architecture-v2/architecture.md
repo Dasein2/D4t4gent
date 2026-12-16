@@ -1,5 +1,11 @@
 # D4t4gent 2.0 — 目标架构
 
+## 可视化决策和交互状态
+
+普通图表的 `type=auto` 与未指定 `kind` 的分组面板共用 [seriesPlan](../../src/presentation/decision.ts)。运行时在完成授权并检查数据后决定折线或柱状，保存确定的图型，旧快照按已存规格恢复。是否需要分项、指标能否相加、是否要模拟仍须由任务语义或用户选择确定。普通图表、轻量回答和生成式视图继续兼容。
+
+日趋势的 [纯计算模块](../../src/presentation/trend-model.ts) 同时用于服务端校验与浏览器联动。对话通过 V2 发布协议保存状态，手动探索仅复用已授权结果。两者共用同一个 [Lit 组件](../../web/presentation/trend.js)，不执行模型代码。交互时不重查源库。数据范围、核对方式和回滚边界见 [展示协议](presentation-protocol.md#可圈选的日趋势) 和 [迁移说明](migration-plan.md#日趋势兼容范围)。
+
 保留 Express、Pi SDK、服务端原生 Web 模块与数据网关。使用项目自有、可恢复的分析工作空间承接 ResultStore、Sandbox 与展示。实现顺序和关停行为见 [migration-plan.md](migration-plan.md)。现有入口见 [current-state.md](current-state.md)。
 
 ```mermaid

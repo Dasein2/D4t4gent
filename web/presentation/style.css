@@ -4,7 +4,7 @@ d4-analysis {
   --link:var(--focus,#2563eb); --quiet:var(--muted,#52637a); overflow-wrap:anywhere;
   container-type:inline-size; font-variant-numeric:tabular-nums;
   &:has(.grouped-view) { border:1px solid var(--border);border-radius:14px;background:var(--panel);padding:clamp(12px,2vw,20px) clamp(12px,2vw,20px) 10px }
-  & a2ui-surface, & :is(d4-card,d4-grid,d4-row,d4-column,d4-text,d4-tabs,d4-metric,d4-datatable,d4-evidencelink,d4-echarts,d4-vegalite,d4-mermaid,d4-select,d4-daterange,d4-slider,d4-artifact,d4-whatif) { display:block;min-width:0;max-width:100% }
+  & a2ui-surface, & :is(d4-card,d4-grid,d4-row,d4-column,d4-text,d4-tabs,d4-metric,d4-datatable,d4-evidencelink,d4-echarts,d4-vegalite,d4-mermaid,d4-select,d4-daterange,d4-slider,d4-artifact,d4-whatif,d4-trend) { display:block;min-width:0;max-width:100% }
   & .scope, & .foot, & small { font-size:12px;color:var(--quiet) }
   & .note { display:block;margin-bottom:10px }
   & .bar { display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:4px;padding-top:9px;margin-top:8px;border-top:1px solid var(--border);font-size:13px }
@@ -43,6 +43,7 @@ d4-analysis {
   & .foot button:first-child { margin-right:auto }
   & .plot img { display:block;max-width:100%;max-height:520px;margin:auto }
   & .plot { min-height:140px }
+  & .empty-plot { display:grid;place-items:center;min-height:280px;color:var(--quiet);margin:0 }
   & .choices, & .dates, & .foot { overflow-wrap:anywhere }
   & .grouped-view { display:grid;grid-template-columns:minmax(0,1fr);gap:16px }
   .msg.assistant .body & .grouped-view > h3 { font-size:17px;line-height:1.45;margin:0;font-weight:650 }
@@ -71,7 +72,7 @@ d4-analysis {
   & .matches button[aria-pressed=true] { background:var(--accent-soft);color:var(--link);border-color:transparent }
   & .matches button[aria-pressed=true]::after { content:"✓";margin-left:auto }
   & .view-head, & .view-hint { justify-content:space-between }
-  & .readout { font-weight:600;font-size:14px }
+  & .readout { font-weight:600;font-size:14px;min-height:34px }
   & .readout button { font-size:16px;font-weight:650;padding:2px 5px }
   & .modes { display:inline-flex;gap:2px;background:var(--panel-2);padding:3px;border-radius:9px }
   & .modes button { font-size:13px;color:var(--quiet);min-height:30px;gap:4px;padding:3px 9px;border:0 }
@@ -82,7 +83,11 @@ d4-analysis {
   & .original .Row { gap:4px }
   & .original .Row > d4-metric { flex:0 1 auto }
   & .original .source-cell { font-size:13px;min-height:28px;padding:2px 5px;color:var(--text-secondary) }
-  & .grouped-view .scroll table { font-family:var(--font);font-size:13px;margin:10px 0 }
+  & .grouped-view .view-body { min-height:var(--plot-height,280px) }
+  & .grouped-view d4-datatable { display:grid;grid-template-rows:minmax(0,1fr) auto;height:var(--plot-height,280px) }
+  & .grouped-view .scroll { scrollbar-width:thin;overscroll-behavior:contain }
+  & .grouped-view .scroll table { font-family:var(--font);font-size:13px;margin:0 }
+  & .grouped-view th { position:sticky;top:0;z-index:1;background:var(--panel-2) }
   & .grouped-view .scroll :is(td,th):last-child { text-align:right }
   & .grouped-view .scroll button { color:var(--text);padding:2px 0;min-height:30px }
   @container (max-width: 510px) {

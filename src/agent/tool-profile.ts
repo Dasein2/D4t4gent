@@ -65,7 +65,7 @@ export function projectTools<T extends { name: string; parameters: unknown; desc
   }).map(tool => {
     if (state.lean && !state.reviewed && tool.name === "presentation_publish") {
       // Only the grouped shorthand is legal before a review. Do not weaken the tool validator.
-      return { ...tool, parameters: dashboard, description: "Grouped dashboard: complete result, one row per group. Cite selected zero-based rows. Includes evidence review. For a custom view call analysis_review first to load the full component schema." };
+      return { ...tool, parameters: dashboard, description: "Grouped dashboard: complete result, one row per group. Omit kind for automatic selection. Optional trend for additive daily totals and brushable breakdowns. Cite selected zero-based rows. Includes evidence review. For a custom view call analysis_review first to load the full component schema." };
     }
     return tool;
   });

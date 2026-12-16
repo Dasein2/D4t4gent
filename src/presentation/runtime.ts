@@ -2,12 +2,15 @@ import { createHash } from "node:crypto";
 import type { CreateSurfaceMessage, UpdateDataModelMessage } from "@a2ui/web_core/v1_0";
 import type { TaskRecord } from "../agent/runtime.js";
 import { checkAnalysisAnswer, type AnalysisReview } from "../agent/analysis-workflow.js";
+import type { Artifact } from "../artifacts/types.js";
 import { AppError } from "../errors.js";
 import { A2UIAdapter } from "./adapter.js";
 import type { Binding, DataBindingResolver } from "./bindings.js";
 import { isoDay } from "./bindings.js";
 import type { FilterValue, InteractionRequest, PresentationView } from "./interaction.js";
-import { dashboardSpec, type Dashboard, CONTROLS, parseSpec, requireUI, type Bound, type Component, type PresentationSpec, type WhatIf } from "./spec.js";
+import { dashboardSpec, type Dashboard, CONTROLS, parseSpec, requireUI, type Bound, type Component, type Control, type PresentationSpec, type Trend, type WhatIf } from "./spec.js";
+import { validateTrendSelection } from "./trend.js";
+import { seriesPlan } from "./decision.js";
 
 export interface SavedPresentation {
   surface_id: string;
@@ -47,20 +50,34 @@ export class PresentationRuntime {
   private adapter = new A2UIAdapter();
   constructor(private resolver: DataBindingResolver) {}
 
-  private async compile(owner: string, task: TaskRecord, input: unknown) {
+  private async compile(owner: string, task: TaskRecord, input: unknown, autoDimension?: string) {
     const { analysis_review: review, analysis_plan: plan } = task;
     if (!review || plan?.scope_status !== "ready") {
       throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Review the saved data before composing a presentation");
     }
     const { spec, bound, ids } = parseSpec(input);
-    const { tables, artifacts, sources } = await this.resolver.resolve(owner, task.session_id, review, ids, bound);
+    const data = await this.resolver.resolve(owner, task.session_id, review, ids, bound);
+    // Pick once, before hashing. Historical reads and user restyles always use their saved choice.
+    if (autoDimension) {
+      const table = data.tables[0]!;
+      const index = table.fields.indexOf(autoDimension);
+      const chart = bound.find(c => c.component === "ECharts");
+      if (chart) chart.kind = seriesPlan(table.rows.map(row => row[index])).kind;
+    }
+    return { ...this.materialize(owner, task, spec, data), bound, ...data };
+  }
+
+  private materialize(owner: string, task: TaskRecord, spec: PresentationSpec, { tables, artifacts }: { tables: Binding[]; artifacts: Artifact[] }) {
     const surface_id = "ui_" + task.id;
     const message = this.adapter.compile(surface_id, spec, { tables, artifacts });
-    if (Buffer.byteLength(JSON.stringify(message)) > 600 * 1024) {
+    const encoded = JSON.stringify(message);
+    if (Buffer.byteLength(encoded) > 600 * 1024) {
       throw new AppError("INVALID_INPUT", "Presentation response exceeds 600 KiB");
     }
-    const digest = createHash("sha256").update(JSON.stringify([owner, task.session_id, plan, review, message])).digest("hex");
-    return { surface_id, spec, digest, message, tables, sources };
+    // Preserve the stored digest of [owner, session, plan, review, message] without serializing rows twice.
+    const prefix = JSON.stringify([owner, task.session_id, task.analysis_plan, task.analysis_review]).slice(0, -1);
+    const digest = createHash("sha256").update(prefix).update(",").update(encoded).update("]").digest("hex");
+    return { surface_id, spec, digest, message };
   }
 
   private snapshot(status: "preview" | "published", saved: SavedPresentation, base: number,
@@ -78,7 +95,8 @@ export class PresentationRuntime {
     if (prior && (prior.status !== "supported" || prior.limitations.length || prior.refs.some(ref => !review.refs.includes(ref)))) {
       throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Use version:1 and components to preserve the current review and limitations.");
     }
-    const { staged, tables } = await this.prepare(owner, { ...task, analysis_review: review }, dashboardSpec(input));
+    const { staged, tables } = await this.prepare(owner, { ...task, analysis_review: review }, dashboardSpec(input),
+      undefined, input.kind || input.trend ? undefined : input.dimension);
     const table = tables[0]!;
     const pairs = [...new Set(input.rows)].map((row, i) => {
       const category = String(table.rows[row]![table.fields.indexOf(input.dimension)]);
@@ -96,20 +114,25 @@ export class PresentationRuntime {
     return (await this.prepare(owner, task, spec, previous)).staged;
   }
 
-  private async prepare(owner: string, task: TaskRecord, spec: unknown, previous?: SavedPresentation) {
+  private async prepare(owner: string, task: TaskRecord, spec: unknown, previous?: SavedPresentation, autoDimension?: string) {
     if (task.status !== "running") throw new AppError("NO_ACTIVE_TASK", "A running task is required");
-    const compiled = await this.compile(owner, task, spec);
+    const compiled = await this.compile(owner, task, spec, autoDimension);
     const before = new Set(previous?.spec.components.flatMap(c => "result_id" in c ? [c.result_id] : []) ?? []);
     const added = compiled.sources.filter(source => !before.has(source.id));
     const change: PresentationChange = added.some(source => source.computed) ? "analysis" : added.length ? "data" : "visual";
-    const patch = previous ? this.adapter.patch(compiled.surface_id, previous.spec, compiled.spec) : undefined;
-    const saved = { surface_id: compiled.surface_id, revision: (previous?.revision ?? 0) + 1, spec: compiled.spec, digest: compiled.digest };
+    // Matching result IDs do not prove that previously delivered cells or artifacts are unchanged.
+    // A node-only patch is safe only if the current projection reproduces the exact base message.
+    let patch = previous?.surface_id === compiled.surface_id
+      ? this.adapter.patch(compiled.surface_id, previous.spec, compiled.spec) : undefined;
+    if (patch && previous && this.materialize(owner, task, previous.spec, compiled).digest !== previous.digest) patch = undefined;
+    const saved = { surface_id: compiled.surface_id, revision: (previous?.revision ?? 0) + 1, spec: compiled.spec, digest: compiled.digest,
+      ...(compiled.trend && { view: { filters: { root: compiled.trend.initial }, scenarios: {} } }) };
     const staged: StagedPresentation = { saved, message: compiled.message, change, patch, base_revision: previous?.revision ?? 0 };
     return { staged, tables: compiled.tables };
   }
 
-  /** The confirmed view of a finished task, recompiled and re-authorized at read time. */
-  async read(owner: string, task: TaskRecord, saved?: SavedPresentation): Promise<PresentationSnapshot> {
+  /** Recheck authorization and the original evidence before either reading or changing a published view. */
+  private async published(owner: string, task: TaskRecord, saved?: SavedPresentation) {
     if (!saved || !Number.isInteger(saved.revision) || saved.revision < 1 || task.surface_id !== saved.surface_id
       || task.status !== "succeeded" || !task.answer
       || !checkAnalysisAnswer(task.analysis_plan, task.analysis_review, task.answer).ok) {
@@ -119,10 +142,15 @@ export class PresentationRuntime {
     if (current.digest !== saved.digest || current.surface_id !== task.surface_id) {
       throw new AppError("RESULT_FAILED", "Presentation evidence changed");
     }
-    return this.snapshot("published", saved, 0, [current.message], "visual", task.analysis_review!);
+    return { saved, current };
   }
 
-  /** The staged view of a running task. It shows reviewed cells only and is never the final answer. */
+  async read(owner: string, task: TaskRecord, saved?: SavedPresentation): Promise<PresentationSnapshot> {
+    const published = await this.published(owner, task, saved);
+    return this.snapshot("published", published.saved, 0, [published.current.message], "visual", task.analysis_review!);
+  }
+
+  /** A running task's proposed view includes authorized data anchored by reviewed cells. */
   async preview(owner: string, task: TaskRecord, saved: SavedPresentation): Promise<PresentationSnapshot> {
     if (task.status !== "running" || !Number.isInteger(saved.revision) || saved.revision < 1) {
       throw new AppError("TASK_NOT_FOUND", "No staged presentation for this task");
@@ -139,13 +167,12 @@ export class PresentationRuntime {
    * from the same saved results, so an interaction never queries the source or calls the model.
    */
   async interact(owner: string, task: TaskRecord, saved: SavedPresentation, request: InteractionRequest) {
-    if (task.status !== "succeeded" || task.surface_id !== saved.surface_id || !Number.isInteger(saved.revision) || saved.revision < 1) {
-      throw new AppError("TASK_NOT_FOUND", "No published presentation for this task");
-    }
-    const { spec, bound } = parseSpec(saved.spec);
+    const { current } = await this.published(owner, task, saved);
+    const { spec, bound } = current;
     const view = normalizeView(saved.view, bound);
-    let next = spec;
+    let next: Pick<typeof current, "spec" | "message" | "digest"> = current;
     if (request.action === "restyle") {
+      requireUI(request.kind === "bar" || request.kind === "line", "Only bar and line figures can be switched");
       const index = spec.components.findIndex(c => c.id === request.component_id);
       const node = spec.components[index];
       let switched: Component;
@@ -153,20 +180,23 @@ export class PresentationRuntime {
       else if (node?.component === "VegaLite" && (node.mark === "bar" || node.mark === "line")) switched = { ...node, mark: request.kind };
       else throw new AppError("INVALID_INPUT", "Only bar and line figures can be switched");
       requireUI(JSON.stringify(switched) !== JSON.stringify(node), "The figure already uses that type");
-      next = { ...spec, components: spec.components.with(index, switched) };
-    }
-    const compiled = await this.compile(owner, task, next);
-    if (request.action === "filter") {
-      const control = bound.find((c): c is Extract<Bound, { component: "Select" | "Slider" | "DateRange" }> =>
-        c.id === request.component_id && CONTROLS.includes(c.component));
-      requireUI(control, "Only Select, Slider and DateRange controls hold a filter");
-      validateFilter(control.component, compiled.tables.find(table => table.id === control.result_id)!, control.field, request.value);
+      // Bar and line share their binding rules. Reuse only this request's verified projection.
+      const updated = parseSpec({ ...spec, components: spec.components.with(index, switched) });
+      next = this.materialize(owner, task, updated.spec, current);
+    } else if (request.action === "filter") {
+      const control = bound.find((c): c is Control | Trend => c.id === request.component_id && CONTROLS.includes(c.component));
+      requireUI(control, "Only Select, Slider, DateRange and Trend controls hold a filter");
+      const table = current.tables.find(table => table.id === control.result_id)!;
+      if (control.component === "Trend") validateTrendSelection(control, table, request.value, current.trend);
+      else validateFilter(control.component, table, control.field, request.value);
       view.filters[control.id] = request.value;
     } else if (request.action === "clear") {
       if (request.component_id) {
         requireUI(view.filters[request.component_id] !== undefined, "That control has no saved filter");
         delete view.filters[request.component_id];
       } else view.filters = {};
+      // A trend always displays a period. Keep that period in the trusted follow-up after reset.
+      if (current.trend) view.filters.root = current.trend.initial;
     } else if (request.action === "simulate") {
       const scenario = bound.find((c): c is WhatIf => c.id === request.component_id && c.component === "WhatIf");
       requireUI(scenario, "Only a WhatIf control holds a scenario");
@@ -175,9 +205,9 @@ export class PresentationRuntime {
     }
     const revision = saved.revision + 1;
     const restyle = request.action === "restyle";
-    const patch = restyle ? this.adapter.patch(saved.surface_id, saved.spec, next) : undefined;
-    const nextSaved: SavedPresentation = { surface_id: saved.surface_id, revision, spec: next, digest: compiled.digest, view };
-    const messages = restyle ? patch ?? [compiled.message] : [];
+    const patch = restyle ? this.adapter.patch(saved.surface_id, spec, next.spec) : undefined;
+    const nextSaved: SavedPresentation = { surface_id: saved.surface_id, revision, spec: next.spec, digest: next.digest, view };
+    const messages = restyle ? patch ?? [next.message] : [];
     return { saved: nextSaved, snapshot: this.snapshot("published", nextSaved, saved.revision, messages, "visual", task.analysis_review!) };
   }
 }
@@ -193,20 +223,20 @@ function normalizeView(view: PresentationView | undefined, bound: Bound[]): Pres
 }
 
 function validateFilter(component: "Select" | "Slider" | "DateRange", table: Binding, field: string, value: FilterValue): void {
-  const column = table.rows.map(row => row[table.fields.indexOf(field)]);
+  const index = table.fields.indexOf(field);
   if (component === "Select") {
-    requireUI(column.some(cell => cell === value), "The filter value is not in the saved data");
+    requireUI(table.rows.some(row => row[index] === value), "The filter value is not in the saved data");
   } else if (component === "Slider") {
     requireUI(typeof value === "number" || (typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value)), "A slider filter needs a number");
-    const numbers = column.map(Number);
+    const numbers = table.rows.map(row => Number(row[index]));
     const bound = Number(value);
     requireUI(Number.isFinite(bound) && bound >= Math.min(...numbers) && bound <= Math.max(...numbers), "The slider value is outside the saved data");
   } else {
-    requireUI(value !== null && typeof value === "object" && !Array.isArray(value), "A date filter needs a start and an end date");
+    requireUI(value !== null && typeof value === "object" && !Array.isArray(value) && !("split" in value), "A date filter needs a start and an end date");
     const { start, end } = value;
     requireUI(start !== undefined || end !== undefined, "Provide a start or an end date");
     requireUI((start ?? end!) <= (end ?? start!), "The start date is after the end date");
-    const days = column.map(cell => isoDay(cell));
+    const days = table.rows.map(row => isoDay(row[index]));
     const first = days.reduce((a, b) => a < b ? a : b), last = days.reduce((a, b) => a > b ? a : b);
     requireUI((!start || (start >= first && start <= last)) && (!end || (end >= first && end <= last)), "The date is outside the saved data");
   }

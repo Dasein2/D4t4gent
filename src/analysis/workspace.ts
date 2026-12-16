@@ -18,6 +18,15 @@ export type WorkspaceQuery = z.infer<typeof WorkspaceQuery>;
 type Section = NonNullable<WorkspaceQuery["section"]>;
 type AssetVersion = NonNullable<ResultMeta["sourceAsset"]>;
 type Entry = { id: string; created_at: string; [key: string]: unknown };
+const MAX_LINEAGE_RESULTS = 64;
+
+function sessionAsset(history: HistoryStore, shared: SharedAssets | undefined, sessionId: string, ownerKey: string) {
+  const { snapshot } = history.getSession(sessionId, ownerKey);
+  if (typeof snapshot.assetRef !== "string" || !snapshot.assetRef.startsWith("shared:")) return undefined;
+  if (!shared) throw new AppError("ASSET_ACCESS_REVOKED", "The shared connection is unavailable");
+  const ref = snapshot.assetRef;
+  return { ref, version: shared.versionFor(ownerKey, ref.slice(7)) };
+}
 
 function relatedResults(results: ReadonlyMap<string, ResultMeta>, root: string, asset?: AssetVersion): ResultMeta[] | undefined {
   const visited = new Set<string>();
@@ -27,7 +36,7 @@ function relatedResults(results: ReadonlyMap<string, ResultMeta>, root: string, 
     if (path.has(id)) return false;
     if (visited.has(id)) return true;
     const meta = results.get(id);
-    if (!meta || ordered.length >= 64) return false;
+    if (!meta || ordered.length >= MAX_LINEAGE_RESULTS) return false;
     ordered.push(meta);
     path.add(id);
     const parents = parentResultIds(meta);
@@ -46,6 +55,41 @@ function relatedResults(results: ReadonlyMap<string, ResultMeta>, root: string, 
 export async function assertWorkspaceResult(store: ResultStore, sessionId: string, id: string, asset?: AssetVersion) {
   const results = new Map((await store.listBySession(sessionId)).map(meta => [meta.id, meta]));
   if (!relatedResults(results, id, asset)) throw new AppError("RESULT_NOT_FOUND", "The saved result is unavailable for workspace reuse");
+}
+
+/**
+ * Optional eligibility for exploring an existing result, independent of permission to read its page.
+ * Reuse the page metadata and load only its ancestors, avoiding a catalog scan on every page request.
+ */
+export async function resultTrendEligible(
+  { history, results, sharedAssets }: { history: HistoryStore; results: ResultStore; sharedAssets?: SharedAssets },
+  ownerKey: string, root: ResultMeta,
+): Promise<boolean> {
+  try {
+    if (!Number.isInteger(root.rowCount) || root.rowCount < 2 || root.rowCount > 500 || root.columns.length < 2) return false;
+    const asset = sessionAsset(history, sharedAssets, root.sessionId, ownerKey);
+    const nodes = new Map([[root.id, root]]);
+    for (const meta of nodes.values()) {
+      if (meta.truncated !== "none" || meta.error || meta.synthetic || meta.business) return false;
+      const parents = parentResultIds(meta);
+      if (meta.lineage_v2 && (meta.lineage_v2.version !== 2 || !parents.length)) return false;
+      if (meta.lineage && !parents.includes(meta.lineage.parent_result_id)) return false;
+      for (const id of parents) {
+        if (nodes.has(id)) continue;
+        if (nodes.size >= MAX_LINEAGE_RESULTS) return false;
+        const parent = await results.get(id);
+        if (!parent || parent.id !== id || parent.sessionId !== root.sessionId) return false;
+        nodes.set(id, parent);
+      }
+    }
+    if (!relatedResults(nodes, root.id, asset)) return false;
+    if (nodes.size === 1) return true;
+    const current = sessionAsset(history, sharedAssets, root.sessionId, ownerKey);
+    return current?.ref === asset?.ref && current?.version === asset?.version;
+  } catch {
+    // Revoked access or unresolvable lineage disables this action without changing saved-page semantics.
+    return false;
+  }
 }
 
 function dataset(meta: ResultMeta, lineage: ResultMeta[]) {
@@ -82,11 +126,7 @@ export class AnalysisWorkspace {
   ) {}
 
   private asset(sessionId: string, ownerKey: string): AssetVersion | undefined {
-    const { snapshot } = this.history.getSession(sessionId, ownerKey);
-    if (typeof snapshot.assetRef !== "string" || !snapshot.assetRef.startsWith("shared:")) return undefined;
-    if (!this.shared) throw new AppError("ASSET_ACCESS_REVOKED", "The shared connection is unavailable");
-    const ref = snapshot.assetRef;
-    return { ref, version: this.shared.versionFor(ownerKey, ref.slice(7)) };
+    return sessionAsset(this.history, this.shared, sessionId, ownerKey);
   }
 
   async authorizedLineages(sessionId: string, ownerKey: string, ids: string[]) {

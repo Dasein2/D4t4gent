@@ -1130,7 +1130,7 @@ import { createProcessRenderer } from "/task-tools.js";
 import { createExplorer } from "/explore.js";
 import { initWorkbench } from "/workbench.js";
 import { initRailResize } from "/rail-resize.js";
-import { createCharts } from "/charts.js";
+import { createCharts, createHistoryFigures } from "/charts.js";
 import { createDiagramViewer } from "/diagrams.js";
 import { createBusinessReports } from "/business-report.js";
 import { initAssets, sessionTitle } from "/assets.js";
@@ -1185,7 +1185,7 @@ const { downloadFile, artifactTable, buildChartCard, renderArtifactInto, ensureE
   api, state, authHeaders, escapeHtml, cellToString, openRef, refreshContext: () => workbench.refreshContext(),
   openLineage: artifact => diagrams.generate({ kind: "lineage", target: { type: "chart", id: artifact.id } }, artifact.session_id),
 });
-const exploreResult = createExplorer({ api, downloadFile, refreshContext: () => workbench.refreshContext() });
+const exploreResult = createExplorer({ api, downloadFile, openRef, refreshContext: () => workbench.refreshContext() });
 const renderBusinessReport = createBusinessReports({ api, openRef, ensureEcharts });
 let presentationModule;
 /**
@@ -1193,7 +1193,7 @@ let presentationModule;
  * it finishes. `payload` carries the validated A2UI messages of a live event; without it the
  * re-authorized snapshot is fetched. A mounted preview is promoted, never left stale.
  */
-async function showPresentation(host, task, payload = null) {
+async function showPresentation(host, task, payload = null, signal) {
   if (!task.surface_id || !["running", "succeeded"].includes(task.status)) return;
   const existing = host.querySelector("d4-analysis");
   if (existing?.surfaceState && !payload && (task.status !== "succeeded" || existing.surfaceState.status === "published")) return;
@@ -1204,19 +1204,20 @@ async function showPresentation(host, task, payload = null) {
   }
   try {
     presentationModule ??= import("/presentation/index.js");
-    const { mount } = await presentationModule;
+    const [{ mount, flushView }, events] = await Promise.all([presentationModule, viewEvents]);
+    const canSave = task.status === "succeeded" && events;
     if (!holder.isConnected) return;
     const path = "/v1/tasks/" + encodeURIComponent(task.id);
     await mount(holder, task.surface_id, payload, {
       openRef, openResult, ensureEcharts, buildChartCard,
-      fetch: () => api(path + "/presentation"),
+      fetch: () => api(path + "/presentation", { signal }),
       // Only a confirmed view persists interactions; a staged preview stays read-only.
-      interact: task.status === "succeeded" ? body => api(path + "/interaction", { method: "POST", body }) : undefined,
+      interact: canSave ? body => api(path + "/interaction", { method: "POST", body }) : undefined,
       apply: next => showPresentation(host, task, next),
       onResultLabels: labels => { if (holder.isConnected) workbench.setViewLabels(task.id, labels); },
-      followUp: task.status === "succeeded" ? view => draftViewFollowUp(task, view) : undefined,
+      followUp: canSave ? view => draftViewFollowUp(task, view) : undefined,
     });
-    canvases.attach(holder, task);
+    if (holder.isConnected) canvases.attach(holder, task, flushView);
   } catch {
     holder.processor?.dispose();
     holder.surfaceState = undefined;
@@ -1236,7 +1237,7 @@ function viewSummary(view, question) {
   const describe = value => value && typeof value === "object"
     ? [value.start || "不限", value.end || "不限"].join(" 至 ") : String(value ?? "空值");
   return [view.title || question || "分析视图",
-    ...view.filters.map(f => f.label + (f.type === "Slider" ? " ≥ " : "为") + describe(f.value)),
+    ...view.filters.map(f => f.label + (f.type === "Slider" ? " ≥ " : f.type === "Trend" ? " · " : "为") + describe(f.value)),
     ...view.scenarios.map(s => s.label + " 模拟 " + s.percent + "%")].join(" · ");
 }
 function draftViewFollowUp(task, view) {
@@ -3739,7 +3740,10 @@ $("btnSteer").onclick = async () => {
 
 // The header badge was dropped with the modern shell; writing to it (or to any stale id) used to
 // throw "Cannot set properties of null" and mask the real panel status. Keep a liveness probe only.
-api("/healthz").then(h => { if(h.features?.canvases) canvases.enable(); }).catch(() => {});
+const viewEvents = api("/healthz").then(h => {
+  if (h.features?.canvases) canvases.enable();
+  return Boolean(h.features?.ui_events);
+}).catch(() => false);
 
 $("token").addEventListener("change", () => { saveToken(); void initProfiles(); void loadHistory(); void loadModel(); void loadTools(); });
 
@@ -4223,6 +4227,8 @@ function setAnalysisStatus(text, error = false) {
 }
 
 function clearTranscript() {
+  state.historyFigures?.dispose();
+  state.historyFigures = null;
   latestTurn.reset();
   state.turns = [];
   $("titleError").hidden = true;
@@ -4303,7 +4309,12 @@ function showSession(session, tasks) {
   state.hasConversation = tasks.length > 0 || Boolean(session.current_task_id);
   const answers = new Map(tasks.map(task => [task.id, task.answer]));
   let latestAnswer;
-  const pendingFigures = [];
+  function deferFigure(...args) {
+    state.historyFigures ??= createHistoryFigures($("messages"), () => {
+      if (!session.current_task_id && !state.taskId) requestAnimationFrame(settlePosition);
+    });
+    state.historyFigures.add(...args);
+  }
   function showUserTurn(task) {
     const selection = task.context?.selected_view;
     addMessage("user", { text: task.goal, taskId: task.id, attachments: task.attachments, replyExcerpt: selection
@@ -4336,13 +4347,19 @@ function showSession(session, tasks) {
       plan: task.analysis_plan, review: task.analysis_review,
       files: task.calculation_files, download: task.calculation_files?.length && calculationDownload(session.session_id),
     });
-    if (task.surface_id) pendingFigures.push(showPresentation(body, task));
+    if (task.surface_id && ["running", "succeeded"].includes(task.status)) {
+      deferFigure(body, "交互视图", (slot, signal) => showPresentation(slot, task, null, signal));
+    }
     diagrams.attachTask(body, task);
     if (task.error) body.append(taskErrorNote(task.error, task));
-    for (const artifactId of task.artifacts || []) {
-      pendingFigures.push(renderArtifactInto(body, artifactId, { followBottom: Boolean(session.current_task_id) }));
+    for (const artifactId of new Set(task.artifacts)) {
+      deferFigure(body, "图表", (slot, signal) =>
+        renderArtifactInto(slot, artifactId, { followBottom: Boolean(session.current_task_id), signal }));
     }
-    for (const resultId of task.business_results ?? []) pendingFigures.push(renderBusinessReport(body, resultId));
+    for (const resultId of new Set(task.business_results)) {
+      deferFigure(body, "分析结果", (slot, signal) =>
+        renderBusinessReport(slot, resultId, { signal }), { prepend: true });
+    }
   }
   state.taskId = session.current_task_id || null;
   applySession(session);
@@ -4383,14 +4400,12 @@ function showSession(session, tasks) {
   let expectedScrollTop = messages.scrollTop;
   const settlePosition = () => {
     // Finish after layout and slow figures only while the original scroll position is still in use.
-    if (version !== sessionViewVersion || state.sessionId !== session.session_id || messages.scrollTop !== expectedScrollTop) return;
+    if (version !== sessionViewVersion || state.sessionId !== session.session_id || state.turns.length !== tasks.length ||
+        messages.scrollTop !== expectedScrollTop) return;
     position();
     expectedScrollTop = messages.scrollTop;
   };
   requestAnimationFrame(settlePosition);
-  if (!state.taskId && pendingFigures.length) {
-    void Promise.allSettled(pendingFigures).then(() => requestAnimationFrame(settlePosition));
-  }
 }
 
 function clearSessionFailure() {

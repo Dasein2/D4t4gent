@@ -348,7 +348,7 @@ it("carries model text and stored cells as inert data in every view payload", as
 it("keeps the renderer free of executable and outbound APIs and serves it from the same origin", async () => {
   const dir = new URL("../web/presentation/", import.meta.url);
   const files = (await readdir(dir)).filter(name => name.endsWith(".js") && name !== "build.mjs");
-  assert.deepEqual(files.sort(), ["flow.js", "index.js", "plots.js", "selector.js", "state.js", "vega.js", "whatif.js"]);
+  assert.deepEqual(files.sort(), ["explore-trend.js", "flow.js", "index.js", "plots.js", "selector.js", "state.js", "trend.js", "vega.js", "whatif.js"]);
   for (const name of files) {
     const code = await readFile(new URL(name, dir), "utf8");
     for (const banned of [/\.innerHTML\b/, /\.outerHTML\b/, /insertAdjacentHTML/, /document\.write/, /\beval\s*\(/, /new Function\b/,
@@ -381,13 +381,15 @@ it("keeps the renderer free of executable and outbound APIs and serves it from t
       assert.equal(response.status, 404, path);
       await response.text();
     }
-    const built = await readdir(new URL("../web/presentation/dist/", import.meta.url)).catch(() => []);
+    const built: string[] = await readdir(new URL("../web/presentation/dist/", import.meta.url)).catch(() => []);
     if (built.includes("index.js")) {
-      const response = await fetch(origin + "/presentation/index.js");
-      assert.equal(response.status, 200);
-      assert.equal(response.headers.get("x-content-type-options"), "nosniff");
-      assert.match(response.headers.get("content-type")!, /javascript/);
-      await response.text();
+      for (const entry of ["index.js", "explore-trend.js"]) {
+        const response = await fetch(origin + "/presentation/" + entry);
+        assert.equal(response.status, 200, entry);
+        assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+        assert.match(response.headers.get("content-type")!, /javascript/);
+        await response.text();
+      }
     }
   } finally {
     server.closeAllConnections();

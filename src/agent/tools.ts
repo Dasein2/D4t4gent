@@ -615,7 +615,8 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
     parameters: Type.Object(
       {
         result_id: Type.String({ description: "Result id returned by query_execute" }),
-        type: Type.Union(CHART_TYPES.map(type => Type.Literal(type))),
+        type: Type.Union([...CHART_TYPES, "auto" as const].map(type => Type.Literal(type)), {
+          description: "auto selects line for regularly spaced ordered dates, bar for categories, heatmap for x+y, kpi for one scalar. Explicit type overrides." }),
         title: Type.Optional(Type.String({ description: "Chart title" })),
         value_sort: Type.Optional(Type.Union([Type.Literal("asc"), Type.Literal("desc")])),
         unit: Type.Optional(Type.String({ maxLength: 40 })),
@@ -680,7 +681,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
         } : undefined;
         const spec = normalizeChartSpec({
           result_id: params.result_id,
-          type: params.type,
+          type: params.type === "auto" ? "bar" : params.type,
           title: params.title,
           x: params.x,
           y: params.y,
@@ -690,6 +691,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
           value_sort: params.value_sort, unit: params.unit, scope,
         });
         const { artifact, reused } = await runtime.artifacts.createChart({
+          auto: params.type === "auto",
           sessionId: db.id,
           taskId: runtime.currentTaskId(),
           spec,

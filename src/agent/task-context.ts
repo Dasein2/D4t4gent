@@ -1,6 +1,8 @@
 ﻿import { z } from "zod";
 import type { TaskRecord } from "./runtime.js";
 import type { SavedPresentation } from "../presentation/runtime.js";
+import type { FilterValue } from "../presentation/interaction.js";
+import type { Control } from "../presentation/spec.js";
 
 const identifier = z.string().min(1).max(256);
 export const TaskContextInput = z.strictObject({
@@ -14,16 +16,36 @@ export const TaskContextInput = z.strictObject({
 export type TaskContextInput = z.infer<typeof TaskContextInput>;
 export type TaskContext = TaskContextInput & { selected_view?: ReturnType<typeof viewSelection> };
 
+interface ViewFilter {
+  label: string;
+  result_id: string;
+  field: string;
+  type: Control["component"];
+  value: FilterValue | undefined;
+  link?: Control["link"];
+  trend?: { measure: string; aggregation: "sum"; unit?: string; breakdown?: string; selected_field: string };
+}
+
 export function viewSelection(saved: SavedPresentation, question: string) {
   const nodes = saved.spec.components;
   const title = nodes.find(n => n.component === "Text" && n.label)?.label
-    || nodes.find(n => n.label && "children" in n)?.label || question.slice(0, 80);
+    || nodes.find(n => n.label && ("children" in n || n.component === "Trend"))?.label || question.slice(0, 80);
   const filters = saved.view?.filters, scenarios = saved.view?.scenarios;
   return {
     title,
-    filters: nodes.flatMap(n => {
-      if (n.component !== "Select" && n.component !== "Slider" && n.component !== "DateRange") return [];
+    filters: nodes.flatMap<ViewFilter>(n => {
       if (!filters || !Object.hasOwn(filters, n.id)) return [];
+      if (n.component === "Trend") {
+        const v = filters[n.id];
+        if (!v || typeof v !== "object" || !("split" in v)) return [];
+        const group = n.groups[v.split];
+        const field = v.focus ? group?.fields[v.focus - 1] : n.fields[1];
+        if (!field) return [];
+        return [{ label: [n.label, group?.label, field].filter(Boolean).join(" · "), result_id: n.result_id,
+          field: n.fields[0]!, type: "DateRange" as const, value: { start: v.start, end: v.end },
+          trend: { measure: n.fields[1]!, aggregation: n.aggregation, unit: n.unit, breakdown: group?.label, selected_field: field } }];
+      }
+      if (n.component !== "Select" && n.component !== "Slider" && n.component !== "DateRange") return [];
       return [{ label: n.label || n.field, result_id: n.result_id, field: n.field, type: n.component,
         value: filters[n.id], ...(n.link && { link: n.link }) }];
     }),

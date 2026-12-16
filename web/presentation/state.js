@@ -1,5 +1,5 @@
 // DOM-free view state helpers, shared by the renderer and its tests.
-export const controls = ["Select", "Slider", "DateRange"];
+export const controls = ["Select", "Slider", "DateRange", "Trend"];
 
 /** The distinct values a control offers, in display order. */
 export function controlValues(c, data) {

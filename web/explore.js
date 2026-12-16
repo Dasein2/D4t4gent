@@ -13,8 +13,17 @@ const cell = (value) =>
         ? JSON.stringify(value)
         : String(value);
 
+export function trendUnavailable(page) {
+  if (page.truncated !== "none") return "结果已截断，请先查询完整的每日汇总。";
+  if (page.synthetic) return "含模拟数据的结果不能用于趋势分析。";
+  if (!Number.isInteger(page.rowCount) || page.rowCount < 2 || page.rowCount > 500)
+    return "趋势分析需要 2 至 500 天的数据，请按天汇总，每天保留一行。";
+  if (page.trend_eligible !== true) return "请使用来源和上游数据均已核实的完整查询结果。";
+  return "";
+}
+
 /** Bounded server pages, never mistake page-local sorting/filtering for a full-result operation. */
-export function createExplorer({ api, downloadFile, refreshContext = () => {} }) {
+export function createExplorer({ api, downloadFile, openRef, refreshContext = () => {} }) {
   let dialog,
     sequence = 0;
   return async function openResult(id, { expiredMessage } = {}) {
@@ -29,7 +38,11 @@ export function createExplorer({ api, downloadFile, refreshContext = () => {} })
     header.append(el("div", "explore-title", "结果工作台"), el("code", "muted", id));
     const close = el("button", "ghost", "关闭 Esc");
     close.onclick = () => current.close();
-    header.append(close);
+    const trend = el("button", "", "趋势分析");
+    trend.type = "button";
+    trend.disabled = true;
+    trend.setAttribute("aria-expanded", "false");
+    header.append(trend, close);
     const meta = el("div", "explore-meta");
     const warning = el("div", "quality-banner");
     warning.hidden = true;
@@ -103,11 +116,18 @@ export function createExplorer({ api, downloadFile, refreshContext = () => {} })
     local.append(editor, run);
     const status = el("p", "muted");
     status.setAttribute("role", "status");
-    current.append(header, meta, warning, tools, columnControls, source, summary, viewport, local, status);
+    const tableView = el("div");
+    tableView.append(tools, columnControls, source, summary, viewport, local, status);
+    const trendView = el("section");
+    trendView.hidden = true;
+    trendView.setAttribute("aria-label", "趋势分析");
+    current.append(header, meta, warning, tableView, trendView);
+    let trendRequest, trendReady = false;
     document.body.append(current);
     current.addEventListener(
       "close",
       () => {
+        trendRequest?.abort();
         current.remove();
         if (dialog === current) {
           sequence++;
@@ -124,6 +144,47 @@ export function createExplorer({ api, downloadFile, refreshContext = () => {} })
       sortIndex = -1,
       descending = false;
     const hiddenColumns = new Set();
+    trend.onclick = async () => {
+      const show = trendView.hidden;
+      trendView.hidden = !show;
+      tableView.hidden = show;
+      trend.textContent = show ? "返回数据表" : "趋势分析";
+      trend.setAttribute("aria-expanded", String(show));
+      if (!show) {
+        trendRequest?.abort();
+        return;
+      }
+      if (trendReady) return;
+      const notice = el("p", "muted");
+      notice.setAttribute("role", "status");
+      trendView.replaceChildren(notice);
+      const reason = trendUnavailable(page);
+      if (reason) {
+        notice.textContent = reason;
+        return;
+      }
+      notice.textContent = "读取完整的每日数据…";
+      trendRequest = new AbortController();
+      const { signal } = trendRequest;
+      try {
+        // Fetch the saved order independently. Neither the current page nor its UI filters are inputs.
+        const [{ mountExploreTrend }, full] = await Promise.all([
+          import("/presentation/explore-trend.js"),
+          api(`/v1/results/${encodeURIComponent(id)}?offset=0&limit=500`, { signal }),
+        ]);
+        if (signal.aborted || !current.open) return;
+        const problem = trendUnavailable(full);
+        if (problem || full.id !== id || full.sessionId !== page.sessionId || full.rowCount !== page.rowCount ||
+            full.offset !== 0 || full.nextOffset !== null || full.rows.length !== full.rowCount) {
+          notice.textContent = problem || "未读取到完整的原始结果，请重新打开结果工作台。";
+          return;
+        }
+        mountExploreTrend(trendView, full, openRef);
+        trendReady = true;
+      } catch {
+        if (!signal.aborted) notice.textContent = "暂时无法载入趋势分析，请返回数据表后重试。";
+      }
+    };
     const render = () => {
       if (!page) return;
       const rows = page.rows.filter(
@@ -190,6 +251,8 @@ export function createExplorer({ api, downloadFile, refreshContext = () => {} })
         const p = await api(`/v1/results/${encodeURIComponent(id)}?offset=${offset}&limit=${limit.value}`);
         if (token !== sequence || !current.open) return;
         page = p;
+        trend.disabled = false;
+        trend.title = trendUnavailable(p) || "从完整结果中选择日期、总量和分项";
         sortIndex = -1;
         filter.value = "";
         if (!columnChoices.childElementCount)

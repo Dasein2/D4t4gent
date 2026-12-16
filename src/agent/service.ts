@@ -6,7 +6,7 @@ import { HttpsSandboxManager, type SandboxManager } from "../analysis/execution/
 import { ownedResult } from "../analysis/results.js";
 import { computeSavedResult, summarizeSavedResult, transformSavedResult } from "../analysis/analytics-sdk.js";
 import { CanvasStore } from "../presentation/canvases.js";
-import { PresentationRuntime } from "../presentation/runtime.js";
+import { PresentationRuntime, type PresentationSnapshot } from "../presentation/runtime.js";
 import { InteractionRequest } from "../presentation/interaction.js";
 import { DataBindingResolver } from "../presentation/bindings.js";
 import { AnalysisWorkspace, assertWorkspaceResult, type WorkspaceQuery } from "../analysis/workspace.js";
@@ -1210,7 +1210,7 @@ export class AnalysisService {
   }
 
   private readonly surfaceLocks = new Map<string, Promise<unknown>>();
-  private readonly interactions = new Map<string, { digest: string; response: object }>();
+  private readonly interactions = new Map<string, { digest: string; response: PresentationSnapshot }>();
 
   /** Serialize every read-modify-write of one surface so two clients cannot both advance the same revision. */
   private onSurface<T>(taskId: string, run: () => Promise<T>): Promise<T> {
@@ -1239,6 +1239,7 @@ export class AnalysisService {
       const cached = this.interactions.get(key);
       if (cached) {
         if (cached.digest !== digest) throw new AppError("INVALID_INPUT", "The idempotency key was already used for a different interaction");
+        await this.presentation!.read(ownerKey, task, saved);
         return { ...cached.response, replayed: true };
       }
       if (saved.revision !== request.revision) {

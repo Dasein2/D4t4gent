@@ -227,6 +227,83 @@ function valueSwitch({ label, hint, name, isOn, setOn }) {
   return control;
 }
 
+/** Restore saved figures close to the reading position. Live output bypasses this queue. */
+export function createHistoryFigures(root, onSettle) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const loaders = new Map();
+  const ready = new Set();
+  let active = 0;
+  const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(entries => {
+    // Most recent turns come last in the transcript. Load those first on initial restore.
+    for (const { target, isIntersecting } of entries.reverse()) {
+      if (!loaders.has(target)) continue;
+      if (isIntersecting) ready.add(target);
+      else ready.delete(target);
+    }
+    drain();
+  }, { root, rootMargin: "480px 0px" });
+
+  function drain() {
+    while (!signal.aborted && active < 3 && ready.size) {
+      const slot = ready.values().next().value;
+      ready.delete(slot);
+      const load = loaders.get(slot);
+      loaders.delete(slot);
+      observer?.unobserve(slot);
+      slot.onfocus = null;
+      if (slot.isConnected) void run(slot, load);
+    }
+  }
+
+  async function run(slot, load) {
+    active++;
+    slot.tabIndex = -1;
+    slot.setAttribute("aria-busy", "true");
+    slot.replaceChildren();
+    try {
+      await load(slot, signal);
+    } catch {
+      if (!signal.aborted) slot.textContent = "暂时无法加载，请查看正文与证据。";
+    } finally {
+      active--;
+      if (!signal.aborted) {
+        slot.style.minHeight = "";
+        slot.removeAttribute("aria-busy");
+        onSettle();
+        drain();
+      }
+    }
+  }
+
+  function add(host, label, load, { prepend = false } = {}) {
+    const slot = document.createElement("div");
+    slot.style.minHeight = "360px";
+    slot.tabIndex = 0;
+    slot.setAttribute("role", "group");
+    slot.setAttribute("aria-label", label);
+    const hint = document.createElement("span");
+    hint.className = "muted";
+    hint.textContent = label + "…";
+    slot.append(hint);
+    if (prepend) host.prepend(slot);
+    else host.append(slot);
+    loaders.set(slot, load);
+    slot.onfocus = () => { ready.add(slot); drain(); };
+    if (observer) observer.observe(slot);
+    else slot.onfocus();
+  }
+
+  function dispose() {
+    controller.abort();
+    observer?.disconnect();
+    for (const slot of loaders.keys()) slot.onfocus = null;
+    loaders.clear();
+    ready.clear();
+  }
+  return { add, dispose };
+}
+
 /** Chart UI is a rendering of immutable server artifacts. No client aggregation. */
 export function createCharts({ api, state, authHeaders, escapeHtml, cellToString, openRef, refreshContext, openLineage }) {
   let activeExport = null;
@@ -279,7 +356,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     return (summary.type || spec.type || "chart") + " · " + String((spec.result_id || "").slice(0, 12));
   }
 
-  async function renderArtifactInto(host, artifactId, { followBottom = true } = {}) {
+  async function renderArtifactInto(host, artifactId, { followBottom = true, signal } = {}) {
     if (host.querySelector('[data-artifact="' + artifactId + '"]')) return;
     const holder = document.createElement("div");
     holder.className = "cc-note";
@@ -287,8 +364,8 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     holder.textContent = "加载图表 " + artifactId + "…";
     host.appendChild(holder);
     try {
-      const { artifact } = await api("/v1/artifacts/" + artifactId);
-      if (!host.isConnected) return;
+      const { artifact } = await api("/v1/artifacts/" + artifactId, { signal });
+      if (!host.isConnected || signal?.aborted) return;
       const messages = host.closest("#messages");
       const follow = followBottom && messages && messages.scrollHeight - messages.clientHeight - messages.scrollTop < 80;
       holder.replaceWith(buildChartCard(artifact, { animate: followBottom }));
@@ -296,11 +373,11 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
       // is still at the bottom, rather than pulling them away from earlier messages.
       if (follow) messages.scrollTop = messages.scrollHeight;
     } catch (error) {
-      holder.textContent = "图表加载失败: " + (error.message || String(error));
+      if (!signal?.aborted) holder.textContent = "图表加载失败: " + (error.message || String(error));
     }
   }
 
-  function artifactTable(artifact) {
+  function artifactTable(artifact, start = 0, limit = Infinity) {
     const data = artifact.data || { columns: [], rows: [] };
     const table = document.createElement("table");
     const thead = document.createElement("thead");
@@ -313,7 +390,11 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     }
     table.appendChild(thead);
     const tbody = document.createElement("tbody");
-    for (const [index, row] of (data.rows || []).entries()) {
+    const rows = data.rows || [];
+    const end = Math.min(rows.length, start + limit);
+    // Evidence references must keep the zero-based row index in the original snapshot.
+    for (let index = start; index < end; index++) {
+      const row = rows[index];
       const tr = document.createElement("tr");
       tr.innerHTML = row.map((cell) => "<td>" + escapeHtml(cellToString(cell)) + "</td>").join("");
       if (artifact.id) {
@@ -331,6 +412,48 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     }
     table.appendChild(tbody);
     return table;
+  }
+
+  function populateChartTable(pane, artifact) {
+    const pageSize = 50;
+    const count = artifact.data?.rows?.length ?? 0;
+    if (count <= pageSize) {
+      pane.appendChild(artifactTable(artifact));
+      return;
+    }
+    const controls = document.createElement("div");
+    controls.style.cssText = "position:sticky;top:0;left:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 0;background:var(--panel)";
+    const range = document.createElement("span");
+    range.className = "muted";
+    range.setAttribute("role", "status");
+    const previous = document.createElement("button");
+    const next = document.createElement("button");
+    previous.type = next.type = "button";
+    previous.className = next.className = "ghost";
+    previous.textContent = "上一页";
+    next.textContent = "下一页";
+    controls.append(previous, range, next);
+    pane.appendChild(controls);
+    pane.style.scrollPaddingTop = "48px";
+    let start = 0;
+    let table;
+    function renderPage() {
+      const fresh = artifactTable(artifact, start, pageSize);
+      if (table) table.replaceWith(fresh);
+      else pane.appendChild(fresh);
+      table = fresh;
+      pane.scrollTop = 0;
+      const end = Math.min(count, start + pageSize);
+      range.textContent = (start + 1) + "–" + end + " / " + count + " 行";
+      const focused = document.activeElement;
+      previous.disabled = start === 0;
+      next.disabled = end === count;
+      if (previous.disabled && focused === previous) next.focus({ preventScroll: true });
+      if (next.disabled && focused === next) previous.focus({ preventScroll: true });
+    }
+    previous.onclick = () => { start -= pageSize; renderPage(); };
+    next.onclick = () => { start += pageSize; renderPage(); };
+    renderPage();
   }
 
   function chartSources(artifact) {
@@ -451,7 +574,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
       const wrap = document.createElement("div");
       wrap.className = "cc-table";
       wrap.style.display = "block";
-      wrap.appendChild(artifactTable(artifact));
+      populateChartTable(wrap, artifact);
       card.appendChild(wrap);
       tools.appendChild(csv);
       card.appendChild(chartSources(artifact));
@@ -507,7 +630,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     tableButton.textContent = "数据";
     tableButton.setAttribute("aria-expanded", "false");
     tableButton.onclick = () => {
-      if (!tablePane.firstChild) tablePane.appendChild(artifactTable(artifact));
+      if (!tablePane.firstChild) populateChartTable(tablePane, artifact);
       card.classList.toggle("show-table");
       tableButton.setAttribute("aria-expanded", String(card.classList.contains("show-table")));
     };

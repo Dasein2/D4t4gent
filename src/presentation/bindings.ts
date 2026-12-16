@@ -2,9 +2,10 @@ import type { AnalysisReview } from "../agent/analysis-workflow.js";
 import type { AnalysisWorkspace } from "../analysis/workspace.js";
 import type { Artifact } from "../artifacts/types.js";
 import type { ArtifactService } from "../artifacts/service.js";
-import { resultValueRef } from "../business/types.js";
+import { parseResultValueRef, resultValueRef } from "../business/types.js";
 import type { ResultStore } from "../results/store.js";
 import { type Bound, type Dashboard, requireUI } from "./spec.js";
+import { validateTrend } from "./trend.js";
 
 type Cell = string | number | boolean | null;
 export interface Binding {
@@ -71,6 +72,7 @@ function validateColumn(component: "Select" | "Slider" | "DateRange", data: Bind
 }
 
 function validatePlot(c: Bound, data: Binding) {
+  if (c.component === "Trend") return validateTrend(c, data);
   if (c.component === "Slider" || c.component === "DateRange") {
     validateColumn(c.component, data, c.field);
     return;
@@ -80,7 +82,8 @@ function validatePlot(c: Bound, data: Binding) {
     return;
   }
   if (c.component !== "Mermaid" && c.component !== "ECharts" && c.component !== "VegaLite") return;
-  const rows = data.rows.map(row => c.fields.map(f => row[data.fields.indexOf(f)]!));
+  const columns = c.fields.map(f => data.fields.indexOf(f));
+  const rows = data.rows.map(row => columns.map(column => row[column]!));
   if (c.component === "Mermaid") {
     requireUI(rows.length <= 36 && rows.flat().every(v => typeof v === "string" && /^[\p{L}\p{N} _-]{1,32}$/u.test(v)),
       "Use at most 36 flowchart edges with short plain labels");
@@ -133,6 +136,8 @@ export class DataBindingResolver {
     const { lineages, recheck } = await this.workspace.authorizedLineages(session, owner, ids);
     const tables: Binding[] = [];
     const artifacts = new Map<string, Artifact>();
+    // Trend is a standalone root. Keep its exact arithmetic for this request's selection check only.
+    let trend: ReturnType<typeof validateTrend> | undefined;
     let bytes = 0;
     for (const [i, id] of ids.entries()) {
       const lineage = lineages[i]!;
@@ -162,25 +167,31 @@ export class DataBindingResolver {
       requireUI(fields.length <= 16, "Use at most 16 columns per dataset");
       const columns = fields.map(f => columnIndex(meta.columns, f));
       const data: Binding = { id, fields, columns, rows: [] };
-      let anchored = false;
+      // Inspect the bounded list of exact refs once per table, not once for every projected cell.
+      const anchored = review.refs.some(ref => {
+        const cell = parseResultValueRef(ref);
+        return cell?.id === id && cell.row < meta.rowCount && columns.includes(cell.column)
+          && resultValueRef(id, cell.row, cell.column) === ref;
+      });
+      requireUI(anchored, "Review at least one exact displayed cell per dataset");
       for await (const row of this.results.iterateRows(id)) {
         requireUI(row.length === meta.columns.length && data.rows.length < meta.rowCount, "Inconsistent saved row");
         const values = columns.map(col => {
           const v = row[col];
           requireUI(v === null || typeof v === "boolean" || (typeof v === "string" && v.length <= 1024)
             || (typeof v === "number" && Number.isFinite(v) && (!Number.isInteger(v) || Number.isSafeInteger(v))), "Unsupported or oversized cell");
-          if (review.refs.includes(resultValueRef(id, data.rows.length, col))) anchored = true;
           return v as Cell;
         });
         bytes += Buffer.byteLength(JSON.stringify(values));
         requireUI(bytes <= 512_000, "Presentation data exceeds 500 KiB");
         data.rows.push(values);
       }
-      requireUI(anchored && data.rows.length === meta.rowCount, "Review at least one exact displayed cell per dataset");
+      requireUI(data.rows.length === meta.rowCount, "Inconsistent saved row count");
       for (const c of nodes) {
         if ("row" in c) requireUI(c.row < data.rows.length && review.refs.includes(resultValueRef(id, c.row, columns[fields.indexOf(c.field)]!)),
           "Review the exact Metric, EvidenceLink or WhatIf cell");
-        validatePlot(c, data);
+        const model = validatePlot(c, data);
+        if (model) trend = model;
       }
       tables.push(data);
     }
@@ -194,6 +205,6 @@ export class DataBindingResolver {
     }
     recheck();
     const sources: BoundSource[] = ids.map((id, i) => ({ id, computed: Boolean(lineages[i]![0]!.lineage_v2 ?? lineages[i]![0]!.lineage) }));
-    return { tables, artifacts: [...artifacts.values()], sources };
+    return { tables, artifacts: [...artifacts.values()], sources, trend };
   }
 }

@@ -7,6 +7,8 @@
  * Control on http://127.0.0.1:8792: GET /state lists tasks, POST /release lets a held turn continue.
  * A goal containing "预览" holds before the final answer, so the staged preview can be observed;
  * a goal containing "撤回" holds before the step that invalidates the review.
+ * Pass --trend or ask "收入趋势" for 35 days of sales. Pick a range and an optional source,
+ * then click 追问此视图 and ask "这段时间的收入是多少？" to check the saved selection.
  */
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -35,6 +37,35 @@ await db.exec(`CREATE TABLE sales(region text, amount numeric, orders int, day d
   CREATE TABLE stores(region text, store text, amount numeric);
   INSERT INTO stores VALUES ('华东','A',60.00),('华南','B',40.00);`);
 
+// Seed actual market × channel records so either breakdown reconciles to the same query total.
+const markets = ["美国", "日本", "德国", "英国"];
+const channels = ["自然", "广告", "推荐"];
+const groups = [{ label: "市场", fields: markets }, { label: "渠道", fields: channels }];
+const usDaily = [
+  4820, 5155, 5640, 5090, 5520, 5325, 4850,
+  4680, 4960, 5390, 5795, 6010, 5270, 5380,
+  5830, 5620, 6010, 6620, 6930, 6120, 5850,
+  5580, 5890, 5530, 5750, 6050, 5660, 5920,
+  6340, 7240, 6910, 8090, 9140, 8570, 9950,
+];
+const records = usDaily.flatMap((us, day) => {
+  const lift = Math.max(0, day - 27);
+  const amounts = [us, 2350 + day * 97 % 280 + lift * 115, 1760 + day * 83 % 210 + lift * 63, 1480 + day * 43 % 120 - lift * 29];
+  return amounts.flatMap((total, m) => {
+    const organic = Math.round(total * (48 + (day + m) % 5 - lift) / 100);
+    const ads = Math.round(total * (30 + (day + m) % 3 + lift) / 100);
+    return [organic, ads, total - organic - ads].map((amount, c) =>
+      `(DATE '2026-11-11' + ${day}, '${markets[m]}', '${channels[c]}', ${amount})`);
+  });
+});
+await db.exec(`CREATE TABLE revenue(day date, market text, channel text, amount numeric);
+  INSERT INTO revenue VALUES ${records.join(",")};`);
+const breakdown = (column: string, fields: string[]) => fields.map(field =>
+  `sum(CASE WHEN ${column} = '${field}' THEN amount ELSE 0 END) AS "${field}"`).join(", ");
+const daily = `SELECT day::text AS day, sum(amount) AS income,
+  ${breakdown("market", markets)}, ${breakdown("channel", channels)} FROM revenue GROUP BY day ORDER BY day`;
+const trendTitle = "每日收入趋势";
+
 const plan = { name: "analysis_plan", args: { kind: "descriptive", delivery: "report", scope_status: "ready", metric: "fixture", definition_basis: "fixture" } };
 const queries = [{ name: "query_execute", args: { sql: "SELECT region, amount, orders, day::text AS day, target FROM sales" } }, { name: "query_execute", args: { sql: "SELECT * FROM stores" } }];
 const view = (sales: string, stores: string, kind = "bar") => ({ version: 1, components: [
@@ -54,6 +85,29 @@ const view = (sales: string, stores: string, kind = "bar") => ({ version: 1, com
   { component: "DataTable", id: "detail", fields: ["region", "store", "amount"], result_id: stores, label: "门店明细" },
 ] });
 const releases: Array<() => void> = [];
+function trendFollowUp(content: string, tools: string) {
+  const json = content.match(/\n(\{.*"selected_view".*\})\n\nUser request:/)?.[1];
+  if (!json) return;
+  // The loopback model can also receive arbitrary user text resembling a context prefix.
+  let selected;
+  try { selected = JSON.parse(json).selected_view; } catch { return; }
+  if (selected?.title !== trendTitle) return;
+  const filter = selected.filters?.[0];
+  if (typeof filter?.label !== "string") return;
+  const { start, end } = filter.value ?? {};
+  if (![start, end].every(day => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day))) return;
+  const field = filter.trend?.selected_field;
+  if (typeof field !== "string") return;
+  const column = markets.includes(field) ? "market" : channels.includes(field) ? "channel" : undefined;
+  if (!column && field !== "income") return;
+  const sql = `SELECT sum(amount) AS income FROM revenue WHERE day BETWEEN '${start}' AND '${end}'`
+    + (column ? ` AND ${column} = '${field}'` : "");
+  const scalar = tools.match(/Complete scalar: (\d+(?:\.\d+)?) \((res_[a-z0-9]+#row=0&col=0)\)/);
+  const lookup = [plan, { name: "query_execute", args: { sql } }];
+  if (!scalar) return [...lookup, { content: "未取得区间合计。" }];
+  return [...lookup, { name: "analysis_review", args: { status: "supported", refs: [scalar[2]] } },
+    { content: `${start} 至 ${end}，${column ? field : "全部市场"}收入为 ${scalar[1]} 美元（${scalar[2]}）。` }];
+}
 const model = createServer(async (req, res) => {
   let raw = "";
   for await (const chunk of req) raw += chunk;
@@ -61,6 +115,9 @@ const model = createServer(async (req, res) => {
   const messages = body.messages ?? [];
   const lastUser = messages.map((message: { role?: string }) => message.role).lastIndexOf("user");
   const goal = JSON.stringify(messages[lastUser]?.content ?? "");
+  const content = messages[lastUser]?.content;
+  const text = typeof content === "string" ? content : content?.find((part: { type: string }) => part.type === "text")?.text ?? "";
+  const followUp = trendFollowUp(text, JSON.stringify(messages.slice(lastUser + 1)));
   const step = messages.slice(lastUser + 1).filter((message: { role?: string }) => message.role === "tool").length;
   if (process.argv.includes("--model-error") && goal.includes("故障演练") && !goal.includes("Continue unfinished") && step) {
     res.writeHead(400, { "content-type": "application/json" });
@@ -74,11 +131,15 @@ const model = createServer(async (req, res) => {
   const sales = ids.at(-1);
   const verified = { name: "analysis_review", args: { status: "supported", refs: [sales + "#row=0&col=1"] } };
   const checked = { content: "华东销售额为 123.4500 元（" + sales + "#row=0&col=1）。" };
-  const steps = goal.includes("故障演练") && !goal.includes("Continue unfinished") ? [queries[0], { content: "尚未生成。" }]
+  const steps = followUp ?? (goal.includes("故障演练") && !goal.includes("Continue unfinished") ? [queries[0], { content: "尚未生成。" }]
     : recovery && goal.includes("Recheck the original question") ? [verified, checked]
     : recovery && goal.includes("Recalculate the original question") ? [queries[0], verified, checked]
     : recovery && goal.includes("核对销售额") ? [{ ...plan, args: { ...plan.args, metric: "销售额", population: "华东地区", window: "2026 年 12 月" } }, queries[0], verified,
       { content: "华东销售额为 123.4500 元（" + sales + "#row=1&col=1）。" }]
+    : goal.includes("趋势") ? [plan, { name: "query_execute", args: { sql: daily } }, { name: "presentation_publish", args: { dashboard: {
+        result_id: sales, title: trendTitle, dimension: "day", measure: "income", measure_label: "收入", rows: [34, 27],
+        trend: { aggregation: "sum", groups, unit: "美元" },
+      } } }, { content: "[[dashboard]]" }]
     : recovery ? [{ content: "销售明细中包含地区、销售额、订单数和日期。可以按地区汇总，也可以选择某一天查看门店明细。" }]
     : goal.includes("分组仪表板") || goal.includes("Continue unfinished")
     ? [plan, ...(goal.includes("Continue unfinished") ? [] : [queries[0]]), { name: "presentation_publish", args: { dashboard: {
@@ -87,7 +148,7 @@ const model = createServer(async (req, res) => {
       } } }, { content: "[[dashboard]]" }]
     : goal.includes("撤回")
     ? [plan, queries[0], queries[1], review, publish, { name: "query_execute", args: { sql: "SELECT count(*) AS n FROM sales" } }, { content: `华东销售额 123.4500 ${ids[0]}#row=1&col=1` }]
-    : [plan, queries[0], queries[1], review, publish, { content: answer }];
+    : [plan, queries[0], queries[1], review, publish, { content: answer }]);
   let call = steps[step];
   if (call === undefined) call = { content: answer };
   if (step === 5 && !goal.includes("撤回") && goal.includes("预览")) {
@@ -120,6 +181,7 @@ if (recovery) {
 }
 const task = process.argv.includes("--resume") ? session.submit("故障演练，生成仪表板")
   : recovery ? session.submit("核对销售额，看看华东地区的情况", { maxTurns: 4 })
+  : process.argv.includes("--trend") ? session.submit("最近 35 天的收入趋势如何？按市场和渠道查看变化来源。")
   : session.submit(process.argv.includes("--dashboard") ? "分组仪表板" : "区域销售与门店分析");
 await until(() => Boolean(task.finished_at), 60_000);
 const server = createServer(await createHttpApp(service));

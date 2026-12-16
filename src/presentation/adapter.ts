@@ -1,7 +1,14 @@
 import { CreateSurfaceMessageSchema, UpdateDataModelMessageSchema, type UpdateDataModelMessage } from "@a2ui/web_core/v1_0";
 import type { Artifact } from "../artifacts/types.js";
 import type { Binding } from "./bindings.js";
-import type { PresentationSpec } from "./spec.js";
+import type { Component, PresentationSpec } from "./spec.js";
+
+// A /nodes update can change the display only. It cannot update createSurface.components
+// (including ordered children), projected fields, control links or artifact data.
+function bindingKey(node: Component) {
+  return JSON.stringify(Object.fromEntries(Object.entries(node)
+    .filter(([key]) => !["label", "kind", "mark", "column_labels"].includes(key))));
+}
 
 // Only structural IDs, trusted component names and server-issued slots enter the binder.
 // All untrusted labels and cell values remain inert data, never A2UI expressions.
@@ -26,16 +33,16 @@ export class A2UIAdapter {
    * returns undefined so the caller sends a full createSurface message instead.
    */
   patch(surfaceId: string, base: PresentationSpec, next: PresentationSpec): UpdateDataModelMessage[] | undefined {
-    const bound = (spec: PresentationSpec) => spec.components.flatMap(c => "result_id" in c ? [c.result_id] : []);
-    const artifacts = (spec: PresentationSpec) => spec.components.flatMap(c => c.component === "Artifact" ? [c.artifact_id] : []);
-    if (base.components.length !== next.components.length || bound(base).join() !== bound(next).join()
-      || artifacts(base).join() !== artifacts(next).join()
-      || base.components.some((node, slot) => node.id !== next.components[slot]!.id || node.component !== next.components[slot]!.component)) {
-      return undefined;
+    if (base.components.length !== next.components.length) return undefined;
+    const updates: UpdateDataModelMessage[] = [];
+    for (const [slot, node] of next.components.entries()) {
+      const prior = base.components[slot]!;
+      if (JSON.stringify(node) === JSON.stringify(prior)) continue;
+      if (bindingKey(node) !== bindingKey(prior)) return undefined;
+      updates.push(UpdateDataModelMessageSchema.parse({
+        version: "1.0", updateDataModel: { surfaceId, path: `/nodes/${slot}`, value: node },
+      }));
     }
-    const updates = next.components.flatMap((node, slot) => JSON.stringify(node) === JSON.stringify(base.components[slot]) ? [] : [{
-      version: "1.0", updateDataModel: { surfaceId, path: `/nodes/${slot}`, value: node },
-    }]);
-    return updates.length ? updates.map(message => UpdateDataModelMessageSchema.parse(message)) : undefined;
+    return updates.length ? updates : undefined;
   }
 }

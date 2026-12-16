@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { seriesPlan } from "../presentation/decision.js";
 import type { BudgetConfig } from "../config.js";
 import { AppError } from "../errors.js";
 import type { ResultStore, ResultMeta } from "../results/store.js";
@@ -54,8 +55,10 @@ export class ArtifactService {
     sessionId: string;
     taskId?: string;
     spec: ChartSpec;
+    auto?: boolean;
   }): Promise<{ artifact: Artifact; reused: boolean }> {
-    const { sessionId, taskId, spec } = options;
+    const { sessionId, taskId } = options;
+    let { spec } = options;
     if (!spec || typeof spec !== "object") {
       throw new AppError("CHART_SPEC_INVALID", "A chart spec object is required");
     }
@@ -68,6 +71,20 @@ export class ArtifactService {
     if (meta.sessionId !== sessionId) throw new AppError("FORBIDDEN", "Result belongs to another session");
     if (meta.error) throw new AppError("CHART_SPEC_INVALID", `Result ${meta.id} did not complete: ${meta.error}`);
 
+    let prepared: unknown[][] | undefined;
+    if (options.auto) {
+      if (spec.y) spec = { ...spec, type: "heatmap" };
+      else if (!spec.x && spec.value && meta.rowCount === 1) spec = { ...spec, type: "kpi" };
+      else if (!spec.x || !spec.value) throw new AppError("CHART_SPEC_INVALID", "Auto needs x and value, or one scalar value");
+      else {
+        prepared = await this.readRows(meta.rowCount, meta.id);
+        const index = meta.columns.findIndex(column => column.name === spec.x!.field);
+        const plan = seriesPlan(prepared.map(row => row[index]), {
+          sortedByValue: !!spec.value_sort, explicitOrder: !!spec.x.order || !!spec.x.sort, multiSeries: !!spec.series,
+        });
+        spec = { ...spec, type: plan.kind };
+      }
+    }
     // Same result + same spec is the same chart: a retried tool call must not create a second copy.
     const hash = specHash(spec);
     const existing = await this.store.findBySpec(sessionId, hash, spec.result_id);
@@ -88,7 +105,7 @@ export class ArtifactService {
       }
     }
 
-    const rows = await this.readRows(meta.rowCount, meta.id);
+    const rows = prepared ?? await this.readRows(meta.rowCount, meta.id);
     const source = {
       result_id: meta.id,
       sql: meta.sql,

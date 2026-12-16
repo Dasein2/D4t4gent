@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { HistoryStore } from "../agent/history.js";
 import { AppError } from "../errors.js";
 import { InteractionRequest } from "./interaction.js";
-import type { PresentationRuntime, SavedPresentation } from "./runtime.js";
+import type { PresentationRuntime, PresentationSnapshot, SavedPresentation } from "./runtime.js";
 import { requireUI } from "./spec.js";
 
 const name = z.string().trim().min(1).max(64).regex(/^[^<>\p{C}]+$/u);
@@ -39,6 +39,7 @@ interface Version {
 interface Board { id: string; title: string; favorite: boolean; versions: Version[] }
 interface Directory { owner: string; session: string; boards: Board[] }
 const latest = (b: Board) => b.versions.at(-1)!;
+const versions = (b: Board) => b.versions.map(({ revision, at, action }) => ({ revision, at, action }));
 const describe = (b: Board) => ({ id: b.id, title: b.title, favorite: b.favorite, revision: latest(b).revision,
   updated_at: latest(b).at, task_id: latest(b).task_id });
 const missing = () => new AppError("NOT_FOUND", "画布或版本不可用");
@@ -123,7 +124,7 @@ export class CanvasStore {
     // Only rename the transport envelope AFTER validating the original evidence digest.
     for (const message of snapshot.messages) if ("createSurface" in message) message.createSurface.surfaceId = id;
     return { ...describe(board), version: v.revision, scenarios: v.scenarios ?? [], source_task: v.task_id, style: style.parse(v.style),
-      versions: board.versions.map(({ revision, at, action }) => ({ revision, at, action })),
+      versions: versions(board),
       snapshot: { ...snapshot, revision: v.revision } };
   }
   async add(session: string, owner: string, raw: unknown) {
@@ -155,7 +156,9 @@ export class CanvasStore {
       const base = input.action === "restore" ? board.versions.find(v => v.revision === input.version) : head;
       if (!base) throw missing();
       const task = this.task(session, owner, base.task_id);
-      const checked = await this.runtime.read(owner, task, base.saved);
+      // interact() runs the same published-view, authorization and digest checks before saving.
+      const checked = input.action === "interact" ? undefined : await this.runtime.read(owner, task, base.saved);
+      let snapshot: PresentationSnapshot | undefined;
       const next: Version = { ...base, revision: head.revision + 1, at: new Date().toISOString(), action: input.action };
       if (input.action === "rename") board.title = input.title;
       if (input.action === "favorite") board.favorite = input.favorite;
@@ -171,7 +174,7 @@ export class CanvasStore {
         next.style = { ...head.style, hidden: [] };
       }
       if (input.action === "scenario") {
-        requireUI(checked.review.refs.includes(input.ref) && input.ref.startsWith("res_"), "模拟基准必须是已复核单元格");
+        requireUI(checked?.review.refs.includes(input.ref) && input.ref.startsWith("res_"), "模拟基准必须是已复核单元格");
         const items = (base.scenarios ?? []).filter(x=>x.title !== input.title);
         requireUI(items.length < 8, "每份画布最多 8 个方案，可使用已有名称更新");
         next.scenarios = [...items, { title:input.title, ref:input.ref, shifts:input.shifts }];
@@ -179,11 +182,16 @@ export class CanvasStore {
       if (input.action === "interact") {
         const body = z.object({ surface_id: z.literal(id), revision: z.literal(head.revision) }).passthrough().parse(input.input);
         const request = InteractionRequest.parse({ ...body, surface_id: base.saved.surface_id, revision: base.saved.revision });
-        next.saved = (await this.runtime.interact(owner, task, base.saved, request)).saved;
+        const result = await this.runtime.interact(owner, task, base.saved, request);
+        next.saved = result.saved;
+        if (result.snapshot.mode === "state" && next.saved.spec.components[0]?.component === "Trend") {
+          // A canvas may have been renamed or restored. Its revisions are independent of the task's.
+          snapshot = { ...result.snapshot, base_revision: head.revision, revision: next.revision };
+        }
       }
       board.versions = [...board.versions.slice(-29), next];
       this.commit(data);
-      return describe(board);
+      return snapshot ? { ...describe(board), snapshot, versions: versions(board) } : describe(board);
     });
   }
 }

@@ -1,5 +1,12 @@
 # 模型工具与内部接口
 
+## 图型和时段的选择
+
+- `chart_create` 接受 `type: "auto"`。有 y 时走热图校验，无 x 且单行单值走 KPI，指定 x 和 value 时采用共享的时间轴规则。已有的排序、重复点、预算与会话权限校验仍有效。显式类型和原图表存储格式不变。
+- `presentation_publish.dashboard` 不指定 kind 时，对严格递增等间隔的 ISO 日期默认折线，其余默认柱状。按数值排名、显式顺序或不规则日期采用柱状。普通图表只有明确声明多系列时才按首次出现的日期去重判断。
+- 交互式区间分析可显式传 `dashboard.trend`，此时省略 kind。使用原有授权结果、证据复核和发布工具，不向模型传原始图形代码或逐点事件。参见 [日趋势约束](presentation-protocol.md#可圈选的日趋势)。
+- `GET /v1/results/:id` 在原分页响应中增加布尔值 `trend_eligible`。它仅说明结果大小、来源、上游记录与权限满足手动探索的前提。前端仍须取全量后确认日期、数值、可加性和分项。资格不明时返回 false，既有结果阅读权限保持原语义。
+
 本文件定义 v2 提议合同。已有工具由 [tools.ts](../../src/agent/tools.ts)、[analysis-tools.ts](../../src/agent/analysis-tools.ts) 和 [analysis-workflow.ts](../../src/agent/analysis-workflow.ts) 实现。服务端身份、角色、会话、任务、源资产和执行预算均由注入的可信上下文得出。
 
 ## 聊天附件

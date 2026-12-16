@@ -2,7 +2,7 @@ import { compile } from "vega-lite";
 import { View, parse } from "vega";
 import { expressionInterpreter } from "vega-interpreter";
 
-export async function paint(stage, c, rows, width, ink) {
+export async function paint(stage, c, rows, width, ink, accent = "#2563eb") {
   const views = [];
   const dispose = () => views.forEach(view => view.finalize());
   try {
@@ -17,7 +17,7 @@ export async function paint(stage, c, rows, width, ink) {
       const values = rows.filter(r => r[2] === group).map(([x, y]) => ({ category: String(x), measure: Number(y) }));
       const { spec } = compile({
         width: Math.max(100, width - 92), height: 190, background: null,
-        data: { values }, mark: { type: c.mark, color: "#14867d" },
+        data: { values }, mark: { type: c.mark, color: accent },
         config: { axis: { labelColor: ink, titleColor: ink, gridOpacity: .2, labelLimit: 90 } },
         encoding: { x: { field: "category", type: "ordinal", sort: null, title: c.fields[0] },
           y: { field: "measure", type: "quantitative", title: c.fields[1] } },
