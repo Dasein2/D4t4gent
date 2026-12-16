@@ -9,7 +9,9 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY tsconfig.json ./
 COPY src ./src
-COPY web/presentation ./web/presentation
+# The presentation bundle also imports shared assets from the web root.
+# .dockerignore excludes locally generated web/presentation/dist files.
+COPY web ./web
 RUN npm run build && npm prune --omit=dev
 
 FROM node:24.14-alpine
@@ -20,8 +22,7 @@ RUN mkdir -p /data && chown -R node:node /data /app
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --chown=node:node package.json ./
-COPY --chown=node:node web ./web
-COPY --from=build --chown=node:node /app/web/presentation/dist ./web/presentation/dist
+COPY --from=build --chown=node:node /app/web ./web
 COPY --chown=node:node vendor ./vendor
 COPY skills ./skills
 USER node

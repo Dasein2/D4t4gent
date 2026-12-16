@@ -7,6 +7,16 @@ import { createHttpApp } from "../src/api/http.js";
 import { AnalysisService } from "../src/agent/service.js";
 import { testConfig, cleanup } from "./support.js";
 
+it("makes the shared web assets available before the Docker build bundles the presentation", async () => {
+  const dockerfile = await readFile(new URL("../Dockerfile", import.meta.url), "utf8");
+  const [builder, runtime] = dockerfile.split(/^FROM /m).slice(1);
+  const build = builder!.indexOf("RUN npm run build");
+  assert.ok(build > 0);
+  assert.match(builder!.slice(0, build), /^COPY web \.\/web$/m, "trend.js imports ../table-dialog.css from the web root");
+  assert.match(runtime!, /^COPY --from=build --chown=node:node \/app\/web \.\/web$/m);
+  assert.match(await readFile(new URL("../.dockerignore", import.meta.url), "utf8"), /^web\/presentation\/dist$/m);
+});
+
 it("all eagerly imported console modules are served over HTTP, including progress and evidence", async () => {
   const app = await testConfig();
   const service = await AnalysisService.create(app);
