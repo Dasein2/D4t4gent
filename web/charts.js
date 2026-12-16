@@ -3,6 +3,18 @@ function categoryAxis(option, axis) {
   return config?.type === "category" && Array.isArray(config.data) ? config : null;
 }
 
+// Discovery hint only. The explorer checks the full authorized result again and
+// requires explicit confirmation that daily measures can be added together.
+function trendPreset(spec, option) {
+  if (!spec.result_id || !spec.x?.field || !spec.value?.field || spec.series || !["line", "area", "bar"].includes(spec.type)) return;
+  const days = categoryAxis(option, "xAxis")?.data;
+  if (!days || days.length < 2 || days.length > 500) return;
+  const first = Date.parse(days[0]);
+  if (!days.every((day, i) => typeof day === "string" && /^\d{4}-\d{2}-\d{2}(?:T00:00:00(?:\.000)?Z)?$/.test(day)
+    && Date.parse(day) === first + i * 86400000 && new Date(day).toISOString().startsWith(day.slice(0, 10)))) return;
+  return { date: spec.x.field, total: spec.value.field };
+}
+
 const chartPalette = ["#3b82f6", "#0ea5e9", "#8b5cf6", "#14b8a6", "#f59e0b", "#ec4899"];
 
 /** Apply the current UI palette without changing stored data or axis geometry. */
@@ -304,8 +316,65 @@ export function createHistoryFigures(root, onSettle) {
   return { add, dispose };
 }
 
+/** The live turn and restored history share a single display order. Keep all
+ * evidence available, but don't fetch the secondary figures until requested. */
+export function answerFigures(host, task, { load, showPresentation, renderArtifactInto, renderBusinessReport, draftCanvas }) {
+  const published = task.surface_id && ["running", "succeeded"].includes(task.status);
+  const reports = [...new Set(task.business_results ?? [])].map(id => ({
+    label: "分析结果", render: (slot, signal) => renderBusinessReport(slot, id, { signal }),
+  }));
+  const charts = [...new Set(task.artifacts ?? [])].map(id => ({
+    label: "图表", render: (slot, signal) => renderArtifactInto(slot, id, { followBottom: false, signal }),
+  }));
+  const widget = host.querySelector(".answer-view");
+  const figures = [...reports, ...charts];
+  if (!published && !figures.length && !widget) return;
+
+  const section = document.createElement("div");
+  section.className = "answer-figures";
+  host.insertBefore(section, host.querySelector(".task-process"));
+  if (published) {
+    // A live preview is already mounted. Promote it in place to preserve interaction state.
+    if (host.querySelector("d4-analysis")) void showPresentation(host, task);
+    else load(section, "交互视图", (slot, signal) => showPresentation(slot, task, null, signal));
+  } else if (figures.length && (task.status === "succeeded" || !task.status)) {
+    const primary = figures.shift();
+    load(section, primary.label, primary.render);
+  }
+
+  const extraWidget = widget && (published || reports.length || charts.length);
+  if (extraWidget) widget.open = false;
+  if (figures.length || extraWidget) {
+    const more = document.createElement("details");
+    more.className = "answer-more";
+    const label = document.createElement("summary");
+    label.textContent = "其他视图 · " + (figures.length + (extraWidget ? 1 : 0));
+    more.append(label);
+    if (extraWidget) more.append(widget);
+    more.ontoggle = () => {
+      if (!more.open) return;
+      more.ontoggle = null;
+      for (const item of figures) load(more, item.label, item.render);
+    };
+    section.append(more);
+  }
+  // Keep citations and the complete original text, including all prose limitations.
+  if (task.status !== "succeeded") return;
+  for (const table of host.querySelectorAll(".answer-prose .table-scroll")) {
+    const count = table.querySelectorAll("tbody tr").length;
+    if (count < 5) continue;
+    const fold = document.createElement("details");
+    fold.className = "answer-more";
+    const label = document.createElement("summary");
+    label.textContent = "查看正文表格 · " + count + " 行";
+    table.replaceWith(fold);
+    fold.append(label, table);
+  }
+  if (!published && (charts.length || widget)) draftCanvas?.(section, task);
+}
+
 /** Chart UI is a rendering of immutable server artifacts. No client aggregation. */
-export function createCharts({ api, state, authHeaders, escapeHtml, cellToString, openRef, refreshContext, openLineage }) {
+export function createCharts({ api, state, authHeaders, escapeHtml, cellToString, openRef, openResult, refreshContext, openLineage }) {
   let activeExport = null;
   const $ = (id) => document.getElementById(id);
   const echartsLoader = { promise: null };
@@ -381,8 +450,12 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     const data = artifact.data || { columns: [], rows: [] };
     const table = document.createElement("table");
     const thead = document.createElement("thead");
+    // Right-align numeric *types* but always display the exact value from the snapshot.
+    const align = data.columns.map(column =>
+      /^(?:(?:tiny|small|medium|big)?int(?:eger|[248])?|short|long(?:long)?|float[48]?|double|real|(?:new)?decimal|numeric)\b/i.test(column.type)
+        ? ' class="numeric-cell"' : "");
     thead.innerHTML =
-      "<tr>" + data.columns.map((column) => "<th>" + escapeHtml(column.name) + "</th>").join("") + "</tr>";
+      "<tr>" + data.columns.map((column, i) => '<th scope="col"' + align[i] + ">" + escapeHtml(column.name) + "</th>").join("") + "</tr>";
     if (artifact.id) {
       const evidenceHead = document.createElement("th");
       evidenceHead.textContent = "证据";
@@ -396,7 +469,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     for (let index = start; index < end; index++) {
       const row = rows[index];
       const tr = document.createElement("tr");
-      tr.innerHTML = row.map((cell) => "<td>" + escapeHtml(cellToString(cell)) + "</td>").join("");
+      tr.innerHTML = row.map((cell, i) => "<td" + (align[i] || "") + ">" + escapeHtml(cellToString(cell)) + "</td>").join("");
       if (artifact.id) {
         const cell = document.createElement("td");
         const button = document.createElement("button");
@@ -414,15 +487,21 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     return table;
   }
 
-  function populateChartTable(pane, artifact) {
+  function populateChartTable(panel, artifact) {
     const pageSize = 50;
     const count = artifact.data?.rows?.length ?? 0;
+    const pane = document.createElement("div");
+    pane.className = "table-pan";
+    pane.tabIndex = 0;
+    pane.setAttribute("role", "region");
+    pane.setAttribute("aria-label", artifactTitle(artifact));
     if (count <= pageSize) {
       pane.appendChild(artifactTable(artifact));
+      panel.appendChild(pane);
       return;
     }
     const controls = document.createElement("div");
-    controls.style.cssText = "position:sticky;top:0;left:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 0;background:var(--panel)";
+    controls.className = "table-pager";
     const range = document.createElement("span");
     range.className = "muted";
     range.setAttribute("role", "status");
@@ -433,8 +512,7 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     previous.textContent = "上一页";
     next.textContent = "下一页";
     controls.append(previous, range, next);
-    pane.appendChild(controls);
-    pane.style.scrollPaddingTop = "48px";
+    panel.append(controls, pane);
     let start = 0;
     let table;
     function renderPage() {
@@ -501,7 +579,12 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
 
     const head = document.createElement("div");
     head.className = "cc-head";
-    const meta = [spec.scope?.window, spec.unit, summary.cells != null ? summary.cells + " 个数据点" : null]
+    const period = spec.scope?.window;
+    // The complete period definition, including SQL predicates, is in 口径与来源.
+    const shortPeriod = period && period.length <= 40 && !/确认|[<>=]|\b(?:where|between)\b/i.test(period) ? period : "";
+    const count = compiled.renderer === "table" && artifact.data?.rows
+      ? artifact.data.rows.length + " 行" : summary.cells != null ? summary.cells + " 个数据点" : null;
+    const meta = [shortPeriod, spec.unit, count]
       .filter(Boolean)
       .join(" · ");
     const heading = document.createElement("div");
@@ -569,16 +652,34 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
         alert(error.message),
       );
 
+    const tablePane = document.createElement("div");
+    tablePane.className = "cc-table";
+    tablePane.dataset.tablePanel = "";
+    const zoom = document.createElement("button");
+    zoom.type = "button";
+    zoom.className = "ghost";
+    zoom.textContent = "放大表格";
+    zoom.setAttribute("aria-haspopup", "dialog");
+    zoom.dataset.tableZoom = artifactTitle(artifact);
+    csv.dataset.tableCsv = "";
     if (compiled.renderer === "table") {
       plot.style.display = "none";
-      const wrap = document.createElement("div");
-      wrap.className = "cc-table";
-      wrap.style.display = "block";
-      populateChartTable(wrap, artifact);
-      card.appendChild(wrap);
-      tools.appendChild(csv);
+      populateChartTable(tablePane, artifact);
+      card.appendChild(tablePane);
+      tools.append(zoom, csv);
       card.appendChild(chartSources(artifact));
       return card;
+    }
+
+    const trendFields = openResult && trendPreset(spec, option);
+    if (trendFields) {
+      const trend = document.createElement("button");
+      trend.type = "button";
+      trend.className = "ghost";
+      trend.textContent = "圈选趋势";
+      trend.title = "在完整结果中选择可加总的指标，比较相邻时段和分项变化";
+      trend.onclick = () => openResult(spec.result_id, { trendFields });
+      tools.append(trend);
     }
 
     // One export entry keeps the action row scannable: the format is picked inside the menu.
@@ -629,16 +730,15 @@ export function createCharts({ api, state, authHeaders, escapeHtml, cellToString
     tableButton.className = "ghost";
     tableButton.textContent = "数据";
     tableButton.setAttribute("aria-expanded", "false");
+    zoom.hidden = tablePane.hidden = true;
     tableButton.onclick = () => {
       if (!tablePane.firstChild) populateChartTable(tablePane, artifact);
-      card.classList.toggle("show-table");
-      tableButton.setAttribute("aria-expanded", String(card.classList.contains("show-table")));
+      zoom.hidden = tablePane.hidden = !tablePane.hidden;
+      tableButton.setAttribute("aria-expanded", String(!tablePane.hidden));
     };
-    const tablePane = document.createElement("div");
-    tablePane.className = "cc-table";
     card.appendChild(tablePane);
     card.appendChild(chartSources(artifact));
-    tools.appendChild(tableButton);
+    tools.append(tableButton, zoom);
     tools.appendChild(exportWrap);
 
     const refs = document.createElement("div");

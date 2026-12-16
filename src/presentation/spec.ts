@@ -2,7 +2,8 @@ import { z } from "zod";
 import { AppError } from "../errors.js";
 
 const id = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,31}$/);
-const label = z.string().trim().min(1).max(80).regex(/^[\p{L}\p{N} .,_，。·%（）()、/+—\-]+$/u);
+export const plainLabel = /^[\p{L}\p{N} .,_，。：×·%（）()、/+—\-]+$/u;
+const label = z.string().trim().min(1).max(80).regex(plainLabel);
 const field = z.string().min(1).max(100).regex(/^[^\p{C}<>]+$/u);
 const base = { id, label: label.optional() };
 const result = { ...base, result_id: z.string().regex(/^res_[a-z0-9]{8,32}$/) };

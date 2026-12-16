@@ -179,7 +179,7 @@ test("filtering and scenario input reuse saved results without another API reque
     api: async (path: string) => {
       calls.push(path);
       if (path.startsWith("/v1/results/")) return {
-        columns: [{ name: "地区" }, { name: "金额" }], rows: [["华东", 200], ["华南", 99]], rowCount: 600, nextOffset: 100,
+        columns: [{ name: "地区" }, { name: "金额" }], rows: [["华东", 200], ["华南", 99]], rowCount: 600, nextOffset: 100, truncated: "none",
       };
       return { value: path.endsWith(encodeURIComponent(baseRef)) ? "200" : "1000" };
     },
@@ -207,8 +207,10 @@ test("filtering and scenario input reuse saved results without another API reque
   table.open = true;
   await table.ontoggle!();
   assert.equal(duplicate.hidden, true);
-  const [scope, filter, , count, rows] = table.children[1]!.children;
+  const [scope, filter, tools, count, rows] = table.children[1]!.children;
   assert.match(scope!.textContent, /仅作用于已加载行/);
+  assert.doesNotMatch(scope!.textContent, /源结果已截断/);
+  assert.equal(tools!.children[1]!.dataset.tableZoom, "筛选分析结果");
   filter!.value = "华南";
   filter!.oninput!();
   assert.match(count!.textContent, /显示 1 行/);
@@ -218,6 +220,23 @@ test("filtering and scenario input reuse saved results without another API reque
   table.open = false;
   await table.ontoggle!();
   assert.equal(duplicate.hidden, false);
+
+  const extra: Element = context.mount(JSON.stringify({ type: "table", source: baseRef }), citedAnswer);
+  const folded = { hidden: false };
+  let toggle!: () => void;
+  const more = { open: true, addEventListener(_event: string, listener: () => void) { toggle = listener; } };
+  const turn = { querySelectorAll: () => [{ ...duplicate, closest: () => folded }] };
+  Object.assign(extra, { closest: (selector: string) => selector === ".answer-more" ? more : turn });
+  extra.open = true;
+  await extra.ontoggle!();
+  assert.ok(folded.hidden, "the whole identical prose table, including its summary, hides while filtering");
+  more.open = false;
+  toggle();
+  assert.equal(folded.hidden, false, "closing other views restores the original table");
+  more.open = true;
+  toggle();
+  assert.ok(folded.hidden);
+  assert.equal(calls.length, 4, "reopening the parent reuses the table");
 });
 
 test("the answer's opening paragraph is marked as the conclusion", async () => {

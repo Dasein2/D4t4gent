@@ -879,6 +879,16 @@ html:not(.dark) button.danger:hover:not(:disabled) { color: #b91c1c; }
 .task-process-status { margin-left: 8px; color: var(--muted); }
 .task-process-body { padding-top: 8px; }
 .answer-prose { overflow-wrap: anywhere; }
+.answer-figures { min-width: 0; }
+.answer-figures:not(:empty) { margin: 10px 0 14px; }
+.answer-more { margin-block: 6px; min-width: 0; }
+.answer-more > summary, .answer-figures > button.canvas-draft {
+  width: fit-content; font: 500 13px/1.6 var(--font); color: var(--accent); cursor: pointer;
+  padding-block: 5px;
+}
+.answer-more > summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+.answer-more > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.answer-figures > button.canvas-draft { padding-inline: 0; }
 #composer.needs-connection .composer-actions { display: none; }
 .needs-connection .composer-notice { background: var(--surface-subtle); border-color: var(--border); color: var(--text-secondary); }
 .needs-connection .composer-notice button { color: var(--accent); border-color: var(--accent-border); }
@@ -925,7 +935,7 @@ html:not(.dark) :is(#connStatus.ok, #connBadge[data-ready="true"]) { color: #047
 .answer-view input[type="range"], .answer-view output { display: block; margin-top: 6px; }
 .answer-view input[type="range"] { width: min(100%, 28rem); accent-color: var(--accent); }
 .answer-view output { font-weight: 600; font-variant-numeric: tabular-nums; }
-.answer-view .table-scroll { max-height: 24rem; overflow: auto; }
+.answer-view .table-actions { display: flex; flex-wrap: wrap; align-items: center; }
 .answer-sql, .task-result-evidence { margin: 8px 0; min-width: 0; font-size: 12px; }
 .answer-sql > summary, .task-result-evidence > summary { color: var(--muted); cursor: pointer; }
 .task-result-evidence > p { color: var(--muted); font-size: 12px; }

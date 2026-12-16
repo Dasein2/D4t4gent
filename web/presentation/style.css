@@ -84,12 +84,13 @@ d4-analysis {
   & .original .Row > d4-metric { flex:0 1 auto }
   & .original .source-cell { font-size:13px;min-height:28px;padding:2px 5px;color:var(--text-secondary) }
   & .grouped-view .view-body { min-height:var(--plot-height,280px) }
-  & .grouped-view d4-datatable { display:grid;grid-template-rows:minmax(0,1fr) auto;height:var(--plot-height,280px) }
+  & .grouped-view d4-datatable > [data-table-panel] { display:grid;grid-template-rows:minmax(0,1fr) auto;height:var(--plot-height,280px) }
   & .grouped-view .scroll { scrollbar-width:thin;overscroll-behavior:contain }
   & .grouped-view .scroll table { font-family:var(--font);font-size:13px;margin:0 }
   & .grouped-view th { position:sticky;top:0;z-index:1;background:var(--panel-2) }
   & .grouped-view .scroll :is(td,th):last-child { text-align:right }
-  & .grouped-view .scroll button { color:var(--text);padding:2px 0;min-height:30px }
+  & d4-datatable > [data-table-panel] > .scroll { max-height:min(31rem,55dvh) }
+  & .table-pan button { color:var(--text);padding:2px 0;min-height:30px;text-align:inherit }
   @container (max-width: 510px) {
     & .picker { display:grid;grid-template-columns:minmax(0,1fr) }
     & .calendar { grid-template-columns:repeat(4,minmax(0,1fr)) }
@@ -111,7 +112,7 @@ d4-analysis {
     & :is(.Metric,.EvidenceLink):hover small, & .EvidenceLink:hover { color:var(--accent-hover) }
     & button:not(:disabled):hover, & .choice:not(:has(:checked)):hover { background:var(--surface-hover);border-color:transparent }
     & .choice:not(:has(:checked)):hover { border-color:var(--border-strong) }
-    & .grouped-view :is(.scroll,.original) button:hover { color:var(--link);text-decoration:underline }
+    & :is(.table-pan,.original) button:hover { color:var(--link);text-decoration:underline }
   }
   @media (prefers-reduced-motion:no-preference) {
     & .choice, & .modes button { transition:transform 120ms cubic-bezier(.23,1,.32,1) }

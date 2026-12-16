@@ -45,6 +45,7 @@ export interface Projection {
   plan?: AnalysisPlan;
   reviewed: boolean;
   saved: boolean;
+  interactive?: boolean;
   workerUnavailable?: boolean;
   groups: ReadonlySet<ToolGroup>;
 }
@@ -60,12 +61,15 @@ export function projectTools<T extends { name: string; parameters: unknown; desc
     if (management.has(name)) return state.groups.has("management");
     if (compute.has(name)) return state.saved || ready || state.groups.has("compute");
     if (visuals.has(name)) return state.groups.has("visuals") || visual || (state.saved && name === "chart_create");
-    if (name === "presentation_publish") return state.groups.has("visuals") || visual || state.reviewed;
+    if (name === "presentation_publish") return state.groups.has("visuals") || visual || state.reviewed || state.interactive;
     return true;
   }).map(tool => {
     if (state.lean && !state.reviewed && tool.name === "presentation_publish") {
       // Only the grouped shorthand is legal before a review. Do not weaken the tool validator.
-      return { ...tool, parameters: dashboard, description: "Grouped dashboard: complete result, one row per group. Omit kind for automatic selection. Optional trend for additive daily totals and brushable breakdowns. Cite selected zero-based rows. Includes evidence review. For a custom view call analysis_review first to load the full component schema." };
+      return { ...tool, parameters: dashboard, description: "Publish one interactive view. Use dashboard.trend without kind for brushable additive daily totals, preceding period and contributions. Otherwise one unique row per group, omit kind for auto. Includes review of selected zero-based rows. For filterable details, repeated dates, multiple metrics or limited evidence call analysis_review first to unlock custom components." };
+    }
+    if (state.interactive && tool.name === "analysis_review") {
+      return { ...tool, description: "For this interactive request, after reviewing exact displayed cells call presentation_publish with components before answering. " + tool.description };
     }
     return tool;
   });
@@ -74,8 +78,8 @@ export function projectTools<T extends { name: string; parameters: unknown; desc
 export function leanGuidance(names: ReadonlySet<string>) {
   return [
     "Call only currently offered tools. session_info(tool_group=compute|visuals|management) reveals that group for three idle turns.",
-    "Saved results or a ready plan reveal local compute. For plots use chart_create after saving rows. Request visuals for diagrams.",
-    names.has("presentation_publish") && "A ready chart/report plan reveals dashboard. Review first for custom components.",
+    "Saved results or a ready plan reveal local compute. For standalone plots use chart_create. Request visuals for diagrams.",
+    names.has("presentation_publish") && "For interactive views and canvases, a ready chart/report or interactive plan reveals presentation_publish. Review first for custom components.",
     names.has("execute_code") && "Python requires a ready plan.",
     "Never add a plan for a simple lookup just to unlock tools. Budget is included in tool replies. Request management for snapshot edits, chart edits or explicit job actions."
   ].filter(Boolean).join("\n");

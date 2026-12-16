@@ -145,7 +145,11 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
         const review = { status, refs, limitations };
         if (findings && limitations.length) lines.push("", "适用范围与限制", ...limitations.map(note => "- " + note));
         runtime.setAnalysisReview(review, findings ? lines.join("\n") : undefined);
-        return findings ? reply({ ...review, instruction: "Reply exactly [[findings]] alone. The server supplies values and citations." }) : reply(review);
+        const instruction = [
+          refs.length && runtime.wantsPresentation?.() && "Before replying, call presentation_publish with version:1 and components using the reviewed cells. Preserve limitations and avoid duplicate tables.",
+          findings && "Reply exactly [[findings]] alone. The server supplies values and citations.",
+        ].filter(Boolean).join(" ");
+        return instruction ? reply({ ...review, instruction }) : reply(review);
       },
     }),
   ];

@@ -9,6 +9,8 @@
  * a goal containing "撤回" holds before the step that invalidates the review.
  * Pass --trend or ask "收入趋势" for 35 days of sales. Pick a range and an optional source,
  * then click 追问此视图 and ask "这段时间的收入是多少？" to check the saved selection.
+ * Pass --wide-table or ask "宽表演练" for a 7 × 3 table, a line chart and a same-result filter.
+ * Ask "分页演练" for 90 rows, "折线演练" for an ordinary daily chart, or "确认演练" to resolve a question.
  */
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -24,7 +26,8 @@ const recovery = process.argv.includes("--recovery");
 const app = await testConfig();
 app.analysisWorkspace = app.presentation = app.uiEvents = true;
 app.persistentCanvases = process.argv.includes("--canvases");
-app.compactTools = recovery;
+app.compactTools = recovery || process.argv.includes("--lean");
+if (process.argv.includes("--lean")) app.coreTools = app.leanTools = true;
 app.budgets.taskTimeoutMs = 180_000;
 app.budgets.queryTimeoutMs = 10_000;
 app.sessionTtlMs = 30 * 60_000;
@@ -65,6 +68,13 @@ const breakdown = (column: string, fields: string[]) => fields.map(field =>
 const daily = `SELECT day::text AS day, sum(amount) AS income,
   ${breakdown("market", markets)}, ${breakdown("channel", channels)} FROM revenue GROUP BY day ORDER BY day`;
 const trendTitle = "每日收入趋势";
+const wideTable = (paged: boolean) => `SELECT day::text AS dt, channel, sum(amount) AS daily_channel_income_usd,
+  sum(CASE WHEN market = '美国' THEN amount ELSE 0 END) AS united_states_income_usd,
+  sum(CASE WHEN market = '日本' THEN amount ELSE 0 END) AS japan_income_usd,
+  sum(CASE WHEN market = '德国' THEN amount ELSE 0 END) AS germany_income_usd,
+  sum(CASE WHEN market = '英国' THEN amount ELSE 0 END) AS united_kingdom_income_usd
+  FROM revenue WHERE day >= DATE '${paged ? "2026-11-16" : "2026-12-09"}' GROUP BY day, channel
+  ORDER BY day, CASE WHEN channel = '自然' THEN 0 ELSE 1 END, channel`;
 
 const plan = { name: "analysis_plan", args: { kind: "descriptive", delivery: "report", scope_status: "ready", metric: "fixture", definition_basis: "fixture" } };
 const queries = [{ name: "query_execute", args: { sql: "SELECT region, amount, orders, day::text AS day, target FROM sales" } }, { name: "query_execute", args: { sql: "SELECT * FROM stores" } }];
@@ -85,6 +95,18 @@ const view = (sales: string, stores: string, kind = "bar") => ({ version: 1, com
   { component: "DataTable", id: "detail", fields: ["region", "store", "amount"], result_id: stores, label: "门店明细" },
 ] });
 const releases: Array<() => void> = [];
+function confirmRegion(text: string, result: string | undefined) {
+  if (!text.includes("Continue the same analysis")) return [{ name: "ask_user", args: {
+    question: "需要核对哪个地区的销售额？", impact: "所选地区会决定查询范围。",
+    options: [{ id: "east", label: "华东" }, { id: "south", label: "华南" }],
+  } }];
+  const south = text.includes('"answer":"华南"');
+  if (!south && !text.includes('"answer":"华东"')) return [{ content: "未识别出需要核对的地区。" }];
+  const ref = result + "#row=0&col=1";
+  return [plan, { name: "query_execute", args: { sql: `SELECT region, amount FROM sales WHERE region = '${south ? "华南" : "华东"}'` } },
+    { name: "analysis_review", args: { status: "supported", refs: [ref] } },
+    { content: `销售额为 ${south ? "98.1200" : "123.4500"} 元（${ref}）。` }];
+}
 function trendFollowUp(content: string, tools: string) {
   const json = content.match(/\n(\{.*"selected_view".*\})\n\nUser request:/)?.[1];
   if (!json) return;
@@ -129,6 +151,10 @@ const model = createServer(async (req, res) => {
   const publish = { name: "presentation_publish", args: view(ids[0]!, ids[1]!) };
   const answer = `华东销售额 123.4500 ${ids[0]}#row=0&col=1；门店明细 60.00 ${ids[1]}#row=0&col=2`;
   const sales = ids.at(-1);
+  // Reuse the original wide-table result on the console's generated follow-up, even if a
+  // newer result exists. The harness deliberately makes no second source query.
+  const priorWide = goal.includes("请复用这次分析的已存结果") &&
+    [...JSON.stringify(messages.slice(0, lastUser)).matchAll(/\b(res_[a-z0-9]{8,32})#row=18&col=2\b/g)].at(-1)?.[1];
   const verified = { name: "analysis_review", args: { status: "supported", refs: [sales + "#row=0&col=1"] } };
   const checked = { content: "华东销售额为 123.4500 元（" + sales + "#row=0&col=1）。" };
   const steps = followUp ?? (goal.includes("故障演练") && !goal.includes("Continue unfinished") ? [queries[0], { content: "尚未生成。" }]
@@ -136,6 +162,34 @@ const model = createServer(async (req, res) => {
     : recovery && goal.includes("Recalculate the original question") ? [queries[0], verified, checked]
     : recovery && goal.includes("核对销售额") ? [{ ...plan, args: { ...plan.args, metric: "销售额", population: "华东地区", window: "2026 年 12 月" } }, queries[0], verified,
       { content: "华东销售额为 123.4500 元（" + sales + "#row=1&col=1）。" }]
+    : priorWide ? [{ ...plan, args: { ...plan.args, delivery: "table" } },
+      { name: "analysis_review", args: { status: "supported", refs: [priorWide + "#row=18&col=2"] } },
+      { name: "presentation_publish", args: { version: 1, components: [
+        { id: "root", component: "Column", children: ["title", "date", "channel", "rows"] },
+        { id: "title", component: "Text", label: "日期×渠道收入明细（美元）" },
+        { id: "date", component: "DateRange", label: "日期", field: "dt", result_id: priorWide },
+        { id: "channel", component: "Select", label: "渠道", field: "channel", result_id: priorWide },
+        { id: "rows", component: "DataTable", result_id: priorWide,
+          fields: ["dt", "channel", "daily_channel_income_usd", "united_states_income_usd", "japan_income_usd", "germany_income_usd", "united_kingdom_income_usd"],
+          column_labels: ["日期", "渠道", "收入", ...markets] },
+      ] } }, { content: "末日自然渠道收入为 7383 美元（" + priorWide + "#row=18&col=2）。" }]
+    : goal.includes("确认演练") ? confirmRegion(text, sales)
+    : goal.includes("折线演练") ? [plan, { name: "query_execute", args: { sql: daily } },
+      { name: "chart_create", args: { result_id: sales, type: "line", title: "每日收入", unit: "美元",
+        x: { field: "day" }, value: { field: "income" } } },
+      { name: "analysis_review", args: { status: "supported", refs: [sales + "#row=34&col=1"] } },
+      { content: `最近一天的收入为 16915 美元（${sales}#row=34&col=1）。` }]
+    : goal.includes("宽表演练") ? [plan, { name: "query_execute", args: { sql: wideTable(false) } },
+      { name: "chart_create", args: { result_id: sales, type: "table", title: "日期 × 渠道收入明细", unit: "美元" } },
+      { name: "chart_create", args: { result_id: sales, type: "line", title: "各渠道每日收入", unit: "美元",
+        x: { field: "dt" }, value: { field: "daily_channel_income_usd" }, series: { field: "channel" } } },
+      { name: "analysis_review", args: { status: "supported", refs: [0, 18].map(i => sales + "#row=" + i + "&col=2") } },
+      { content: `自然渠道收入从首日的 6088 美元（${sales}#row=0&col=2）升至末日的 7383 美元（${sales}#row=18&col=2）。\n\n` +
+        "```d4t4-view\n" + JSON.stringify({ type: "table", source: sales }) + "\n```" }]
+    : goal.includes("分页演练") ? [plan, { name: "query_execute", args: { sql: wideTable(true) } },
+      { name: "chart_create", args: { result_id: sales, type: "table", title: "日期 × 渠道收入明细", unit: "美元" } },
+      { name: "analysis_review", args: { status: "supported", refs: [sales + "#row=0&col=0"] } },
+      { content: `各渠道按日列出总收入与市场分项，首日为 2026-11-16（${sales}#row=0&col=0）。` }]
     : goal.includes("趋势") ? [plan, { name: "query_execute", args: { sql: daily } }, { name: "presentation_publish", args: { dashboard: {
         result_id: sales, title: trendTitle, dimension: "day", measure: "income", measure_label: "收入", rows: [34, 27],
         trend: { aggregation: "sum", groups, unit: "美元" },
@@ -181,6 +235,7 @@ if (recovery) {
 }
 const task = process.argv.includes("--resume") ? session.submit("故障演练，生成仪表板")
   : recovery ? session.submit("核对销售额，看看华东地区的情况", { maxTurns: 4 })
+  : process.argv.includes("--wide-table") ? session.submit("宽表演练，给我按日期和渠道展示收入明细表")
   : process.argv.includes("--trend") ? session.submit("最近 35 天的收入趋势如何？按市场和渠道查看变化来源。")
   : session.submit(process.argv.includes("--dashboard") ? "分组仪表板" : "区域销售与门店分析");
 await until(() => Boolean(task.finished_at), 60_000);

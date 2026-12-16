@@ -1,6 +1,19 @@
 // DOM-free view state helpers, shared by the renderer and its tests.
 export const controls = ["Select", "Slider", "DateRange", "Trend"];
 
+// Bindings carry exact decimal strings. Align the full column consistently across filters
+// and pages, without casting its cells or treating zero-padded identifiers as amounts.
+export function numericColumn(rows, column) {
+  let found = false;
+  for (const row of rows) {
+    const cell = row[column];
+    if (cell === null) continue;
+    if (typeof cell !== "number" && !(typeof cell === "string" && /^-?(0|[1-9]\d*)(\.\d+)?(e[+-]?\d+)?$/i.test(cell))) return false;
+    found = true;
+  }
+  return found;
+}
+
 /** The distinct values a control offers, in display order. */
 export function controlValues(c, data) {
   const index = data.fields.indexOf(c.field);

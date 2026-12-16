@@ -18,11 +18,25 @@ it("all eagerly imported console modules are served over HTTP, including progres
     const urls = [...page.matchAll(/^import[^\n]+from "(\/[^"\n]+)";/gm)].map(match => match[1]!);
     assert.ok(urls.includes("/task-progress.js"));
     assert.ok(urls.includes("/answer-evidence.js"));
+    assert.ok(urls.includes("/table-dialog.js"));
+    assert.ok(page.includes('href="/table-dialog.css"'));
+    const tables = await fetch(base + "/table-dialog.css");
+    assert.equal(tables.status, 200);
+    assert.match(tables.headers.get("content-type")!, /text\/css/);
+    assert.match(await tables.text(), /\.table-pan table\s*\{[^}]*width:\s*max-content;[^}]*min-width:\s*100%/);
+    for (const html of [page, await fetch(base + "/accounts").then(res => res.text())]) {
+      assert.ok(html.includes('href="/select-menu.css"'));
+      assert.ok(html.includes('src="/select-menu.js"'));
+    }
+    const menus = await fetch(base + "/select-menu.css");
+    assert.equal(menus.status, 200);
+    assert.match(menus.headers.get("content-type")!, /text\/css/);
+    assert.match(await menus.text(), /\.select-option\.selected/);
     const workbench = await fetch(base + "/workbench.js").then(res => res.text());
     // Three top-level rails stay: catalog, evidence, knowledge; the knowledge library keeps its panes.
     assert.match(workbench, /\["catalog", "目录"\][\s\S]*\["evidence", "证据"\][\s\S]*\["business", "知识"\]/);
     assert.match(workbench, /业务资料[\s\S]*术语库[\s\S]*SQL 库/);
-    for (const url of [...urls, "/glossary.js", "/sql-library.js", "/library-ui.js"]) {
+    for (const url of [...urls, "/glossary.js", "/sql-library.js", "/library-ui.js", "/select-menu.js"]) {
       const response = await fetch(base + url);
       assert.equal(response.status, 200, url);
       assert.match(response.headers.get("content-type")!, /javascript/, url);

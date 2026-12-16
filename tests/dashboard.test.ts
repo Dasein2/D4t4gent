@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
+import { createDatabaseTools, type ToolRuntime } from "../src/agent/tools.js";
 import { dashboardSpec } from "../src/presentation/spec.js";
-import { calendarLabels, groupedView, measureText } from "../web/presentation/state.js";
+import { calendarLabels, groupedView, measureText, numericColumn } from "../web/presentation/state.js";
 import { option } from "../web/presentation/plots.js";
 import { harness, plan, queries } from "./support-phase6.js";
 
@@ -10,6 +11,69 @@ const publish = (result_id: string, rows = [1, 0]) => ({
   args: { dashboard: { result_id, title: "地区销售额", dimension: "region", measure: "amount", rows } },
 });
 const summary = { content: "[[dashboard]]" };
+
+it("aligns exact amounts across pages without coercing keys, missing data or dates", () => {
+  const rows = [[null, "2026-12-09", "001", null], ["12345678901234567890.1230", "2026-12-10", "002", null], [0, "2026-12-11", "003", null]];
+  assert.deepEqual(rows[0]!.map((_, i) => numericColumn(rows, i)), [true, false, false, false]);
+});
+
+it("identifies the invalid presentation field without returning its value or untrusted keys", async () => {
+  const tool = createDatabaseTools({
+    db: {}, budgets: {}, currentTaskId: () => "task_fixture", publishPresentation: async () => assert.fail("invalid input reached publisher"),
+  } as unknown as ToolRuntime).find(t => t.name === "presentation_publish")!;
+  const dashboard = publish("res_12345678").args.dashboard;
+  for (const [args, field] of [
+    [{ dashboard: { ...dashboard, title: "<private>" } }, "dashboard.title"],
+    [{ version: 1, components: [{ id: "root", component: "DataTable", result_id: dashboard.result_id,
+      fields: ["day", "region"], column_labels: ["日期×场景：日期", "**private**"] }] }, "components[0].column_labels[1]"],
+    [{ dashboard: { ...dashboard, private: "private" } }, "dashboard"],
+    [{ version: 1 }, "components"],
+  ] as const) {
+    const reply = await tool.execute("publish", args, undefined, undefined, {} as never);
+    assert.equal((reply.details as { code?: string }).code, "INVALID_INPUT");
+    const message = JSON.stringify(reply.content);
+    assert.ok(message.includes(field), message);
+    assert.doesNotMatch(message, /private/);
+  }
+});
+
+it("rejects an ambiguous grouped projection before publishing, retaining original rows and existing component views", async () => {
+  const h = await harness((turn, ids, phase) => {
+    if (!turn) return plan;
+    if (turn === 1) return { name: "query_execute", args: { sql:
+      "SELECT '2026-12-10' AS dt, '日期×场景：' || region AS scene, amount FROM sales ORDER BY region" } };
+    const result_id = ids.at(-1)!;
+    const dashboard = { result_id, dimension: "dt", measure: "amount", rows: [0], title: "明细：日期×场景" };
+    if (phase === 0) {
+      if (turn === 2) return { name: "presentation_publish", args: { dashboard } };
+      if (turn === 3) return { name: "presentation_publish", args: { dashboard: {
+        ...dashboard, dimension: "scene", dimension_label: "日期×场景：分组", measure_label: "金额",
+      } } };
+      return summary;
+    }
+    // The expanded tree matches older persisted views. They still recompile under the original review.
+    if (turn === 2) return { name: "analysis_review", args: { status: "supported",
+      refs: [result_id + "#row=0&col=0", result_id + "#row=0&col=2"] } };
+    if (turn === 3) return { name: "presentation_publish", args: dashboardSpec(dashboard) };
+    return { content: "2026-12-10（" + result_id + "#row=0&col=0）首行金额 123.4500（" + result_id + "#row=0&col=2）。" };
+  });
+  try {
+    const { task, events } = await h.run("按日期和场景展示金额");
+    const calls = events.filter(e => e.type === "tool_finished" && e.data.tool === "presentation_publish");
+    assert.equal(calls[0]?.data.error_code, "INVALID_INPUT");
+    assert.match(String(calls[0]?.data.summary), /dashboard\.dimension.*repeated labels/);
+    assert.equal(calls[1]?.data.is_error, false);
+    assert.equal(events.filter(e => e.type === "ui_message").length, 1);
+    assert.equal(task.status, "succeeded", JSON.stringify(task.error));
+    assert.match(task.answer!, /明细：日期×场景[\s\S]*日期×场景：华东/);
+    assert.deepEqual(task.analysis_review?.refs, [1, 2].map(col => h.ids[0] + "#row=0&col=" + col));
+    h.reset(1);
+    const historical = await h.run("查看原有组件视图");
+    assert.equal(historical.task.status, "succeeded", JSON.stringify(historical.task.error));
+    await h.restart();
+    assert.equal((await h.service.readPresentation(historical.task.id, h.owner)).status, "published");
+  } finally { await h.close(); }
+});
 
 it("pairs a dashboard only when the filter, reviewed metrics and both views share the same bindings", () => {
   const spec = dashboardSpec(publish("res_12345678").args.dashboard);

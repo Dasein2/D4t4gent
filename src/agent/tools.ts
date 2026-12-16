@@ -52,6 +52,8 @@ export interface ToolRuntime {
   revealGroup?(group: ToolGroup): void;
   executeCode?(callId: string, input: unknown, signal?: AbortSignal): ReturnType<AnalysisRuntime["execute"]>;
   workspaceList?(input: WorkspaceRequest): Promise<Record<string, unknown>>;
+  canvasesEnabled?: boolean;
+  wantsPresentation?(): boolean;
   publishPresentation?(input: PublishInput, signal?: AbortSignal): Promise<{ surface_id: string; revision: number }>;
   loadSkill?(callId: string, input: SkillLoadRequest): ReturnType<TaskSkills["load"]>;
 }
@@ -269,6 +271,7 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
             .join(" ")}`,
           `workspace=${capabilities.workspaceName ?? "none"} access=${capabilities.workspaceAccess}${capabilities.workspaceNote ? ` (${capabilities.workspaceNote})` : ""}`,
           `datasets=${snapshot.datasets}`,
+          `presentation_publish=${runtime.publishPresentation ? "enabled" : "disabled"} canvas_save=${runtime.canvasesEnabled ? "enabled" : "disabled"} (independent of SQL workspace and datasets; saving requires a published interactive view, not a chart artifact or an inline widget)`,
           `queries_used=${snapshot.queries.used} queries_limit=${snapshot.queries.limit}`,
           `schemas=${db.scopesView.slice(0, 40).join(", ")}`,
           ...(capabilities.notes.length > 0 ? [`notes=${capabilities.notes.join(" | ")}`] : []),
@@ -604,7 +607,8 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
     name: "chart_create",
     label: "Create chart artifact",
     description:
-      "Turn a result_id into an immutable chart artifact that the console renders. The result must already be " +
+      (runtime.publishPresentation ? "For interactive views and canvases use presentation_publish. " : "") +
+      "Turn a result_id into a standalone chart artifact. The result must already be " +
       "the shape of the chart (one row per point): this layer never aggregates, never sorts strings implicitly " +
       "and never invents missing points. Use line for time, bar for groups, heatmap for two dimensions, and funnel for sequential stage counts of one cohort. A funnel requires x.order with every stage in process order. Pie/donut use x/value, scatter uses numeric x/y/value, and KPI uses one value row. Value sorting and stack modes must be explicit. Use result_transform for TopN+Other.",
     promptSnippet: "Chart a result as bar | line | heatmap | table and return the artifact id plus refs",
@@ -787,13 +791,22 @@ export function createDatabaseTools(runtime: ToolRuntime): ToolDefinition[] {
     tools.push(defineTool({
       name: "presentation_publish",
       label: "Compose a result-bound analysis view",
-      description: "For a complete grouped dashboard call with dashboard ONLY after a ready plan. This reviews selected dimension and measure cells and stages a headline, filter, chart and table together. For custom views use version:1 and components after analysis_review, with outer id root. Use complete data (1-500 rows), one reviewed displayed cell per result, exact reviewed zero-based Metric/EvidenceLink/WhatIf cells. Bind controls by result and field; link adds up to three other bound results the same control filters. WhatIf shows one reviewed numeric cell with a percentage scenario. Mermaid uses two edge fields. Plain labels only. No raw data, code, options or claims. A staged view previews reviewed data while you work and is published only after the answer passes review; staging again replaces it.",
+      description: "Publish an interactive view for 交互视图 or 画布. For additive daily trends and change contributions use dashboard.trend without kind. For a complete grouped dashboard call with dashboard ONLY after a ready plan. This reviews selected dimension and measure cells and stages a headline, filter, chart and table together. For custom views, repeated dates and limited reviews use version:1 and components after analysis_review, with outer id root. For details use Select or DateRange and DataTable. Use complete data (1-500 rows), one reviewed displayed cell per result, exact reviewed zero-based Metric/EvidenceLink/WhatIf cells. Bind controls by result and field; link adds up to three other bound results the same control filters. WhatIf shows one reviewed numeric cell with a percentage scenario. Mermaid uses two edge fields. Plain labels only. No raw data, code, options or claims. A staged view previews reviewed data while you work and is published only after the answer passes review; staging again replaces it.",
       parameters: Type.Unsafe<PublishInput>(z.toJSONSchema(PublishInput, { io: "input" })),
       executionMode: "sequential",
       execute: async (_id, input, signal) => {
         const parsed = PublishInput.safeParse(input);
-        if (!parsed.success || (parsed.data.dashboard && (parsed.data.components || parsed.data.version)))
+        if (!parsed.success) {
+          // Only report schema paths, never supplied values or unknown property names.
+          const issue = parsed.error.issues[0]!;
+          const path = issue.path.join(".").replace(/\.(\d+)/g, "[$1]") || "presentation_publish";
+          throw new AppError("INVALID_INPUT", "Invalid field at " + path + " (" + issue.code + ").");
+        }
+        const { dashboard, components, version } = parsed.data;
+        if (dashboard && (components || version))
           throw new AppError("INVALID_INPUT", "Supply dashboard alone or version:1 with components");
+        if (!dashboard && (!version || !components))
+          throw new AppError("INVALID_INPUT", "Missing " + (!version ? "version:1" : "components") + " for a custom view.");
         const receipt = await runtime.publishPresentation!(parsed.data, signal);
         return textOutput(JSON.stringify(receipt), receipt);
       },

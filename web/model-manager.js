@@ -1,5 +1,5 @@
 // Standalone, build-free model management. The server is authoritative; secrets are write-only.
-export function initModelManager({ api, enhanceSelect, onChange }) {
+export function initModelManager({ api, onChange }) {
   const root = document.getElementById("modelManager");
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   let catalog = null, selected = null, dirty = false, busy = false, revision = 0;
@@ -18,12 +18,6 @@ export function initModelManager({ api, enhanceSelect, onChange }) {
     </div><div id="mmStatus" class="status info" role="status" aria-live="polite">读取中…</div>`;
   function status(text, tone = "info") { $("mmStatus").className = "status " + tone; $("mmStatus").textContent = text; }
   function confirmDiscard() { return !dirty || window.confirm("当前渠道有未保存的更改，要放弃这些更改吗？"); }
-  function enhance() { root.querySelectorAll("select:not([data-enhanced])").forEach((s) => {
-    s.dataset.enhanced = "1";
-    const label = s.closest("label");
-    if (label) label.htmlFor = s.id;
-    enhanceSelect(s);
-  }); }
   function renderList() {
     $("mmReadOnly").hidden = catalog.editable;
     $("mmNew").disabled = $("mmNew").hidden = $("mmImportLabel").hidden = !catalog.editable;
@@ -73,7 +67,6 @@ export function initModelManager({ api, enhanceSelect, onChange }) {
       </fieldset><div class="hint">测试只发送一次最小请求，不保存、不切换默认模型。「设为默认」会同时保存当前渠道；已有会话保持原配置。</div>`;
     syncTargets();
     if (catalog.active.provider === p.id && p.models.some((m) => m.id === catalog.active.modelId)) $("mmTarget").value = catalog.active.modelId;
-    enhance();
     renderList();
     if ($("mmActivate")) $("mmActivate").title = "有未保存的改动时，会先保存渠道再切换默认模型";
   }

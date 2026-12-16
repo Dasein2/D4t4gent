@@ -8,7 +8,7 @@ import { A2UIAdapter } from "./adapter.js";
 import type { Binding, DataBindingResolver } from "./bindings.js";
 import { isoDay } from "./bindings.js";
 import type { FilterValue, InteractionRequest, PresentationView } from "./interaction.js";
-import { dashboardSpec, type Dashboard, CONTROLS, parseSpec, requireUI, type Bound, type Component, type Control, type PresentationSpec, type Trend, type WhatIf } from "./spec.js";
+import { dashboardSpec, type Dashboard, CONTROLS, parseSpec, plainLabel, requireUI, type Bound, type Component, type Control, type PresentationSpec, type Trend, type WhatIf } from "./spec.js";
 import { validateTrendSelection } from "./trend.js";
 import { seriesPlan } from "./decision.js";
 
@@ -98,10 +98,17 @@ export class PresentationRuntime {
     const { staged, tables } = await this.prepare(owner, { ...task, analysis_review: review }, dashboardSpec(input),
       undefined, input.kind || input.trend ? undefined : input.dimension);
     const table = tables[0]!;
+    const dimension = table.fields.indexOf(input.dimension);
+    // Only a new grouped dashboard projects away every other dimension. Keep saved views readable.
+    if (!input.trend) {
+      const labels = table.rows.map(row => String(row[dimension]).trim().replace(/\s+/g, " "));
+      requireUI(new Set(labels).size === labels.length,
+        "dashboard.dimension has repeated labels. Use one row per group or preserve the other dimensions with Select and DataTable after analysis_review.");
+    }
     const pairs = [...new Set(input.rows)].map((row, i) => {
-      const category = String(table.rows[row]![table.fields.indexOf(input.dimension)]);
+      const category = String(table.rows[row]![dimension]);
       // Only interpolate plain text. Custom labels, Markdown or control characters require manual prose.
-      if (!/^[\p{L}\p{N} .,_，。·%（）()、/+—-]+$/u.test(category) || !category.trim()) return;
+      if (!plainLabel.test(category) || !category.trim()) return;
       const amount = table.rows[row]![table.fields.indexOf(input.measure)];
       return category + "（" + review.refs[2 * i] + "） " + amount + "（" + review.refs[2 * i + 1] + "）";
     });

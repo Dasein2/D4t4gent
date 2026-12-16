@@ -46,7 +46,7 @@ function projection(page, date, total, parts) {
   };
 }
 
-export function mountExploreTrend(host, page, openRef) {
+export function mountExploreTrend(host, page, openRef, preset = {}) {
   const { dates, amounts } = candidates(page);
   if (!dates.length || !amounts.length) {
     const reason = !dates.length
@@ -90,6 +90,10 @@ export function mountExploreTrend(host, page, openRef) {
   };
   const date = choose("日期", dates);
   const total = choose("每日总量", amounts);
+  const presetDate = dates.find(i => page.columns[i].name === preset.date);
+  const presetTotal = amounts.find(i => page.columns[i].name === preset.total);
+  if (presetDate !== undefined) date.value = String(presetDate);
+  if (presetTotal !== undefined) total.value = String(presetTotal);
   form.append(el("h3", "", "选择趋势字段"), guide, fields);
   const choices = el("div", "column-choices");
   choices.setAttribute("role", "group");

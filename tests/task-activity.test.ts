@@ -51,6 +51,7 @@ class Element {
   replaceChildren(...nodes: Element[]) { this.text = ""; this.children = []; this.append(...nodes); }
   addEventListener(name: string, callback: Function) { this.listeners[name] = callback; }
   setAttribute() {}
+  querySelector(selector: string) { return this.querySelectorAll(selector)[0] ?? null; }
   querySelectorAll(selectors: string): Element[] {
     const tags = selectors.split(",").map(tag => tag.trim());
     return this.children.flatMap(child => [...(tags.includes(child.tag) ? [child] : []), ...child.querySelectorAll(selectors)]);
@@ -125,9 +126,12 @@ for (const status of ["succeeded", "failed", "cancelled", "incomplete"]) {
       renderAnswer(node: Element, source: string) { node.className = "text final"; node.textContent = source; }, attachResultEvidence() {}, openResult() {},
       diagrams: { attachTask() {} },
       statusNote: (s: string) => { const note = new Element("div"); note.textContent = s; return note; },
+      draftCanvas() {},
       renderArtifactInto() {},
       renderBusinessReport() {},
     });
+    const charts = await readFile(new URL("../web/charts.js", import.meta.url), "utf8");
+    runInContext(charts.replaceAll("export function", "function"), context);
     runInContext(script.slice(script.indexOf("function showAnswer("), script.indexOf("/** Agent-level status")), context);
     runInContext(script.slice(script.indexOf("function taskErrorNote("), script.indexOf("function isNearBottom(")), context);
     context.event = { task_id: "task_live", type: "answer_ready", data: { answer } };
@@ -154,7 +158,7 @@ for (const status of ["succeeded", "failed", "cancelled", "incomplete"]) {
   });
 }
 
-for (const kind of ["follow_up", "intent_confirmation"]) for (const freeText of [false, true]) test(`${kind} card submits ${freeText ? "Other corrections" : "the selected answer"} once and becomes read-only`, async () => {
+for (const kind of ["follow_up", "intent_confirmation"]) for (const freeText of [false, true]) test(`${kind} card submits ${freeText ? "Other corrections" : "the selected answer"} once and leaves the answer area`, async () => {
   const html = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
   const composerSource = await readFile(new URL("../web/chat-composer.js", import.meta.url), "utf8");
   const host = new Element("div");
@@ -240,8 +244,10 @@ for (const kind of ["follow_up", "intent_confirmation"]) for (const freeText of 
     method: "POST", body: { question_id: question.id, ...(freeText ? { text: "请按支付时间" } : { option_id: "paid" }) },
   } };
   assert.equal(JSON.stringify(requests), JSON.stringify(failFirst ? [request, request] : [request]));
-  assert.match(host.textContent, /已确认：按支付时间/);
-  assert.deepEqual(host.querySelectorAll("button").map(button => button.textContent), ["查看指标口径"]);
+  assert.equal(host.children.length, 0, "a confirmed choice is never a conclusion");
+  runInContext('showClarification(question, "task_live")', context);
+  assert.equal(host.children.length, 0, "a late replay cannot re-open a completed question");
+  assert.deepEqual(host.querySelectorAll("button"), []);
   assert.equal(state.pendingQuestion, null);
   assert.equal(elements.goal.value, "保留原草稿");
   assert.equal(elements.btnSend.hidden, true, "the existing task resumes instead of starting a new task");

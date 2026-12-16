@@ -64,7 +64,7 @@ async function mountTable(host, view, { api, openResult, cell }) {
   const scope = element("p", "已加载 " + rows.length + " / " + page.rowCount + " 行"
     + (page.nextOffset !== null ? "，筛选仅作用于已加载行" : "")
     + (page.columns.length > columns.length ? "，仅显示前 " + columns.length + " 列" : "")
-    + (page.truncated ? "，源结果已截断" : ""));
+    + (page.truncated && page.truncated !== "none" ? "，源结果已截断" : ""));
   const filter = element("input");
   filter.type = "search";
   filter.placeholder = "搜索表格";
@@ -72,8 +72,9 @@ async function mountTable(host, view, { api, openResult, cell }) {
   const count = element("p");
   count.setAttribute("role", "status");
   const scroll = element("div");
-  scroll.className = "table-scroll";
+  scroll.className = "table-pan";
   scroll.tabIndex = 0;
+  scroll.setAttribute("role", "region");
   scroll.setAttribute("aria-label", "筛选结果");
   const table = element("table");
   const heading = element("tr");
@@ -99,7 +100,16 @@ async function mountTable(host, view, { api, openResult, cell }) {
     count.textContent = visible.length ? "显示 " + visible.length + " 行" : "没有匹配的结果";
   };
   filter.oninput = render;
-  host.replaceChildren(scope, filter, action("打开完整结果与 SQL", () => openResult(id)), count, scroll);
+  const tools = element("div");
+  tools.className = "table-actions";
+  const zoom = element("button", "放大表格");
+  zoom.type = "button";
+  zoom.className = "ghost";
+  zoom.dataset.tableZoom = "筛选分析结果";
+  zoom.setAttribute("aria-haspopup", "dialog");
+  tools.append(action("打开完整结果与 SQL", () => openResult(id)), zoom);
+  host.dataset.tablePanel = "";
+  host.replaceChildren(scope, filter, tools, count, scroll);
   render();
   return rows;
 }
@@ -143,23 +153,31 @@ export function createAnswerViews(options) {
     const body = element("div");
     const table = view.type === "table";
     details.append(element("summary", table ? "筛选分析结果" : "调整假设并测算"), body);
-    let duplicateTable;
+    let syncDuplicate;
     details.ontoggle = async () => {
-      if (duplicateTable) duplicateTable.hidden = details.open;
+      syncDuplicate?.();
       if (!details.open || body.children.length) return;
       body.replaceChildren(element("p", "正在读取已保存的结果…"));
       try {
         if (table) {
           const rows = await mountTable(body, view, options);
-          const tables = details.parentElement?.querySelectorAll(".answer-prose .table-scroll");
-          duplicateTable = Array.from(tables ?? []).find(candidate => {
+          // A secondary widget may live outside the prose's parent, in this turn's "其他视图".
+          const turn = details.closest?.(".msg.assistant .body") || details.parentElement;
+          const tables = turn?.querySelectorAll(".answer-prose .table-scroll");
+          const duplicate = Array.from(tables ?? []).find(candidate => {
             const existing = Array.from(candidate.querySelectorAll("tbody tr"));
             return existing.length === rows.length && rows.every((row, index) => {
               const cells = Array.from(existing[index].cells);
               return cells.length === row.length && row.every((value, col) => cells[col].textContent.trim() === value.trim());
             });
           });
-          if (duplicateTable) duplicateTable.hidden = details.open;
+          if (duplicate) {
+            const target = duplicate.closest?.(".answer-prose .answer-more") || duplicate;
+            const more = details.closest?.(".answer-more");
+            syncDuplicate = () => { target.hidden = details.open && (!more || more.open); };
+            more?.addEventListener("toggle", syncDuplicate);
+            syncDuplicate();
+          }
         } else {
           await mountScenario(body, view, options);
         }

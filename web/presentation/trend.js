@@ -1,6 +1,7 @@
 import { LitElement, html, svg, nothing, unsafeCSS } from "lit";
 import { amount, percent, trendModel } from "../../src/presentation/trend-model.ts";
 import styles from "./trend.css" with { type: "text" };
+import tableStyles from "../table-dialog.css" with { type: "text" };
 
 const clamp = (n, min, max) => Math.min(Math.max(n, min), max);
 const short = date => date.slice(5).replace("-", "/");
@@ -13,7 +14,7 @@ const left = 52, right = 15, bottom = 188;
 
 class TrendView extends LitElement {
   static properties = Object.fromEntries(["node", "data", "selection", "onSelect", "openRef"].map(k => [k, { attribute: false }]));
-  static styles = unsafeCSS(styles);
+  static styles = [unsafeCSS(styles), unsafeCSS(tableStyles)];
 
   width = 480;
   page = 0;
@@ -331,7 +332,7 @@ class TrendView extends LitElement {
     const columns = [...(group?.cols ?? []), 0];
     const indices = Array.from({ length: Math.min(perPage, n - offset) }, (_, i) => start + offset + i);
     const label = col => col ? this.node.fields[col + 1] : this.measure;
-    return html`<section class="details">
+    return html`<section class="details" data-table-panel>
       <div class="row">
         <div class="line"><h4>每日明细</h4><span>${this.range(start, start + n - 1)}</span></div>
         <div class="switch">${["选中期", "对比期"].map((s, i) => html`<button aria-pressed=${previous === !!i}
@@ -348,6 +349,7 @@ class TrendView extends LitElement {
         </table>
       </div>
       <div class="row hint"><span>点选数值核对原始结果</span>
+        <button type="button" class="link" data-table-zoom=${this.node.label || this.measure} aria-haspopup="dialog">放大表格</button>
         ${n > perPage ? html`<div class="line">
           <button ?disabled=${!page} @click=${() => { this.page = page - 1; this.requestUpdate(); }}>上一页</button>
           ${page + 1} / ${Math.ceil(n / perPage)}

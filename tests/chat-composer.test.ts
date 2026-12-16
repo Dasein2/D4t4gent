@@ -189,6 +189,8 @@ test("answers number clickable citations by first appearance across blocks and p
     `- 总计（来源：${count}、${median}）。（仅统计已结束事件 ${count}）`,
   ].join("\n");
   const html = render(source);
+  assert.equal(html.match(/data-table-zoom=/g)?.length, 1);
+  assert.match(html, /class="table-pan" tabindex="0" role="region"/);
   const citations = [...html.matchAll(/<sup class="citation"><button [^>]*data-value-ref="([^"]+)"[^>]*>\[(\d+)\]<\/button><\/sup>/g)]
     .map(([, target, n]) => [target.replaceAll("&amp;", "&"), Number(n)]);
   assert.deepEqual(citations, [[count, 1], [median, 2], [chart, 3], [count, 1], [median, 2], [count, 1]]);

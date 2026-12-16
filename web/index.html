@@ -288,8 +288,7 @@
   .msg.assistant .body ul, .msg.assistant .body ol { margin: 6px 0 12px; padding-left: 20px; max-width: var(--reading); }
   .msg.assistant .body li { margin: 3px 0; }
   /* A wide result table scrolls inside its own frame; the conversation never pans sideways. */
-  .msg.assistant .body .table-scroll { overflow-x: auto; overscroll-behavior-x: contain; margin: 10px 0; }
-  .msg.assistant .body .table-scroll table { margin: 0; }
+  .msg.assistant .body .table-scroll { margin: 10px 0; }
   .msg.assistant .body table { width: 100%; margin: 10px 0; border: 1px solid var(--border); border-radius: var(--radius-md); border-collapse: separate; border-spacing: 0; overflow: hidden; font-size: var(--text-ui); }
   .msg.assistant .body table th, .msg.assistant .body table td { padding: 9px 14px; }
   .msg.assistant .body table thead th { background: var(--surface-subtle); color: var(--text-secondary); font-weight: 600; white-space: nowrap; }
@@ -379,8 +378,7 @@
   .chart-card .cc-switch.on .cc-switch-track { background: var(--accent); }
   .chart-card .cc-switch.on .cc-switch-knob { transform: translateX(13px); }
   .chart-card .cc-note { font: 11px/1.6 var(--mono); color: var(--muted); margin-top: 6px; }
-  .chart-card .cc-table { max-height: 260px; overflow: auto; margin-top: 10px; display: none; }
-  .chart-card.show-table .cc-table { display: block; }
+  .chart-card .cc-table { margin-top: 10px; }
   .chart-card .cc-sources { border-top: 1px solid var(--border); color: var(--muted); margin-top: 10px; padding-top: 9px; font-size: 12px; }
   .chart-card .cc-sources summary { width: fit-content; cursor: pointer; }
   .chart-card .cc-sources dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; }
@@ -510,35 +508,6 @@
   .tool-detail .pills { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
   .tab { display: inline-flex; align-items: center; gap: 7px; }
   .tab-tag { font: 11px var(--mono); color: var(--muted); padding: 0 5px; border-radius: 999px; border: 1px solid var(--border); }
-
-  /* Custom select: the native <select> stays in the DOM as the source of truth (hidden), while a
-     styled trigger plus an animated listbox render the popup in the console's own design language. */
-  .select-wrap { position: relative; min-width: 0; }
-  .select-wrap > select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; }
-  button.select-trigger { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 34px; padding: 6px 10px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 13px; font-weight: 400; text-align: left; box-shadow: none; }
-  button.select-trigger:hover:not(:disabled):not([aria-expanded="true"]) { background: var(--panel); border-color: var(--border-strong); box-shadow: none; }
-  button.select-trigger:active:not(:disabled) { background: var(--panel); }
-  button.select-trigger:focus-visible, button.select-trigger[aria-expanded="true"] { outline: none; border-color: var(--accent); background: var(--panel); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
-  button.select-trigger:disabled { color: var(--muted); background: var(--panel-2); cursor: not-allowed; }
-  .select-trigger .select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .select-trigger .chev { width: 13px; height: 13px; color: var(--muted); transition: transform .18s ease; }
-  .select-trigger[aria-expanded="true"] .chev { transform: rotate(180deg); }
-  .select-menu { position: fixed; z-index: 10000; min-width: 150px; max-width: min(440px, calc(100vw - 24px)); padding: 5px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; opacity: 0; transform: scale(.98); transform-origin: var(--menu-origin, top center); pointer-events: none; }
-  .select-menu[data-pointer] { transition: opacity 100ms ease, transform 100ms var(--ease-out); }
-  .select-menu.open { opacity: 1; transform: none; pointer-events: auto; }
-  .select-menu[data-pointer].open { transition-duration: 150ms; }
-  .select-trigger[data-keyboard] .chev { transition: none; }
-  @starting-style {
-    .select-menu[data-pointer].open { opacity: 0; transform: scale(.98); }
-  }
-  .select-option { display: flex; align-items: center; gap: 7px; padding: 7px 9px; border-radius: var(--radius-sm); font-size: 12.5px; line-height: 1.45; color: var(--text); cursor: pointer; }
-  .select-option.active { background: var(--surface-hover); }
-  .select-option.selected { background: var(--accent-soft); color: var(--accent); font-weight: 550; }
-  .select-option .check { width: 13px; height: 13px; opacity: 0; }
-  .select-option.selected .check { opacity: 1; }
-  .select-option .opt-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .select-option.disabled { opacity: .45; cursor: not-allowed; }
-  .select-option.disabled.active { background: transparent; }
 
   /* Project-owned model workspace. Constrained panel geometry also works on small servers/laptops. */
   #panelModel, #modelManager, .mm-layout, .mm-layout > *, #mmEditor { min-width: 0; }
@@ -682,9 +651,11 @@
   }
 </style>
 <link rel="stylesheet" href="/workbench.css" />
+<link rel="stylesheet" href="/table-dialog.css" />
 <link rel="stylesheet" href="/canvases.css" />
 <link rel="stylesheet" href="/diagrams.css" />
 <link rel="stylesheet" href="/connection-ui.css" />
+<link rel="stylesheet" href="/select-menu.css" />
 </head>
 <body data-auth-locked>
 <section class="panel" id="accountGate" aria-labelledby="accountTitle">
@@ -1126,11 +1097,12 @@ import { createTaskActivity } from "/task-activity.js";
 import { createTaskProgress } from "/task-progress.js";
 import { renderAnswer, attachResultEvidence, splitAnswerEvidence } from "/answer-evidence.js";
 import { createAnswerViews } from "/answer-views.js";
+import { initTableDialogs } from "/table-dialog.js";
 import { createProcessRenderer } from "/task-tools.js";
 import { createExplorer } from "/explore.js";
 import { initWorkbench } from "/workbench.js";
 import { initRailResize } from "/rail-resize.js";
-import { createCharts, createHistoryFigures } from "/charts.js";
+import { createCharts, createHistoryFigures, answerFigures } from "/charts.js";
 import { createDiagramViewer } from "/diagrams.js";
 import { createBusinessReports } from "/business-report.js";
 import { initAssets, sessionTitle } from "/assets.js";
@@ -1182,7 +1154,7 @@ const state = {
   trailingText: false,
 };
 const { downloadFile, artifactTable, buildChartCard, renderArtifactInto, ensureEcharts } = createCharts({
-  api, state, authHeaders, escapeHtml, cellToString, openRef, refreshContext: () => workbench.refreshContext(),
+  api, state, authHeaders, escapeHtml, cellToString, openRef, openResult, refreshContext: () => workbench.refreshContext(),
   openLineage: artifact => diagrams.generate({ kind: "lineage", target: { type: "chart", id: artifact.id } }, artifact.session_id),
 });
 const exploreResult = createExplorer({ api, downloadFile, openRef, refreshContext: () => workbench.refreshContext() });
@@ -1200,7 +1172,7 @@ async function showPresentation(host, task, payload = null, signal) {
   const holder = existing ?? document.createElement("d4-analysis");
   if (!existing) {
     holder.textContent = "正在加载交互视图…";
-    host.append(holder);
+    host.insertBefore(holder, host.querySelector(".task-process"));
   }
   try {
     presentationModule ??= import("/presentation/index.js");
@@ -1246,7 +1218,31 @@ function draftViewFollowUp(task, view) {
   if (!state.sessionReady) setAnalysisStatus("追问已放入输入框，恢复分析后即可发送。");
 }
 
+function draftCanvas(section, task) {
+  const session = state.sessionId;
+  void viewEvents.then(() => {
+    if (!section.isConnected || session !== state.sessionId || !canvases.enabled) return;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ghost canvas-draft";
+    button.textContent = "生成可保存视图";
+    button.title = "引用本轮结果，填写一条交互视图追问，发送前可修改";
+    button.onclick = () => {
+      if (session !== state.sessionId || !section.isConnected) return;
+      if (state.taskId || composer.busy() || state.pendingQuestion) return setAnalysisStatus("请先完成当前分析。", true);
+      if ($("goal").value.trim() || attachments.files.length || composerContext.request()?.reply_to)
+        return setAnalysisStatus("请先处理输入框里的草稿或引用，再生成可保存视图。", true);
+      const focus = composer.draft("请复用这次分析的已存结果和口径，生成一份可保存到画布的交互视图。保留原始粒度和限制，明细支持筛选，结论只写关键发现。");
+      if (typeof focus !== "function") return setAnalysisStatus(focus, true);
+      composerContext.setQuote(task.id, task.goal);
+      focus();
+    };
+    section.append(button);
+  });
+}
+
 const renderAnswerView = createAnswerViews({ api, openRef, openResult, cell: cellToString });
+initTableDialogs(document);
 const diagrams = createDiagramViewer({ api, state, authHeaders, openResult, openRef, renderChart: renderArtifactInto,
   onCreated: session => workbench.refreshDiagrams(session),
   onFollowUp(request) {
@@ -1910,11 +1906,6 @@ $("resumeProfile").onchange = () => {
 };
 $("btnNewConnection").onclick = () => openConnectionEditor();
 $("btnConnectionDismiss").onclick = () => $("connectionDialog").close();
-
-// Close select menu when dialog closes
-$("connectionDialog").addEventListener("close", () => {
-  if (openSelect) closeSelectMenu(true);
-});
 
 $("queryTimeoutMode").onchange = () => {
   $("queryTimeoutSecondsField").hidden = $("queryTimeoutMode").value !== "manual";
@@ -3061,9 +3052,11 @@ function renderBlocks(source, inline) {
         return "<" + tag + (cls ? ' class="' + cls + '"' : "") + ">" + inline(text) + "</" + tag + ">";
       };
       out.push(
-        '<div class="table-scroll"><table><thead><tr>' + head.map((cell, column) => renderCell("th", cell, column)).join("") + "</tr></thead><tbody>" +
+        '<div class="table-scroll" data-table-panel>' +
+          '<button type="button" class="ghost" aria-haspopup="dialog" data-table-zoom="分析明细">放大表格</button>' +
+          '<div class="table-pan" tabindex="0" role="region" aria-label="分析明细"><table><thead><tr>' + head.map((cell, column) => renderCell("th", cell, column)).join("") + "</tr></thead><tbody>" +
           body.map((row) => "<tr>" + row.map((cell, column) => renderCell("td", cell, column)).join("") + "</tr>").join("") +
-          "</tbody></table></div>",
+          "</tbody></table></div></div>",
       );
       continue;
     }
@@ -3256,12 +3249,8 @@ function clarificationCard(host, question, taskId) {
     card.append(metric);
   }
   host.append(card);
-  const finish = (answer, message = "未回答") => {
-    controls.replaceChildren();
-    controls.hidden = true;
-    status.hidden = false;
-    status.textContent = answer ? `已确认：${answer.text}` : message;
-  };
+  // Confirmed choices remain in the task's metric scope and execution record.
+  const finish = () => card.remove();
   if (!taskId || question.answer) {
     finish(question.answer);
     return { finish };
@@ -3369,7 +3358,7 @@ function showAnswer(source, status = "succeeded", error, finalized = false) {
   renderAnswer(state.answerNode, source, { renderMarkdown, renderView: finalized ? renderAnswerView : undefined,
     status, error, saveSql: saveSql && (sql => saveSql({ sql })) });
   // Answer precedes the collapsed technical history, while the status stays above it.
-  state.assistantEl.insertBefore(state.answerNode, state.activity.root);
+  state.assistantEl.insertBefore(state.answerNode, state.assistantEl.querySelector("d4-analysis") ?? state.activity.root);
   composer.setSource(state.assistantEl, splitAnswerEvidence(source).copy);
 }
 
@@ -3465,7 +3454,6 @@ function handleEvent(event) {
       closeSegment();
       if (state.trailingText && state.lastSegmentText.trim() === String(data.answer || "").trim()) state.lastTextNode?.remove();
       showAnswer(data.answer);
-      for (const id of state.taskMeta?.artifacts || []) void renderArtifactInto(state.assistantEl, id);
       if (follow) $("messages").scrollTop = $("messages").scrollHeight;
       break;
     }
@@ -3486,14 +3474,8 @@ function handleEvent(event) {
       void workbench.refreshContext();
       ensureAssistant();
       closeSegment();
-      for (const question of data.clarifications ?? []) {
-        const card = state.clarificationCards.get(question.id);
-        if (card) card.finish(question.answer);
-        else clarificationCard(state.assistantEl, question);
-      }
-      if (!(data.clarifications ?? []).some(question => question.id === state.pendingQuestion)) {
-        state.clarificationCards.get(state.pendingQuestion)?.finish();
-      }
+      for (const card of state.clarificationCards.values()) card.finish();
+      state.clarificationCards.clear();
       state.pendingQuestion = state.clarificationInput = state.clarificationSending = null;
       const finalAnswer = typeof data.answer === "string" ? data.answer.trim() : "";
       const trailingAnswer = finalAnswer && state.trailingText && state.lastSegmentText.trim() === finalAnswer;
@@ -3507,13 +3489,16 @@ function handleEvent(event) {
         plan: data.analysis_plan, review: data.analysis_review,
         files: data.calculation_files, download: data.calculation_files?.length && calculationDownload(state.sessionId),
       });
-      if (data.surface_id) void showPresentation(state.assistantEl, { ...data, id: event.task_id || state.taskId }, null);
-      else clearPresentation(state.assistantEl);
-      diagrams.attachTask(state.assistantEl, { ...state.taskMeta, ...data, id: event.task_id || state.taskId });
-      if (Array.isArray(data.artifacts)) {
-        for (const artifactId of data.artifacts) void renderArtifactInto(state.assistantEl, artifactId);
-      }
-      for (const resultId of data.business_results ?? []) void renderBusinessReport(state.assistantEl, resultId);
+      if (!data.surface_id) clearPresentation(state.assistantEl);
+      const task = { ...state.taskMeta, ...data, surface_id: data.surface_id, id: event.task_id || state.taskId };
+      answerFigures(state.assistantEl, task, { showPresentation, renderArtifactInto, renderBusinessReport, draftCanvas,
+        load: (parent, label, render) => {
+          const slot = document.createElement("div");
+          parent.append(slot);
+          void render(slot);
+        },
+      });
+      diagrams.attachTask(state.assistantEl, task);
       if (data.error) state.assistantEl.appendChild(taskErrorNote(data.error, { ...state.taskMeta, ...data,
         session_id: state.sessionId, id: event.task_id || state.taskId }));
       state.activity.finish(data, { answerOutside: Boolean(trailingAnswer) });
@@ -4334,7 +4319,6 @@ function showSession(session, tasks) {
         onEvents: (events, host) => { for (const event of events) renderProcessEvent(event, host); },
       });
     }
-    for (const question of task.clarifications ?? []) clarificationCard(body, question);
     if (task.answer) {
       const answer = document.createElement("div");
       renderAnswer(answer, task.answer, { renderMarkdown, renderView: renderAnswerView,
@@ -4347,19 +4331,9 @@ function showSession(session, tasks) {
       plan: task.analysis_plan, review: task.analysis_review,
       files: task.calculation_files, download: task.calculation_files?.length && calculationDownload(session.session_id),
     });
-    if (task.surface_id && ["running", "succeeded"].includes(task.status)) {
-      deferFigure(body, "交互视图", (slot, signal) => showPresentation(slot, task, null, signal));
-    }
+    answerFigures(body, task, { load: deferFigure, showPresentation, renderArtifactInto, renderBusinessReport, draftCanvas });
     diagrams.attachTask(body, task);
     if (task.error) body.append(taskErrorNote(task.error, task));
-    for (const artifactId of new Set(task.artifacts)) {
-      deferFigure(body, "图表", (slot, signal) =>
-        renderArtifactInto(slot, artifactId, { followBottom: Boolean(session.current_task_id), signal }));
-    }
-    for (const resultId of new Set(task.business_results)) {
-      deferFigure(body, "分析结果", (slot, signal) =>
-        renderBusinessReport(slot, resultId, { signal }), { prepend: true });
-    }
   }
   state.taskId = session.current_task_id || null;
   applySession(session);
@@ -4375,10 +4349,6 @@ function showSession(session, tasks) {
       ensureAssistant();
       for (const question of current.clarifications ?? []) {
         if (!question.answer && current.status === "waiting_for_user") showClarification(question, current.id);
-        else {
-          ensureAssistant();
-          state.clarificationCards.set(question.id, clarificationCard(state.assistantEl, question));
-        }
       }
     }
     $("btnCancel").disabled = false;
@@ -4473,219 +4443,6 @@ $("btnReconnect").onclick = async () => {
   }
 };
 
-// ------------------------------------------------------------ custom selects
-// The native <select> stays in the DOM as the source of truth — every read of .value / .options and
-// every "change" listener keeps working. A styled trigger renders its label, and one shared listbox
-// (fixed-positioned, so panel overflow never clips it) animates open in the console's own style.
-const selectSync = new WeakMap();
-{
-  const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
-  Object.defineProperty(HTMLSelectElement.prototype, "value", {
-    configurable: true,
-    get() { return desc.get.call(this); },
-    set(value) { desc.set.call(this, value); selectSync.get(this)?.(); },
-  });
-}
-const selectMenu = document.createElement("div");
-selectMenu.className = "select-menu";
-selectMenu.id = "console-select-options";
-selectMenu.setAttribute("role", "listbox");
-selectMenu.hidden = true;
-document.body.appendChild(selectMenu);
-let openSelect = null;
-let openTrigger = null;
-let activeIndex = -1;
-let menuHideTimer = null;
-
-function enhanceSelect(select) {
-  const wrap = document.createElement("div");
-  wrap.className = "select-wrap";
-  select.replaceWith(wrap);
-  wrap.appendChild(select);
-  select.tabIndex = -1;
-  const trigger = document.createElement("button");
-  trigger.type = "button";
-  trigger.className = "select-trigger";
-  trigger.setAttribute("role", "combobox");
-  trigger.setAttribute("aria-haspopup", "listbox");
-  trigger.setAttribute("aria-controls", selectMenu.id);
-  trigger.setAttribute("aria-expanded", "false");
-  trigger.innerHTML = '<span class="select-value"></span>' +
-    '<svg class="icon chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>';
-  wrap.appendChild(trigger);
-  const label = select.id ? document.querySelector('label[for="' + select.id + '"]') : null;
-  if (label) {
-    trigger.setAttribute("aria-label", label.textContent.trim());
-    label.addEventListener("click", (event) => { event.preventDefault(); trigger.focus(); });
-  }
-  let signature = "";
-  const sync = () => {
-    const option = select.selectedOptions[0];
-    trigger.querySelector(".select-value").textContent = option ? option.textContent : "";
-    trigger.title = option ? option.textContent : "";
-    trigger.disabled = select.disabled;
-    // An unrelated attribute or node write must not slam an open menu shut; close only when what it shows changed.
-    const next = [...select.options].map((o) => o.value + "\u0000" + o.textContent + "\u0000" + o.disabled).join("\u0001") + "|" + select.selectedIndex + "|" + select.disabled;
-    if (openSelect === select && next !== signature) closeSelectMenu(true);
-    signature = next;
-  };
-  selectSync.set(select, sync);
-  // Options are rebuilt via innerHTML in several loaders; property writes go through the patched
-  // value setter above. Both paths refresh the trigger.
-  new MutationObserver(sync).observe(select, { childList: true, subtree: true, characterData: true, attributes: true });
-  select.addEventListener("change", sync);
-  trigger.addEventListener("click", (event) => {
-    if (openSelect === select) closeSelectMenu(event.detail === 0);
-    else openSelectMenu(select, trigger, event.detail > 0);
-  });
-  trigger.addEventListener("keydown", (event) => {
-    const open = openSelect === select;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      if (!open) openSelectMenu(select, trigger);
-      setActive(activeIndex + (event.key === "ArrowDown" ? 1 : -1));
-    } else if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      if (open) commitActive(true);
-      else openSelectMenu(select, trigger);
-    } else if (event.key === "Home" || event.key === "End") {
-      if (open) { event.preventDefault(); setActive(event.key === "Home" ? 0 : select.options.length - 1); }
-    } else if (event.key === "Tab" && open) {
-      closeSelectMenu(true);
-    }
-  });
-  sync();
-}
-
-function openSelectMenu(select, trigger, pointer = false) {
-  closeSelectMenu(true);
-  clearTimeout(menuHideTimer);
-  openSelect = select;
-  openTrigger = trigger;
-
-  selectMenu.toggleAttribute("data-pointer", pointer);
-  trigger.toggleAttribute("data-keyboard", !pointer);
-  selectMenu.removeAttribute("aria-hidden");
-  // Check if trigger is inside a dialog and append menu to it for proper stacking
-  const parentDialog = trigger.closest('dialog');
-  const currentParent = selectMenu.parentElement;
-  const targetParent = parentDialog || document.body;
-
-  // Only move the menu if parent changes (avoid unnecessary DOM operations)
-  if (currentParent !== targetParent) {
-    targetParent.appendChild(selectMenu);
-  }
-
-  selectMenu.setAttribute("aria-label", trigger.getAttribute("aria-label") || "");
-  selectMenu.innerHTML = [...select.options].map((option, index) =>
-    '<div class="select-option' + (index === select.selectedIndex ? " selected" : "") + (option.disabled ? " disabled" : "") + '" role="option"' + (option.disabled ? ' aria-disabled="true"' : "") +
-      ' id="select-opt-' + index + '" data-index="' + index + '" aria-selected="' + (index === select.selectedIndex) + '"' +
-      (option.title ? ' title="' + escapeHtml(option.title) + '"' : "") + '>' +
-      '<svg class="icon check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 13 4 4 10-10" /></svg>' +
-      '<span class="opt-label">' + escapeHtml(option.textContent) + "</span></div>").join("");
-  selectMenu.hidden = false;
-  selectMenu.classList.remove("open");
-  selectMenu.style.maxHeight = "none";
-  selectMenu.style.minWidth = Math.round(trigger.getBoundingClientRect().width) + "px";
-  const rect = trigger.getBoundingClientRect();
-  const width = selectMenu.offsetWidth;
-  const natural = selectMenu.scrollHeight;
-  const below = window.innerHeight - rect.bottom - 10;
-  const above = rect.top - 10;
-  const up = natural > below && above > below;
-  const maxHeight = Math.max(120, Math.min(320, up ? above : below));
-  selectMenu.style.maxHeight = maxHeight + "px";
-  const height = Math.min(natural, maxHeight);
-  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
-  const origin = Math.max(0, Math.min(width, rect.left + rect.width / 2 - left));
-  selectMenu.style.left = left + "px";
-  selectMenu.style.setProperty("--menu-origin", origin + "px " + (up ? "bottom" : "top"));
-  selectMenu.style.top = (up ? rect.top - height - 4 : rect.bottom + 4) + "px";
-  trigger.setAttribute("aria-expanded", "true");
-  setActive(select.selectedIndex >= 0 ? select.selectedIndex : 0);
-  selectMenu.classList.add("open");
-}
-
-function closeSelectMenu(immediate) {
-  if (openTrigger) {
-    openTrigger.setAttribute("aria-expanded", "false");
-    openTrigger.removeAttribute("aria-activedescendant");
-    if (immediate) openTrigger.dataset.keyboard = "";
-  }
-  openSelect = null;
-  openTrigger = null;
-  activeIndex = -1;
-  selectMenu.classList.remove("open");
-  selectMenu.setAttribute("aria-hidden", "true");
-  clearTimeout(menuHideTimer);
-  if (immediate || !selectMenu.hasAttribute("data-pointer") || matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    selectMenu.hidden = true;
-    return;
-  }
-  menuHideTimer = setTimeout(() => { if (!openSelect) selectMenu.hidden = true; }, 100);
-}
-
-function setActive(index) {
-  if (!openSelect) return;
-  const count = openSelect.options.length;
-  if (!count) return;
-  activeIndex = Math.max(0, Math.min(count - 1, index));
-  selectMenu.querySelectorAll(".select-option").forEach((item) =>
-    item.classList.toggle("active", Number(item.dataset.index) === activeIndex));
-  const active = selectMenu.querySelector(".select-option.active");
-  // Scroll only the menu itself; scrollIntoView could scroll the page and trip the close-on-scroll handler.
-  if (active) {
-    const top = active.offsetTop;
-    const bottom = top + active.offsetHeight;
-    if (top < selectMenu.scrollTop) selectMenu.scrollTop = top;
-    else if (bottom > selectMenu.scrollTop + selectMenu.clientHeight) selectMenu.scrollTop = bottom - selectMenu.clientHeight;
-  }
-  openTrigger?.setAttribute("aria-activedescendant", "select-opt-" + activeIndex);
-}
-
-function commitActive(immediate = false) {
-  if (!openSelect || activeIndex < 0) return;
-  const select = openSelect;
-  const option = select.options[activeIndex];
-  if (option?.disabled) return;
-  const trigger = openTrigger;
-  closeSelectMenu(immediate);
-  trigger?.focus();
-  if (option && select.value !== option.value) {
-    select.value = option.value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  }
-}
-
-selectMenu.addEventListener("pointermove", (event) => {
-  const item = event.target.closest(".select-option");
-  if (item) setActive(Number(item.dataset.index));
-});
-selectMenu.addEventListener("click", (event) => {
-  const item = event.target.closest(".select-option");
-  if (item) { setActive(Number(item.dataset.index)); commitActive(); }
-});
-document.addEventListener("pointerdown", (event) => {
-  if (!openSelect) return;
-  if (selectMenu.contains(event.target) || (openTrigger && openTrigger.contains(event.target))) return;
-  closeSelectMenu();
-});
-document.addEventListener("keydown", (event) => {
-  if (!openSelect || event.key !== "Escape") return;
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  const trigger = openTrigger;
-  closeSelectMenu(true);
-  trigger?.focus();
-}, true);
-window.addEventListener("resize", () => closeSelectMenu(true));
-window.addEventListener("scroll", (event) => {
-  if (!openSelect || selectMenu.contains(event.target)) return;
-  // Only a scroll that moves the trigger detaches the fixed menu; streaming chat output or an unrelated panel scrolling must not close it.
-  const target = event.target;
-  if (target instanceof Node && target.contains(openTrigger)) closeSelectMenu(true);
-}, true);
-document.querySelectorAll("select").forEach(select => { if (!select.closest("#connectionDialog")) enhanceSelect(select); });
 void initAccount();
 // Optional panels must not block the chat's bootstrap. An older running backend can serve the new
 // HTML before it has the new module route; a static import would then disable every page control.
@@ -4702,7 +4459,7 @@ async function openModelManager() {
       // Failed module imports are cached by the browser. Give an explicit retry a fresh URL so it
       // can recover after the operator restarts the backend, without requiring a new page.
       const { initModelManager } = await import("/model-manager.js?load=" + (++modelManagerAttempt));
-      modelManager = initModelManager({ api, enhanceSelect, onChange: async () => { await loadModel(); await loadChannels(); } });
+      modelManager = initModelManager({ api, onChange: async () => { await loadModel(); await loadChannels(); } });
       await modelManager.refresh();
     } catch (error) {
       modelManager = null;
@@ -4718,5 +4475,6 @@ async function openModelManager() {
   return modelManagerLoading;
 }
 </script>
+<script type="module" src="/select-menu.js"></script>
 </body>
 </html>

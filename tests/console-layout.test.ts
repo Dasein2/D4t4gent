@@ -229,13 +229,15 @@ function historyHarness() {
     renderAnswer(node: any, source: string) { node.innerHTML = source; }, attachResultEvidence() {}, openResult() {},
     diagrams: { attachTask() {} },
     applySession() {}, renderAssets() {}, streamTask() {}, sqlEvidenceAction() {},
+    answerFigures() {}, showPresentation() {}, draftCanvas() {}, renderBusinessReport() {},
     renderArtifactInto() { return Promise.resolve(); },
     requestAnimationFrame: (callback: () => void) => frames.push(callback),
   });
   runInContext(sourceBetween("function showSession(", "function clearSessionFailure("), context);
   const show = (id: string) => {
     context.session = { session_id: id, status: "ready", current_task_id: null };
-    context.tasks = Array.from({ length: 10 }, (_, i) => ({ id: "task_" + i, goal: "问题 " + i, answer: "回答 " + i }));
+    context.tasks = Array.from({ length: 10 }, (_, i) => ({ id: "task_" + i, goal: "问题 " + i, answer: "回答 " + i,
+      clarifications: [{ question: "已处理的确认问题", answer: { text: "保留在口径中" } }] }));
     // Legacy result metadata must never become extra assistant messages/buttons.
     context.results = [{ id: "res_old", label: "旧查询快捷入口" }];
     runInContext("showSession(session, tasks, results)", context);

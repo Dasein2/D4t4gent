@@ -227,6 +227,7 @@ export function initCanvases({ state, api, draft, render, openRef }) {
   entry.onclick=()=>list();
   return {
     enable(){enabled=true;entry.hidden=false;},
+    get enabled(){return enabled;},
     reset(){pending=undefined;if(modal.open)close();},
     track(taskId){if(pending && pending.session===state.sessionId && !pending.taskId)pending.taskId=taskId;},
     attach(holder,task,flushView){

@@ -5,7 +5,7 @@ import { html, nothing } from "lit";
 import { z } from "zod3";
 import { createPlot, invalidateFilters, cancelFilters } from "./plots.js";
 import { project } from "./whatif.js";
-import { applies, controls, controlValues, fieldOf, groupedView, measureText, predicate, savedView } from "./state.js";
+import { applies, controls, controlValues, fieldOf, groupedView, measureText, numericColumn, predicate, savedView } from "./state.js";
 import { selector } from "./selector.js";
 import "./trend.js";
 import styles from "./style.css" with { type: "text" };
@@ -229,8 +229,8 @@ class Panel extends A2uiLitElement {
           this.requestUpdate();
         }}></d4-trend-view>`;
     if (controls.includes(c.component)) {
-      const targets = this.state.group ? [] : this.state.nodes.filter(n =>
-        (plots.includes(n.component) || n.component === "DataTable") && applies(c, { id: n.result_id }))
+      const panels = this.state.nodes.filter(n => plots.includes(n.component) || n.component === "DataTable");
+      const targets = this.state.group || panels.length < 2 ? [] : panels.filter(n => applies(c, { id: n.result_id }))
         .map(n => n.label || (n.component === "DataTable" ? "明细表" : "图表"));
       return html`${this.filter(c, data)}${targets.length ? html`<small class="filter-note">更新${[...new Set(targets)].join("、")}</small>` : nothing}`;
     }
@@ -265,12 +265,18 @@ class Panel extends A2uiLitElement {
     const start = this.page * 10;
     const kind = displayKind(this.state, c);
     const grouped = this.state.group;
-    return html`${figure ? html`<div class="plot" ?hidden=${!rows.length} role="img" aria-label=${c.label || c.fields.join(" · ")}></div>
+    const alignment = figure ? [] : indexes.map(j => numericColumn(data.rows, j) ? "numeric-cell" : "");
+    const changePage = by => {
+      this.page += by;
+      this.querySelector(".table-pan").scrollTop = 0;
+      this.requestUpdate();
+    };
+    const content = html`${figure ? html`<div class="plot" ?hidden=${!rows.length} role="img" aria-label=${c.label || c.fields.join(" · ")}></div>
         ${!rows.length ? html`<p class="empty-plot" role="status">当前筛选没有匹配数据</p>` : nothing}`
-      : html`<div class="scroll"><table><thead><tr>${c.fields.map((f, i) => html`<th scope="col">${c.column_labels?.[i] || f}</th>`)}</tr></thead>
+      : html`<div class="scroll table-pan" tabindex="0" role="region" aria-label=${c.label || "明细表"}><table><thead><tr>${c.fields.map((f, i) => html`<th scope="col" class=${alignment[i]}>${c.column_labels?.[i] || f}</th>`)}</tr></thead>
         <tbody>${rows.slice(start, start + 10).map(({ cells, i }) => html`<tr>${cells.map((v, k) =>
-          html`<td><button title="查看证据" @click=${() => openRef(ref(i, indexes[k]), "", [grouped && k === 1 && value(cells[0]), c.column_labels?.[k] || c.fields[k]].filter(Boolean).join(" · "))}>${grouped && k === 1 ? measureText(v) : value(v)}</button></td>`)}</tr>`)}</tbody></table></div>`}
-      <div class="foot" ?hidden=${grouped && (figure || rows.length <= 10)}>
+          html`<td class=${alignment[k]}><button title="查看证据" @click=${() => openRef(ref(i, indexes[k]), "", [grouped && k === 1 && value(cells[0]), c.column_labels?.[k] || c.fields[k]].filter(Boolean).join(" · "))}>${grouped && k === 1 ? measureText(v) : value(v)}</button></td>`)}</tr>`)}</tbody></table></div>`}
+      <div class="foot" ?hidden=${grouped && figure}>
       ${grouped ? nothing : html`<button @click=${() => openResult(data.id)}>原始结果 ↗</button>
       <span aria-live="polite">${rows.length} / ${data.rows.length} 行</span>`}
       ${!grouped && figure && switchable.includes(kind) && this.state.actions.interact ? html`
@@ -278,10 +284,12 @@ class Panel extends A2uiLitElement {
           this.send({ action: "restyle", component_id: c.id, kind: kind === "bar" ? "line" : "bar" }, true);
           this.requestUpdate();
         }}>切换为${kind === "bar" ? "折线" : "柱状"}</button>` : nothing}
+      ${figure ? nothing : html`<button type="button" aria-haspopup="dialog" data-table-zoom=${c.label || "明细表"}>放大表格</button>`}
       ${c.component === "DataTable" && rows.length > 10 ? html`
-        <button ?disabled=${!start} @click=${() => { this.page--; this.requestUpdate(); }}>上一页</button>
+        <button ?disabled=${!start} @click=${() => changePage(-1)}>上一页</button>
         ${this.page + 1} / ${Math.ceil(rows.length / 10)}
-        <button ?disabled=${start + 10 >= rows.length} @click=${() => { this.page++; this.requestUpdate(); }}>下一页</button>` : nothing}</div>`;
+        <button ?disabled=${start + 10 >= rows.length} @click=${() => changePage(1)}>下一页</button>` : nothing}</div>`;
+    return figure ? content : html`<div data-table-panel>${content}</div>`;
   }
 
   render() {

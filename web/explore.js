@@ -26,7 +26,7 @@ export function trendUnavailable(page) {
 export function createExplorer({ api, downloadFile, openRef, refreshContext = () => {} }) {
   let dialog,
     sequence = 0;
-  return async function openResult(id, { expiredMessage } = {}) {
+  return async function openResult(id, { expiredMessage, trendFields } = {}) {
     sequence++;
     dialog?.close();
     dialog?.remove();
@@ -179,7 +179,7 @@ export function createExplorer({ api, downloadFile, openRef, refreshContext = ()
           notice.textContent = problem || "未读取到完整的原始结果，请重新打开结果工作台。";
           return;
         }
-        mountExploreTrend(trendView, full, openRef);
+        mountExploreTrend(trendView, full, openRef, trendFields);
         trendReady = true;
       } catch {
         if (!signal.aborted) notice.textContent = "暂时无法载入趋势分析，请返回数据表后重试。";
@@ -387,5 +387,6 @@ export function createExplorer({ api, downloadFile, openRef, refreshContext = ()
       }
     };
     await load();
+    if (trendFields && current.open && page && trendView.hidden) trend.click();
   };
 }

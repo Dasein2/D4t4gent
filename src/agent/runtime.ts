@@ -24,6 +24,7 @@ import { TaskSkills, type SkillRegistry } from "../skills/registry.js";
 import type { ArtifactService } from "../artifacts/service.js";
 import type { DiagramArtifact, DiagramRequest } from "../artifacts/diagram-types.js";
 import { buildSystemPrompt } from "./prompts.js";
+import { visualGuidance, visualRequest } from "./visual-request.js";
 import { localTools, missingDelivery, type Deliveries } from "./completion.js";
 import { modelTool } from "./model-schema.js";
 import { leanGuidance, selectModelTools, projectTools, toolFootprint, ToolLeases, type ToolFootprint, type ToolGroup } from "./tool-profile.js";
@@ -221,6 +222,8 @@ export class AnalysisSession {
         db,
         budgets: app.budgets,
         artifacts: options.artifacts,
+        canvasesEnabled: Boolean(options.presentation && app.uiEvents && app.persistentCanvases),
+        wantsPresentation: () => Boolean(options.presentation && sessionRef.current && !analysis.answerBeforeCitationRepair && visualRequest(sessionRef.current)),
         createDiagram: options.createDiagram ? request => options.createDiagram!(db.id, request) : undefined,
         currentTaskId: () => sessionRef.current?.id,
         targetScope: () => sessionRef.current?.context?.target_scope,
@@ -341,7 +344,7 @@ export class AnalysisSession {
         noPromptTemplates: true,
         noThemes: true,
         noContextFiles: true,
-        systemPrompt: buildSystemPrompt(caps, app.budgets, modelNames)
+        systemPrompt: buildSystemPrompt(caps, app.budgets, modelNames, toolRuntime.canvasesEnabled)
           + (skills ? "\n\n" + skills.prompt : "")
           + (toolRuntime.revealGroup ? "\n" + leanGuidance(modelNames) : app.compactTools ? "\nOnly tools currently declared are callable. A ready analysis_plan reveals enabled review, Python and presentation tools. Do not plan a simple lookup just to unlock tools." : ""),
         extensionFactories: [(pi) => {
@@ -379,6 +382,7 @@ export class AnalysisSession {
                   && !(pythonBlocked && tool.name === "execute_code") && (!verify || VERIFY_TOOLS.has(tool.name)));
                 return { ...message, toolsAdded: projectTools(allowed, {
                   lean, compact: Boolean(app.compactTools), plan: task?.analysis_plan, reviewed: !!task?.analysis_review,
+                  interactive: !!(task && options.presentation && visualRequest(task)),
                   saved: lean && analysis.savedAvailable, groups: lean ? analysis.requestedGroups.active(analysis.turns) : new Set<ToolGroup>(),
                   workerUnavailable: !!task?.deliveries?.worker_reason,
                 }).map(tool => modelTool(tool, session?.model?.api ?? options.model.model.api)) };
@@ -398,10 +402,13 @@ export class AnalysisSession {
           });
           pi.on("before_agent_start", (event) => {
             // Provider-only projection. Do not retain reference bodies in Pi’s transcript.
-            const hits = sessionRef.current?.glossary_hits;
-            if (!contextRef.files.length && !hits?.length) return;
+            const task = sessionRef.current;
+            const hits = task?.glossary_hits;
+            const route = task && options.presentation && !analysis.answerBeforeCitationRepair
+              ? visualGuidance(visualRequest(task), !!toolRuntime.canvasesEnabled) : "";
+            if (!contextRef.files.length && !hits?.length && !route) return;
             const base = contextRef.files.length ? event.systemPrompt + "\n\n## Business Context\n" + contextRef.prompt : event.systemPrompt;
-            return { systemPrompt: withGlossaryPrompt(base, hits) };
+            return { systemPrompt: withGlossaryPrompt(base, hits) + (route ? "\n\n" + route : "") };
           });
         }],
       });
@@ -1055,7 +1062,8 @@ export class AnalysisSession {
     const finalMessage = this.finalMessage as FinalAssistantMessage | undefined;
     const answerCheck = checkAnalysisAnswer(task.analysis_plan, task.analysis_review, finalMessage?.text ?? "");
     const objective = task.original_goal ?? task.goal;
-    const missing = missingDelivery(task, results, this.staged?.task === task && this.staged.review === task.analysis_review, answerCheck.text, objective);
+    const missing = missingDelivery(task, results, this.staged?.task === task && this.staged.review === task.analysis_review,
+      answerCheck.text, objective, this.tools.some(tool => tool.name === "presentation_publish"));
     this.stagedQuestion = undefined;
     if (this.abortRequested) {
       task.status = "cancelled";
@@ -1521,7 +1529,9 @@ export class AnalysisSession {
           const ready = text && !hasTools && message.stopReason === "stop" && !this.stagedQuestion && !this.abortRequested && !this.timedOut &&
             !this.turnBudgetExceeded && !citationRepairIssue(this.answerBeforeCitationRepair, check, task.analysis_review);
           if (text && (!task.analysis_plan || ready)) task.answer = check.text;
-          if (ready && !task.deliveries?.failed && !task.deliveries?.viewFailed && !task.deliveries?.queryFailed) {
+          const waitingForView = ready && visualRequest(task)?.interactive && this.tools.some(tool => tool.name === "presentation_publish")
+            && !this.stagedPresentation(task.id);
+          if (ready && !waitingForView && !task.deliveries?.failed && !task.deliveries?.viewFailed && !task.deliveries?.queryFailed) {
             // Completed model response, not an intermediate query preview. Final task status
             // still arrives after result/artifact bookkeeping and can supersede this view.
             this.broker.publish(task.id, "answer_ready", { answer: check.text });
