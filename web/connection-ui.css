@@ -1,0 +1,134 @@
+/* Shared connection editor. Tabs and actions live outside the scrolling field area. */
+#connectionDialog {
+  width: min(708px, 100vw - 24px); max-width: none; max-height: calc(100dvh - 24px);
+  padding: 0; border: none; overflow: visible; margin: auto; border-radius: 14px;
+}
+#connectionDialog[open], #connectionRoot { display: flex; flex-direction: column; min-height: 0; }
+#connectionDialog header { margin: 0; padding: 19px 24px 12px; border: none; flex: none; }
+#connectionDialog h2, .cx-choice h2 { font-size: 19px; letter-spacing: -.02em; font-weight: 650; margin: 0; }
+#connectionDialog header button { padding: 5px; color: var(--muted); }
+#connectionDialog[data-picker] #connStatus, #connectionDialog[data-picker] .connection-actions, .cx:has(.cx-pick:not([hidden])) + .admin-actions { display: none; }
+#connectionDialog .connection-actions {
+  display: flex; position: relative; flex: none; padding: 14px 24px; border-top: 1px solid var(--border);
+  gap: 10px; margin: 0; flex-wrap: wrap; align-items: center;
+}
+#connectionDialog #btnTest { margin-left: auto; }
+#connectionDialog .connection-actions button { min-height: 36px; font-size: 14px; }
+.cx-split { display: flex; }
+#btnSaveConnect:has(+ :not([hidden])) { border-radius: 7px 0 0 7px; }
+#connectionDialog #btnSaveOptions { border-radius: 0 7px 7px 0; padding-inline: 6px; border-left-color: #ffffff55; }
+#saveMenu { position: absolute; bottom: calc(100% - 8px); right: 24px; display: grid; z-index: 5; padding: 5px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-lg); }
+#saveMenu button { justify-content: start; }
+#connectionDialog #connStatus { overflow-y: auto; overflow-wrap: anywhere; white-space: pre-line; max-height: min(22dvh, 152px); flex: none; margin: 0 24px 12px; line-height: 1.6; }
+#connectionDialog #connStatus details { margin: 4px 0 0; padding: 0; border: 0; }
+#connectionDialog #connStatus summary { padding: 2px 0; font-size: 13px; }
+.cx { --cx-pad: 0px; min-width: 0; color: var(--text); font: 14px/1.55 var(--font); container-type: inline-size; }
+#connectionRoot { --cx-pad: 24px; }
+.cx [hidden] { display: none !important; }
+.cx :where(button, input, select, textarea) { font: inherit; }
+.cx .icon { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; flex: none; }
+.cx button.button { display: inline-flex; justify-content: center; align-items: center; flex: none; gap: 7px; white-space: nowrap;
+  font-size: 14px; padding: 6px 12px; min-height: 36px; font-weight: 500; border: 1px solid var(--border-strong); border-radius: 7px;
+  background: var(--panel); color: var(--text-secondary); box-shadow: none; cursor: pointer; }
+.cx button.button:hover { background: var(--surface-subtle); color: var(--text); }
+.cx button.primary { background: var(--accent); color: white; border-color: var(--accent); }
+.cx button.primary:hover { background: var(--accent-hover); color: white; }
+.cx :is(button, input, select, textarea):focus-visible, .connection-actions button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.cx button:disabled { cursor: not-allowed; opacity: .55; }
+.cx .cx-pick { padding: 10px var(--cx-pad) 0; overflow-y: auto; }
+.cx-intro, .cx-next { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.cx-intro h3 { font-size: 14px; color: var(--text-secondary); font-weight: 500; margin: 0; }
+.cx-intro button.button { padding-inline: 0; background: transparent; border: 0; color: var(--accent); }
+.cx-engines { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 12px 0 20px; }
+.cx-engines button.button { position: relative; height: 146px; padding: 12px 3px; flex-direction: column; gap: 3px; border-radius: 12px; border-color: var(--border); }
+.cx-engines button:hover { border-color: var(--accent-border); }
+.cx-engines button[aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 .5px var(--accent); }
+.cx-engines img { width: 42px; height: 42px; margin-bottom: 9px; object-fit: contain; }
+.cx-engines strong { font-size: 15px; font-weight: 600; color: var(--text); }
+.cx-engines span, .cx-next span { color: var(--muted); font-size: 13px; }
+.cx-engines svg.icon { visibility: hidden; position: absolute; right: 10px; top: 10px; background: var(--accent); color: white; padding: 2px; stroke-width: 2.3; border-radius: 50%; }
+.cx-engines [aria-pressed=true] svg { visibility: visible; }
+.cx-next { padding: 15px var(--cx-pad); margin: 24px calc(0px - var(--cx-pad)) 0; border-top: 1px solid var(--border); }
+.cx-tabs { display: flex; gap: 24px; padding: 0 var(--cx-pad); border-bottom: 1px solid var(--border); flex: none; }
+.cx-tabs button.button { font-size: 14px; font-weight: 500; min-height: 42px; padding-inline: 1px; background: none; color: var(--muted);
+  border: none; border-radius: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.cx-tabs button[aria-selected=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.cx .cx-body { padding: 18px var(--cx-pad); min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+#connectionDialog:not([data-picker]) .cx-body { height: 640px; }
+.cx [role=tabpanel] { display: grid; gap: 12px; grid-template-columns: minmax(0,1fr); }
+.cx .cx-field { display: grid; grid-template-columns: 100px minmax(0,1fr); gap: 12px; align-items: center; }
+.cx-field > :not(label), .cx-inline > *, .cx fieldset { min-width: 0; }
+.cx .cx-field > label { font-size: 14px; color: var(--text-secondary); margin: 0; font-weight: 500; }
+.cx-inline { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.cx-inline > :first-child { flex: 1 1 auto; }
+.cx :is(input, select, textarea):not([type=checkbox],[type=radio]) { background: var(--panel); color: var(--text); border: 1px solid var(--border-strong);
+  min-height: 37px; width: 100%; padding: 7px 10px; border-radius: 7px; font: 14px/1.5 var(--font); }
+.cx :is(textarea, input)::placeholder { color: var(--muted); opacity: 1; }
+.cx :is(input,select,textarea):focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 17%, transparent); }
+.cx input:is([type=checkbox],[type=radio]) { accent-color: var(--accent); width: 16px; height: 16px; min-height: 0; margin: 0; }
+.cx .cx-inline .cx-port { width: 108px; flex: none; }
+.cx .cx-inline button:is(.cx-type, .cx-chooser) { flex: 1 1 0%; width: 0; }
+.cx .cx-inline button.cx-type { justify-content: flex-start; padding: 6px 11px; }
+.cx-type img { width: 21px; height: 21px; }
+.cx-type svg { margin-left: auto; color: var(--muted); }
+.cx .cx-field .cx-chooser, .cx-field > button.button { display: block; text-overflow: ellipsis; overflow: hidden; text-align: left; }
+.cx .cx-chooser::after { content: ""; float: right; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); margin: 5px 3px; }
+.cx-password { position: relative; }
+.cx .cx-password input { padding-right: 44px; }
+.cx-password button.button { position: absolute; right: 3px; background: transparent; border: none; min-height: 30px; padding: 6px; }
+.cx-inline .cx-preview:read-only, .cx input:read-only:not([type=checkbox],[type=radio]) { background: var(--surface-subtle); color: var(--muted); }
+.cx-divider { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 16px; }
+.cx .cx-hint { font-size: 13px; line-height: 1.65; color: var(--muted); margin: 0; overflow-wrap: anywhere; }
+.cx .cx-proof { display: flex; gap: 6px; align-items: center; color: var(--text-secondary); }
+.cx .cx-proof svg { color: var(--ok); }
+.cx #storageOptions { margin: 0; }
+.cx #storageOptions label { margin-top: 0; }
+.cx #advancedConnection p { margin-top: 8px; }
+.cx .cx-tls .cx-field + .cx-field { margin-top: 14px; }
+.cx .cx-tls .cx-field:has(textarea) { align-items: start; }
+.cx .cx-tls .cx-field:has(textarea) label { padding-top: 8px; }
+.cx fieldset { border: 1px solid var(--border); border-radius: 8px; margin: 10px 0; }
+.cx .cx-inline #addHop { flex: none; }
+.cx-colors { display: flex; gap: 10px; padding: 3px; flex-wrap: wrap; }
+[data-color=green] { --mark: #079669; }
+[data-color=amber] { --mark: #e5a10a; }
+[data-color=orange] { --mark: #eb681e; }
+[data-color=red] { --mark: #e63746; }
+[data-color=blue] { --mark: #2874ed; }
+[data-color=purple] { --mark: #8b4adc; }
+.cx-colors button.button { padding: 0; width: 23px; height: 23px; min-height: 0; background: var(--mark, var(--panel)); border-radius: 50%; border: 0; color: white; }
+.cx-colors button.button[data-color=default] { border: 1px solid var(--border-strong); color: var(--muted); }
+.cx-colors button[aria-pressed=true] { outline: 1.5px solid var(--mark, var(--muted)); outline-offset: 2px; }
+.cx-colors button[aria-pressed=false]:not([data-color=default]) svg { visibility: hidden; }
+.cx-colors button.button:hover { background: var(--mark, var(--surface-hover)); outline: 1px solid var(--muted); outline-offset: 2px; }
+.asset-row [data-color]:not([data-color=""]) { color: var(--mark); }
+#connBadge[data-color]:not([data-color=""])::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--mark); }
+.cx-choice { width: min(468px, 100vw - 20px); max-height: calc(100dvh - 20px); border: 0; padding: 20px; border-radius: 12px; color: var(--text); background: var(--panel); box-shadow: var(--shadow-lg); }
+.cx-choice::backdrop { background: rgba(15,23,42,.35); }
+.cx-choice input[type=search] { margin-top: 12px; }
+.cx-choice .cx-list { margin: 12px 0; max-height: 44dvh; overflow-y: auto; }
+.cx-choice label { display: flex; align-items: center; gap: 10px; padding: 8px; margin: 0; font-size: 14px; overflow-wrap: anywhere; cursor: pointer; }
+.cx-choice label:hover { background: var(--surface-subtle); }
+.cx-choice .cx-inline { flex-wrap: wrap; font-size: 13px; }
+@container (max-width: 540px) {
+  .cx-engines { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .cx-engines button.button { height: 116px; }
+  .cx-engines img { width: 34px; height: 34px; margin-bottom: 3px; }
+  .cx .cx-field { grid-template-columns: minmax(0,1fr); gap: 4px; }
+  .cx-tabs { gap: 0; justify-content: space-between; }
+  .cx-tabs button.button { font-size: 13px; }
+  .cx .cx-inline .cx-port { width: 88px; }
+  .cx :is(input,select,textarea) { min-width: 0; }
+  .cx .row-3 { grid-template-columns: 1fr 76px; }
+  .cx .row-3 > :last-child { grid-column: 1 / -1; }
+  .cx-choice .cx-inline > span { flex-basis: 100%; }
+}
+@media(max-width: 560px), (max-height: 490px) {
+  #connectionDialog { width: calc(100vw - 12px); max-height: calc(100dvh - 12px); }
+  #connectionRoot { --cx-pad: 14px; }
+  #connectionDialog header { padding: 9px 14px 3px; }
+  #connectionDialog .connection-actions { padding: 9px 12px; gap: 6px; }
+  #connectionDialog .connection-actions button { padding-inline: 7px; font-size: 13px; }
+  #connectionDialog #connStatus { margin: 0 12px 6px; }
+}

@@ -1,3 +1,4 @@
+import { validateScopeSelection } from "./scopes.js";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -45,6 +46,7 @@ export interface DatasetRecord {
 
 export interface SessionSnapshot {
   default_scope?: string;
+  color?: string;
   session_id: string;
   engine: string;
   database: string;
@@ -180,12 +182,14 @@ export class DbSession {
     });
     const profile = this.engine.profile;
     const readOnly = this.engine.readOnlyStatus();
-    this.allowedScopes = await this.engine.listScopes().catch(() => []);
+    const { analysisScopes, productionScopes, environment } = this.config;
+    const visible = analysisScopes || productionScopes
+      ? await this.engine.listScopes() : await this.engine.listScopes().catch(() => []);
+    validateScopeSelection(this.config, visible);
     const defaultScope = await this.engine.defaultScope().catch(() => this.config.database);
-    this.defaultCatalogScope = defaultScope;
-    if (!this.allowedScopes.includes(defaultScope)) this.allowedScopes.unshift(defaultScope);
-
-    const environment = this.config.environment;
+    this.allowedScopes = [...(analysisScopes ?? visible)];
+    if (!analysisScopes && !visible.includes(defaultScope)) this.allowedScopes.unshift(defaultScope);
+    this.defaultCatalogScope = this.allowedScopes.includes(defaultScope) ? defaultScope : this.allowedScopes[0]!;
     let workspaceAccess: WorkspaceAccess = "none";
     let workspaceNote: string | undefined;
     let workspaceName: string | undefined;
@@ -194,7 +198,9 @@ export class DbSession {
     if (this.config.workspace) {
       workspaceName = this.config.workspace.name;
       workspaceMode = this.config.workspace.mode ?? profile.workspaceMode;
-      const probe = await this.engine.probeWorkspace(workspaceName, workspaceMode);
+      const probe = workspaceName.toLowerCase() === defaultScope.toLowerCase()
+        ? { ok: false, note: "工作区与默认库或 Schema 相同，已停用写入。请配置独立工作区。" }
+        : await this.engine.probeWorkspace(workspaceName, workspaceMode);
       if (probe.ok) {
         workspaceAccess = environment === "production" ? "views_only" : "tables_and_views";
       } else {
@@ -215,6 +221,8 @@ export class DbSession {
       readOnlyProof: readOnly.proof,
       notes: this.shared ? [] : readOnly.notes,
       sourceAccess: "read_only",
+      ...(analysisScopes && { analysisScopes }),
+      ...(productionScopes && { productionScopes }),
       queryTimeout: resolveQueryTimeout(this.config, this.app.budgets, this.engine.queryTimeoutStatus?.()),
       timezone: this.config.timezone,
       timezoneNote:
@@ -276,6 +284,7 @@ export class DbSession {
       engine: this.config.engine,
       database: this.config.database,
       default_scope: this.defaultCatalogScope,
+      ...(this.config.color && { color: this.config.color }),
       ...(this.shared ? { assetRef: this.shared.ref, label: this.shared.name } : { host: this.config.host, label: this.config.label }),
       environment: this.capabilities.environment,
       capabilities: this.capabilities,
@@ -370,7 +379,7 @@ export class DbSession {
   validateSavedQuery(sql: string): void {
     this.assertSourceAvailable();
     const result = guardSql(sql, { engine: this.config.engine, allowedScopes: this.allowedScopes,
-      workspace: this.capabilities.workspaceName, savedQuery: true });
+      workspace: this.capabilities.workspaceName, restricted: !!this.config.analysisScopes, savedQuery: true });
     if (!result.ok) throw new AppError("INVALID_INPUT", result.reason ?? "SQL 不符合只读规则。",
       { code: result.code, reason: result.reason });
   }
@@ -380,6 +389,7 @@ export class DbSession {
     const result = guardSql(sql, {
       engine: this.config.engine,
       allowedScopes: this.allowedScopes,
+      restricted: !!this.config.analysisScopes,
       workspace: this.capabilities.workspaceName,
     });
     if (!result.ok) {
@@ -665,7 +675,7 @@ export class DbSession {
   describeBusiness(schema: string, name: string) {
     return this.run(() => this.measure("metadata", async () => {
       if (!this.catalogScopeNames().includes(schema)) throw new AppError("SQL_SCOPE_VIOLATION", "Table is outside the active catalog scope");
-      return this.engine.describeObject(schema, name);
+      return this.filterReferences(await this.engine.describeObject(schema, name));
     }));
   }
 
@@ -716,6 +726,7 @@ export class DbSession {
   }): Promise<ObjectRef[]> {
     this.assertAssetAccess();
     if (this.closed) throw new AppError("SESSION_CLOSED", "Session is closed");
+    if (this.config.analysisScopes && options.schema && !this.isInScope(options.schema)) return [];
     return this.metadataCache.get(
       `catalog:${JSON.stringify({ ...options, refresh: undefined })}`,
       () =>
@@ -724,6 +735,7 @@ export class DbSession {
             search: options.search,
             searchColumns: options.searchColumns,
             schema: options.schema,
+            ...(this.config.analysisScopes && { scopes: this.allowedScopes }),
             kinds: options.kinds,
             limit: Math.max(1, Math.min(200, options.limit ?? 50)),
           });
@@ -754,6 +766,22 @@ export class DbSession {
     );
   }
 
+  private filterReferences(description: ObjectDescription): ObjectDescription {
+    if (!this.config.analysisScopes) return description;
+    return { ...description, foreignKeys: description.foreignKeys.filter(({ references }) => {
+      const parts = references.split(".");
+      return parts.length === 2 && this.isInScope(parts[0]!);
+    }) };
+  }
+
+  private selectedSchema(schema: string | null): string | null {
+    if (!this.config.analysisScopes) return schema;
+    const scope = schema ?? this.defaultCatalogScope;
+    if (!scope || !this.allowedScopes.includes(scope))
+      throw new AppError("SQL_SCOPE_VIOLATION", "该库或 Schema 不在允许分析的范围内");
+    return scope;
+  }
+
   async describe(schema: string | null, name: string, refresh = false): Promise<ObjectDescription> {
     this.assertAssetAccess();
     if (this.closed) throw new AppError("SESSION_CLOSED", "Session is closed");
@@ -761,7 +789,7 @@ export class DbSession {
       `describe:${JSON.stringify([schema, name])}`,
       () =>
         this.metadata(async (engine) => {
-          const described = await engine.describeObject(schema, name);
+          const described = await engine.describeObject(this.selectedSchema(schema), name);
           if (!this.isInScope(described.object.schema)) {
             throw new AppError(
               "SQL_SCOPE_VIOLATION",
@@ -773,7 +801,7 @@ export class DbSession {
             outcome: "ok",
             detail: `${described.object.schema}.${name}`,
           });
-          return described;
+          return this.filterReferences(described);
         }),
       refresh,
     );
@@ -789,7 +817,7 @@ export class DbSession {
     const result = await this.run(async () => {
       this.assertQueryBudget();
       this.queryCount++;
-      const described = await this.measure("metadata", () => this.engine.describeObject(schema, name));
+      const described = await this.measure("metadata", () => this.engine.describeObject(this.selectedSchema(schema), name));
       if (!this.isInScope(described.object.schema)) {
         throw new AppError(
           "SQL_SCOPE_VIOLATION",
@@ -799,7 +827,8 @@ export class DbSession {
       if (!QUERYABLE_KINDS.has(described.object.kind)) {
         throw new AppError("INVALID_INPUT", `Cannot profile a ${described.object.kind}`);
       }
-      if (method === "random" && this.capabilities.environment === "production")
+      if (method === "random" && (this.capabilities.environment === "production" ||
+          this.config.productionScopes?.some(scope => scope.toLowerCase() === described.object.schema.toLowerCase())))
         throw new AppError(
           "FEATURE_UNSUPPORTED",
           "Random ORDER BY sampling may scan/sort the full table and is disabled in production. Use a selective source query or head sample.",

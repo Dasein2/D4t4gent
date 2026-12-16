@@ -27,12 +27,16 @@ export const SshHop = z.object({
   hostFingerprint: z.string().min(1).optional(),
 });
 
+const PublicCertificate = z.string().refine(value => !/-----BEGIN [^-]*PRIVATE KEY-----/.test(value),
+  "请将客户端私钥填在专用的私钥字段中");
 export const SslConfig = z.object({
   mode: z.enum(["require", "verify-ca", "verify-full"]),
   /** PEM-encoded CA bundle. Required for verify-ca / verify-full. */
-  ca: z.string().optional(),
+  ca: PublicCertificate.optional(),
+  cert: PublicCertificate.min(1).max(65536).optional(),
+  key: z.string().min(1).max(65536).optional(),
   /** Override the name verified against the certificate. Defaults to `host`. */
-  serverName: z.string().optional(),
+  serverName: z.string().max(253).regex(/^[^\s\x00-\x1f/@?#\\]*$/).optional(),
 });
 
 export const WorkspaceConfig = z.object({
@@ -40,6 +44,9 @@ export const WorkspaceConfig = z.object({
   name: z.string().regex(/^[a-z_][a-z0-9_]{0,40}$/i, "workspace name must be a simple identifier"),
   mode: z.enum(["schema", "database"]).optional(),
 });
+
+const ScopeNames = z.array(z.string().min(1).max(256).regex(/^[^\x00-\x1f]+$/)).min(1).max(512)
+  .transform(names => [...new Set(names)].sort());
 
 export const ConnectionConfig = z.object({
   engine: EngineKind,
@@ -49,6 +56,12 @@ export const ConnectionConfig = z.object({
   user: z.string().min(1),
   password: z.string(),
   ssl: SslConfig.optional(),
+  proxy: z.object({ host: z.string().min(1), port: z.number().int().min(1).max(65535) }).optional(),
+  connectTimeoutMs: z.number().int().min(1000).max(120000).optional(),
+  tcpKeepAlive: z.boolean().optional(),
+  color: z.enum(["green", "amber", "orange", "red", "blue", "purple"]).optional(),
+  analysisScopes: ScopeNames.optional(),
+  productionScopes: ScopeNames.optional(),
   ssh: z.object({ hops: z.array(SshHop).min(1).max(4) }).optional(),
   /** Fail-closed: undeclared connections are treated as production. */
   environment: z.enum(["production", "non_production"]).default("production"),
@@ -68,6 +81,21 @@ export const ConnectionConfig = z.object({
 });
 
 export type ConnectionConfig = z.infer<typeof ConnectionConfig>;
+/** Only a draft with the same destination and transport may reuse a stored password. */
+type Target = Partial<Pick<ConnectionConfig, "host" | "port" | "user" | "engine">> & {
+  ssl?: Omit<NonNullable<ConnectionConfig["ssl"]>, "key"> | null;
+  proxy?: ConnectionConfig["proxy"] | null;
+  ssh?: { hops: { host: string; port: number; username: string; hostFingerprint?: string; auth: { method: string } }[] } | null;
+};
+export function sameConnectionTarget(a: ConnectionConfig, b: Target): boolean {
+  const target = (c: Target) => [
+    c.engine, c.host, c.port, c.user, c.ssl?.mode, c.ssl?.serverName, c.ssl?.ca, c.ssl?.cert,
+    c.proxy?.host, c.proxy?.port,
+    c.ssh?.hops?.map(h => [h.host, h.port, h.username, h.auth.method, h.hostFingerprint]),
+  ];
+  return JSON.stringify(target(a)) === JSON.stringify(target(b));
+}
+
 export type SshHopConfig = z.infer<typeof SshHop>;
 
 export type WorkspaceAccess = "none" | "views_only" | "tables_and_views";
@@ -92,6 +120,8 @@ export interface SessionCapabilities {
   queryTimeout?: QueryTimeoutPolicy;
   timezone?: string;
   timezoneNote?: string;
+  analysisScopes?: string[];
+  productionScopes?: string[];
   workspaceAccess: WorkspaceAccess;
   workspaceName?: string;
   workspaceMode?: "schema" | "database";

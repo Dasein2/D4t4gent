@@ -69,7 +69,21 @@ test("shared assets use verified credentials, layered documents, and live grants
     // PGlite multiplexes a single PG backend. Set its effective role before running the
     // wire-protocol tests against that same restricted backend.
     await db.exec("SET ROLE fixture_reader");
+    await call("/api/admin/assets/scopes", 403, alice, "POST", { connection });
+    await call("/api/admin/assets/test-ssh", 403, alice, "POST", { connection });
+    const discovery = (await call("/api/admin/assets/scopes", 200, admin, "POST", { connection })).data;
+    assert.ok(discovery.scopes.includes("sales"));
+    assert.doesNotMatch(JSON.stringify(discovery), /never-return-this/);
+    const databases = (await call("/v1/connections/scopes", 200, alice, "POST",
+      { connection, databases: true, withoutDatabase: true })).data;
+    assert.ok(databases.scopes.includes("postgres"));
     const asset = (await call("/api/admin/assets", 201, admin, "POST", { name: "Orders", connection })).data.asset;
+    assert.equal(service.shared.prepare(asset.id, { host: "different.test" }).password, "");
+    assert.equal(service.shared.prepare(asset.id, { proxy: { host: "proxy.test", port: 3128 } }).password, "");
+    assert.equal(service.shared.prepare(asset.id, { color: "blue" }).password, connection.password);
+    await call(`/api/admin/assets/${asset.id}/scopes`, 403, alice, "POST", {});
+    const visible = (await call(`/api/admin/assets/${asset.id}/scopes`, 200, admin, "POST", {})).data;
+    assert.deepEqual(visible.scopes, discovery.scopes);
     assert.equal(asset.config.workspace, undefined);
     assert.equal(asset.config.password, undefined);
     const ref = `shared:${asset.id}`, adminPath = `/api/admin/assets/${asset.id}`;

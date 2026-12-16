@@ -490,8 +490,9 @@ test("a citation leads with its exact value and row, keeping the internal ref in
   assert.match(css, /\.value-number \{ font: 650 26px/);
 });
 
-test("the connection form leads with engine, host, database and credentials, and pins its actions", () => {
-  const dialog = html.slice(html.indexOf('id="connectionDialog"'), html.indexOf('id="connStatus"'));
+test("the connection form leads with engine, host, database and credentials, and pins its actions", async () => {
+  const start = html.indexOf('id="connectionDialog"');
+  const dialog = html.slice(start, html.indexOf("</dialog>", start));
   const at = (needle: string) => dialog.indexOf(needle);
   assert.ok(at('id="engine"') < at('id="host"'));
   assert.ok(at('id="host"') < at('id="database"'));
@@ -501,11 +502,15 @@ test("the connection form leads with engine, host, database and credentials, and
   // Timeout, credential storage and workspace are secondary.
   const options = dialog.slice(dialog.indexOf('class="connection-options"'), dialog.indexOf('id="advancedConnection"'));
   assert.match(options, /id="queryTimeoutMode"/);
-  assert.match(options, /id="profileRememberPassword"/);
+  assert.match(dialog, /id="storageOptions"[\s\S]*id="profileRememberPassword"/);
   const advanced = dialog.slice(dialog.indexOf('id="advancedConnection"'));
   assert.match(advanced, /id="workspace"/);
   // The primary action stays reachable while the dialog body scrolls.
-  assert.match(css, /\.connection-dialog \.connection-actions \{[\s\S]*?position: sticky;[\s\S]*?bottom: -18px/);
+  const editorCss = await readFile(new URL("../web/connection-ui.css", import.meta.url), "utf8");
+  assert.match(editorCss, /\.cx \.cx-body \{[^}]*overflow-y: auto/);
+  assert.match(editorCss, /#connectionDialog \.connection-actions \{[^}]*flex: none/);
+  assert.ok(at('id="connectionRoot"') >= 0 && at('id="connectionRoot"') < at('id="connStatus"'));
+  assert.ok(at('id="connStatus"') < at('class="connection-actions"'));
 });
 
 test("a citation reopens the evidence rail only where the rail starts folded", async () => {

@@ -162,12 +162,13 @@ DATA_AGENT_PROFILE_SECRET_KEY=<random stable key, e.g. generated with openssl ra
    Append `--env-file .env.prod` if the running service uses that file. With Compose, pipe the password
    to `docker compose exec -T data-agent npm run account -- add alice` instead, so the CLI uses the
    same volume. Resetting a password revokes existing logins without deleting the account's data.
-3. In the console, fill in the connection, click **保存连接**, then select the saved profile to
-   connect. The server encrypts the full profile, including the database password, SSH private keys,
+3. Open **添加数据库连接**, select an engine or import a URL, then click **保存并连接**.
+   The adjacent menu contains **仅保存** and **仅连接，不保存**. See [数据库连接与生产保护](docs/database-connections.md).
+   The server encrypts the full profile, including the database password, TLS and SSH private keys,
    passphrases and hop passwords. Credentials aren't returned by the API or saved in browser storage.
    Open a saved session and click **恢复分析** to reconnect using its linked profile, regardless of
    what is currently in the connection form. If the profile was deleted, the target changed, or it
-   was never linked, select or enter the original connection and use **使用表单恢复**.
+   was never linked, select or enter the original connection and use **恢复分析**.
 
 Use HTTPS for network access. Cookies are HttpOnly, SameSite=Strict and expire after seven days.
 Production enables Secure cookies by default; keep that enabled behind an HTTPS reverse proxy,
@@ -222,6 +223,8 @@ when configured; `X-Caller-Id` scopes legacy ownership (default: a hash of the t
 | POST | `/v1/model/test` | send one 16-token completion through the active handle and report latency/HTTP status |
 | GET | `/v1/tools` | complete tool catalogue; `?session_id=…` returns the active tools of an owned live session |
 | POST | `/v1/connections/test` | open a connection, report capabilities, close it |
+| POST | `/v1/connections/scopes` | list databases with `databases: true` or schemas in the selected PostgreSQL database, without starting a session |
+| POST | `/v1/connections/test-ssh` | test pinned jump hosts and TCP forwarding without a database login |
 | POST | `/v1/connections/host-key` | read an unconfirmed jump host's key (`{connection}` or `{profile, credentials}`); `pin` stores the confirmed one |
 | GET | `/v1/connections` or `/v1/connections/profiles` | caller's saved connections (credentials redacted) and secret-storage availability |
 | PUT | `/v1/connections/profiles/{name}` | save/replace `{connection, rememberSecret, session_id?}`; in account mode credentials are always encrypted and saved |

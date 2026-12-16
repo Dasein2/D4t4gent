@@ -178,14 +178,6 @@ main.no-context > .context-panel { display: none !important; }
 @keyframes asset-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .4; transform: scale(.85); } }
 @keyframes asset-spin { to { transform: rotate(360deg); } }
 .asset-empty { margin: 5px 8px 7px 24px; font-size: 12px; color: var(--muted); }
-.connection-dialog { width: min(600px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); }
-.connection-dialog .connection-options { border-top: 1px solid var(--border); }
-.connection-dialog .connection-actions {
-  display: flex; flex-wrap: wrap;
-  position: sticky; bottom: -18px; z-index: 2;
-  margin: 14px -18px -18px; padding: 12px 18px 14px;
-  background: var(--panel); border-top: 1px solid var(--border);
-}
 .connection-dialog #connStatus:empty { display: none; }
 .session-notice { font-size: 12px; color: var(--muted); }
 .session-notice.warning-text { color: var(--warn); }

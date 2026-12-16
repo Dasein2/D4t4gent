@@ -684,6 +684,7 @@
 <link rel="stylesheet" href="/workbench.css" />
 <link rel="stylesheet" href="/canvases.css" />
 <link rel="stylesheet" href="/diagrams.css" />
+<link rel="stylesheet" href="/connection-ui.css" />
 </head>
 <body data-auth-locked>
 <section class="panel" id="accountGate" aria-labelledby="accountTitle">
@@ -750,82 +751,68 @@
     <dialog class="connection-panel connection-dialog" id="connectionDialog" aria-labelledby="connectionTitle">
       <header>
         <h2 id="connectionTitle">数据库连接</h2>
-        <button type="button" class="ghost" id="btnConnectionDismiss">关闭</button>
+        <button type="button" class="ghost" id="btnConnectionDismiss" aria-label="关闭"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
       </header>
-      <p class="hint">没有数据库账号？请联系管理员开通共享连接，再从<span class="wide-asset-name">「数据库资产」</span><span class="narrow-asset-name">「连接与历史」</span>中选择。</p>
-      <div id="resumeProfileField" hidden>
+      <div id="connectionRoot"></div>
+      <div id="connectionFields" hidden>
+        <div id="resumeProfileField" hidden>
         <label for="resumeProfile">使用已保存连接</label>
         <select id="resumeProfile"></select>
       </div>
-      <div class="row">
-        <div>
-          <label for="engine">引擎</label>
-          <select id="engine">
+
+        <select id="engine">
             <option value="postgres" data-port="5432" data-proof="transaction">PostgreSQL</option>
             <option value="mysql" data-port="3306" data-proof="transaction">MySQL</option>
             <option value="doris" data-port="9030" data-proof="grants">Apache Doris</option>
             <option value="starrocks" data-port="9030" data-proof="grants">StarRocks</option>
           </select>
+        <input id="host" required autocomplete="off" />
+        <input id="port" value="5432" inputmode="numeric" />
+        <input id="database" required autocomplete="off" />
+        <input id="user" required autocomplete="off" />
+        <input id="password" type="password" autocomplete="new-password" />
+        <input id="profileName" maxlength="60" autocomplete="off" />
+        <select id="profileGroup"></select>
+        <div id="storageOptions">
+          <label class="checkbox-label" id="legacyProfileOptIn">
+            <input id="profileRememberPassword" type="checkbox" /> 加密保存凭据
+          </label>
+          <p class="cx-hint" id="profileStorageHint">仅勾选后保存密码与私钥。仅连接不保存配置。</p>
         </div>
-        <div>
-          <label for="environment">环境</label>
-          <select id="environment" aria-describedby="environmentHint">
-            <option value="production" title="生产环境，只允许创建视图">生产 · 仅视图</option>
-            <option value="non_production">非生产 · 可建表</option>
-          </select>
+        <div class="connection-options" id="queryOptions">
+          <div class="cx-field"><label for="queryTimeoutMode">SQL 超时</label>
+            <div class="cx-inline">
+              <select id="queryTimeoutMode"><option value="auto">自动 · 根据数据库连接</option><option value="manual">手动设置</option></select>
+              <div id="queryTimeoutSecondsField" hidden><input aria-label="超时秒数" id="queryTimeoutSeconds" type="number" min="1" max="3600" step="1" value="300" /></div>
+            </div>
+          </div>
         </div>
-      </div>
-      <p id="environmentHint" class="hint">源库只读。建视图或建表仅适用于已配置且获授权的分析工作区。主机、数据库名称和只读账号必填。</p>
-      <div class="row host-row">
-        <div><label for="host">主机</label><input id="host" required placeholder="127.0.0.1" /></div>
-        <div><label for="port">端口</label><input id="port" value="5432" inputmode="numeric" /></div>
-      </div>
-      <label for="database">数据库名称</label><input id="database" required placeholder="app" />
-      <div class="row">
-        <div><label for="user">只读账号</label><input id="user" required placeholder="ro_analyst" autocomplete="off" /></div>
-        <div><label for="password">密码</label><input id="password" type="password" autocomplete="new-password" /></div>
-      </div>
-      <div id="weakReadOnlyWrap" style="display:none">
+        <select id="environment" aria-label="生产环境保护"></select>
+        <div id="advancedConnection">
+          <div class="cx-field"><label for="workspace">数据库工作区</label><input id="workspace" placeholder="可选，填写独立数据库或 Schema" /></div>
+          <p class="cx-hint">日常查数无需填写。填写后，测试和连接都会尝试创建并删除探测视图。请勿填写业务库。</p>
+        </div>
+        <div id="weakReadOnlyWrap" style="display:none">
         <label class="checkbox-label">
           <input id="allowWeakReadOnly" type="checkbox" aria-describedby="weakReadOnlyHint" />
           接受弱只读模式
         </label>
         <div class="hint" id="weakReadOnlyHint">
           <span id="weakReadOnlyEngines">此引擎</span>没有只读事务，默认会核验账号权限。
-          勾选后将跳过只读权限证明，仅由服务端 SQL 检查拦截写入。请仅在信任该账号且能接受风险时勾选。
+          若无法证明只读，勾选后仍允许连接，仅由服务端 SQL 检查拦截写入。请仅在信任该账号且能接受风险时勾选。
         </div>
       </div>
-      <div class="row field-divider">
-        <div><label for="profileName">连接名称</label><input id="profileName" maxlength="60" placeholder="例如 analytics" /></div>
-        <div><label for="profileGroup">分组</label><select id="profileGroup" aria-describedby="profileGroupHint"></select><div class="hint" id="profileGroupHint">在「数据库资产」中新建分组，手机请先打开「连接与历史」</div></div>
-      </div>
-      <details class="connection-options">
-        <summary>会话选项与凭据保存</summary>
-        <div class="row">
-          <div><label for="queryTimeoutMode">单条 SQL 超时</label><select id="queryTimeoutMode"><option value="auto">自动 · 根据数据库连接</option><option value="manual">手动设置</option></select></div>
-          <div id="queryTimeoutSecondsField" hidden><label for="queryTimeoutSeconds">超时秒数</label><input id="queryTimeoutSeconds" type="number" min="1" max="3600" step="1" value="300" /></div>
-        </div>
-        <div class="hint">自动读取数据库会话超时；未设置或探测不可用时，Doris / StarRocks 默认 300 秒，其他引擎使用平台默认。最终受服务端设置、平台硬上限及任务时限约束；测试连接可查看实际值。修改后需新建或重连会话。</div>
-        <label class="checkbox-label" id="legacyProfileOptIn">
-          <input id="profileRememberPassword" type="checkbox" />
-          连同密码一起保存
-        </label>
-        <details class="storage-note"><summary>连接与凭据如何保存</summary><div class="hint" id="profileStorageHint">连接配置保存在服务端，清除浏览器数据后仍可读取。密码 / SSH 私钥仅在服务端配置加密密钥并勾选保存时加密存储。</div></details>
-      </details>
-      <details class="advanced-options" id="advancedConnection">
-      <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6m8 4v6" /></svg>高级连接设置</summary>
-      <label class="optional" for="workspace">分析工作区 <span>可选，需预先创建</span></label>
-      <input id="workspace" placeholder="analysis_ws" />
-      <div id="legacyTokenFields">
+
+        <div id="legacyTokenFields">
         <label for="token">API token <span>（可选）</span></label>
         <input id="token" type="password" placeholder="服务启用鉴权时填写" autocomplete="off" />
       </div>
-      <label for="sslMode">TLS 加密</label>
-      <select id="sslMode">
+
+        <select id="sslMode">
         <option value="">不使用</option>
-        <option value="require">require</option>
-        <option value="verify-ca">verify-ca</option>
-        <option value="verify-full">verify-full</option>
+        <option value="require">仅加密（require）</option>
+        <option value="verify-ca">验证 CA（verify-ca）</option>
+        <option value="verify-full">验证 CA 和主机名（verify-full）</option>
       </select>
       <div id="sslExtra" style="display:none">
         <label for="sslCa">CA 证书 PEM</label>
@@ -834,8 +821,8 @@
         <input id="sslServerName" />
       </div>
 
-      <details id="sshOptions">
-        <summary>SSH 跳板机</summary>
+
+        <div id="sshOptions">
         <div class="row-3">
           <div><label for="sshHost">跳板机</label><input id="sshHost" placeholder="bastion.example.com" /></div>
           <div><label for="sshPort">端口</label><input id="sshPort" value="22" inputmode="numeric" /></div>
@@ -869,7 +856,7 @@
           <button type="button" class="ghost" id="btnSshFingerprint">获取指纹</button>
         </div>
         <div class="ssh-key-file-status" id="sshFingerprintStatus" role="status" aria-live="polite">未确认：连接前会先读出服务器指纹，确认后自动填入</div>
-        <div class="hint" id="sshFingerprintHint">确认一次后长期固定；服务器换了主机密钥才会拒绝连接——重建或换机后点「获取指纹」重新确认。</div>
+        <div class="hint" id="sshFingerprintHint">确认后将固定指纹。服务器更换密钥时，请重新获取并核对指纹。</div>
         <div class="ssh-trust" id="sshTrust" hidden role="group" aria-labelledby="sshTrustTitle">
           <div class="ssh-trust-head">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 8.3 8 9 4.6-.7 8-4 8-9V6Z" /><path d="m9 12 2 2 4-4" /></svg>
@@ -893,16 +880,25 @@
             <button type="button" class="ghost" id="btnSshTrustCancel">取消</button>
           </div>
         </div>
-      </details>
-      </details>
 
-      <div class="connection-actions">
-        <button type="button" class="ghost danger" id="btnProfileDelete" hidden>删除连接</button>
-        <button type="button" id="btnTest">测试连接</button>
-        <button type="button" id="btnProfileSave">保存连接</button>
-        <button type="button" class="primary" id="btnSession"><span id="btnSessionLabel">建立会话</span></button>
+        <div id="extraHops"></div>
+        <button type="button" id="addHop">添加下一级跳板</button>
+        </div>
       </div>
       <div id="connStatus" class="status info" role="status"></div>
+      <div class="connection-actions">
+        <button type="button" class="ghost" id="btnConnectionBack">上一步</button>
+        <button type="button" class="ghost danger" id="btnProfileDelete" hidden>删除连接</button>
+        <button type="button" id="btnTest">测试连接</button>
+        <div class="cx-split" id="saveActions">
+          <button type="button" class="primary" id="btnSaveConnect">保存并连接</button>
+          <button type="button" class="primary" id="btnSaveOptions" aria-label="更多连接操作" aria-expanded="false" aria-controls="saveMenu"><svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+        </div>
+        <div id="saveMenu" hidden>
+          <button type="button" class="ghost" id="btnProfileSave">仅保存</button>
+          <button type="button" class="ghost" id="btnSession"><span id="btnSessionLabel">仅连接，不保存</span></button>
+        </div>
+      </div>
     </dialog>
 
     <section class="panel session-panel" aria-labelledby="sessionTitle">
@@ -1124,6 +1120,7 @@
 </div>
 
 <script type="module">
+import { mountConnectionUI, connectionProof, connectionError } from "./connection-ui.js";
 import { followTask } from "/task-stream.js";
 import { createTaskActivity } from "/task-activity.js";
 import { createTaskProgress } from "/task-progress.js";
@@ -1310,6 +1307,7 @@ const assets = initAssets({
   groupButton: $("btnNewGroup"),
   onCreateSession: createSessionFromProfile,
   onEdit: openConnectionEditor,
+  onCopy: copyConnection,
   onOpen: (session) => void openSession(session.session_id),
   onDelete: deleteHistorySession,
   onDeleteAsset: (profile) => void deleteSavedConnection(profile.name).catch((error) => setAnalysisStatus(error.message, true)),
@@ -1455,7 +1453,7 @@ async function initAccount() {
       $("menuModel").hidden = state.account.role !== "admin";
       $("menuAdmin").hidden = state.account.role !== "admin";
       $("menuLogout").hidden = false;
-      $("profileStorageHint").textContent = "完整连接（含数据库密码、SSH 私钥和口令）在服务端加密保存，仅当前账号可使用。";
+      $("profileStorageHint").textContent = "凭据加密保存，仅自己可用。可从右下角菜单选择「仅连接，不保存」。";
     }
     $("accountGate").hidden = true;
     delete document.body.dataset.authLocked;
@@ -1566,7 +1564,7 @@ function clearConnectionErrors() {
   }
 }
 $("connectionDialog").addEventListener("close", clearConnectionErrors);
-function validateConnection() {
+function validateConnection(action, databases = false) {
   clearConnectionErrors();
   const validate = (id, label, port = false) => {
     const field = $(id);
@@ -1580,11 +1578,15 @@ function validateConnection() {
     setStatus("connStatus", message, "err");
     field.setAttribute("aria-invalid", "true");
     field.setAttribute("aria-describedby", "connStatus");
+    $("connectionDialog").editor?.revealField(field);
     field.focus();
     return false;
   };
   if (!validate("host", "主机") || !validate("port", "数据库端口", true) ||
-      !validate("database", "数据库名称") || !validate("user", "只读账号")) return false;
+      (!action || (action === "scopes" && !databases && $("engine").value === "postgres")) && !validate("database", "数据库名称") ||
+      action !== "test-ssh" && !validate("user", "数据库账号")) return false;
+  if ($("connectionDialog").editor && !$("connectionDialog").editor.usesSsh) return true;
+  if ($("connectionDialog").editor && !validate("sshHost", "跳板机地址")) return false;
   if (!$("sshHost").value.trim()) {
     const hasHopFields = $("sshUser").value.trim() || $("sshPassword").value || $("sshKey").value.trim() || $("sshFingerprint").value.trim();
     return !hasHopFields || validate("sshHost", "跳板机地址");
@@ -1600,15 +1602,15 @@ $("connectionDialog").addEventListener("input", event => {
   }
 });
 
-function connectionPayload() {
+function connectionPayload(discovery = false) {
   const engine = $("engine").value;
   const sslMode = $("sslMode").value;
   const conn = {
     engine,
     host: $("host").value.trim(),
     port: Number($("port").value || defaultPort()),
-    database: $("database").value.trim(),
-    user: $("user").value.trim(),
+    database: $("database").value.trim() || (discovery ? "postgres" : ""),
+    user: $("user").value.trim() || (discovery ? "discovery" : ""),
     password: $("password").value,
     environment: $("environment").value,
   };
@@ -1646,9 +1648,9 @@ function connectionPayload() {
     }
     const fp = $("sshFingerprint").value.trim();
     if (fp) hop.hostFingerprint = fp;
-    conn.ssh = { hops: [hop] };
+    conn.ssh = { hops: [hop, ...($("connectionDialog").extraHops || []).map(entry => entry.value())] };
   }
-  return conn;
+  return $("connectionDialog").editor?.extend(conn, discovery) ?? conn;
 }
 
 function saveToken() {
@@ -1685,10 +1687,10 @@ async function refreshProfiles(version) {
   if (!data.secret_storage_enabled) $("profileRememberPassword").checked = false;
 }
 
-function connectionRequest() {
-  const connection = connectionPayload();
+function connectionRequest(discovery = false) {
+  const connection = connectionPayload(discovery);
   if (!state.selectedProfile) return { connection };
-  return { profile: state.selectedProfile, queryTimeoutMs: connection.queryTimeoutMs ?? null, credentials: {
+  return { profile: state.selectedProfile, draft: connection, queryTimeoutMs: connection.queryTimeoutMs ?? null, credentials: {
     password: connection.password,
     ssh: ((connection.ssh && connection.ssh.hops) || []).map((hop) => hop.auth),
   } };
@@ -1881,15 +1883,22 @@ function openConnectionEditor(profile = null, resumeId = null) {
     $("resumeProfile").value = profile?.name || "";
   }
   applyProfile(profile || (resumeId ? originalConnectionFields() : { localOnly: true, engine: "postgres", environment: "production" }));
-  $("btnSessionLabel").textContent = resumeId ? "恢复分析" : "建立会话";
+  $("btnSaveConnect").textContent = resumeId ? "恢复分析" : "保存并连接";
+  $("btnSaveOptions").hidden = !!resumeId;
+  $("btnConnectionBack").hidden = !!resumeId || !!profile;
+  $("btnSessionLabel").textContent = "仅连接，不保存";
+  connectionUI.show(!profile && !resumeId ? -1 : 0);
   const missing = profile ? missingSecrets(profile) : [];
   setStatus("connStatus", missing.length ? "请补填「" + missing.join("、") + "」" : "", "info");
   dialog.showModal();
+  if (connectionUI.picking) connectionUI.show(-1, true);
+  else $("host").focus();
 }
 
 function originalConnectionFields() {
-  const { engine, host, database, environment } = state.session || {};
-  return { localOnly: true, engine, host, database, environment };
+  const { engine, host, database, environment, capabilities = {} } = state.session || {};
+  return { localOnly: true, engine, host, database, environment, timezone: capabilities.timezone,
+    analysisScopes: capabilities.analysisScopes, productionScopes: capabilities.productionScopes };
 }
 
 $("resumeProfile").onchange = () => {
@@ -1913,7 +1922,7 @@ $("queryTimeoutMode").onchange = () => {
 function applyProfile(profile) {
   if (!profile) return;
   state.selectedProfile = profile.localOnly ? null : profile.name;
-  $("btnSessionLabel").textContent = state.selectedProfile ? "连接并开始分析" : "建立会话";
+  $("btnSessionLabel").textContent = "仅连接，不保存";
   $("profileRememberPassword").checked = !$("profileRememberPassword").disabled && Boolean(profile.hasSecret);
   const engines = [...$("engine").options].map((option) => option.value);
   $("engine").value = engines.includes(profile.engine) ? profile.engine : engines[0];
@@ -1956,14 +1965,21 @@ function applyProfile(profile) {
   $("sshPassphrase").value = (auth && auth.passphrase) || "";
   $("sshKeyWrap").style.display = method === "privateKey" ? "block" : "none";
   $("sshPasswordWrap").style.display = method === "privateKey" ? "none" : "block";
-  $("sshOptions").open = Boolean(hop);
-  $("advancedConnection").open = Boolean(state.token || ssl.mode || hop);
+  const dialog = $("connectionDialog");
+  if (dialog.editor) {
+    extraHops.length = 0;
+    $("extraHops").replaceChildren();
+    $("addHop").disabled = false;
+    for (const extra of profile.ssh?.hops?.slice(1) || []) addExtraHop(extra);
+    dialog.editor.reset(profile, { edit: Boolean(profile.name), resume: Boolean(dialog.dataset.resumeId), picker: false });
+  }
 }
 
 function missingSecrets(profile) {
   const missing = [];
   if (state.account) return missing;
   if (!profile.hasSecret && !profile.password) missing.push("数据库密码");
+  if (!profile.hasSecret && profile.ssl?.cert) missing.push("TLS 客户端私钥");
   const hop = (profile.ssh && profile.ssh.hops && profile.ssh.hops[0]) || null;
   if (!profile.hasSecret && hop && hop.auth && !hop.auth.password && !hop.auth.privateKey) {
     missing.push(hop.auth.method === "privateKey" ? "SSH 私钥" : "SSH 密码");
@@ -1988,33 +2004,157 @@ async function initProfiles() {
   }
 }
 
-$("btnProfileSave").onclick = async () => {
+const extraHops = [];
+function addExtraHop(config = {}) {
+  if (extraHops.length >= 3) return;
+  const row = document.createElement("fieldset");
+  row.innerHTML = `<legend>后续跳板</legend>
+    <div class="row-3"><label>主机<input autocomplete="off"></label><label>端口<input type="number" min="1" max="65535"></label><label>账号<input autocomplete="off"></label></div>
+    <label>认证方式<select><option value="password">密码</option><option value="privateKey">私钥</option></select></label>
+    <label>密码<input type="password" autocomplete="new-password"></label>
+    <label>私钥（PEM / OpenSSH）<textarea rows="3" spellcheck="false"></textarea></label>
+    <label>私钥口令<input type="password" autocomplete="new-password"></label>
+    <label>主机指纹<input placeholder="首次连接时获取并确认"></label>
+    <button type="button" class="ghost">移除跳板</button>`;
+  const [host, port, user, auth, password, key, pass, pin] = row.querySelectorAll("input, select, textarea");
+  host.value = config.host || ""; port.value = config.port || 22; user.value = config.username || "";
+  auth.value = config.auth?.method || "password";
+  pin.value = config.hostFingerprint || "";
+  host.oninput = port.oninput = () => { pin.value = ""; };
+  auth.onchange = () => {
+    password.parentElement.hidden = auth.value !== "password";
+    pass.parentElement.hidden = key.parentElement.hidden = auth.value === "password";
+  };
+  auth.onchange();
+  const entry = { pin, value: () => ({
+    host: host.value.trim(), port: Number(port.value), username: user.value.trim(), hostFingerprint: pin.value.trim() || undefined,
+    auth: auth.value === "password" ? { method: "password", password: password.value }
+      : { method: "privateKey", privateKey: key.value, passphrase: pass.value || undefined },
+  }) };
+  const changed = () => { state.selectedProfile = null; connectionUI.invalidate(); };
+  row.addEventListener("input", e => {
+    if (![password, key, pass].includes(e.target)) changed();
+  });
+  row.querySelector("button").onclick = () => {
+    changed();
+    extraHops.splice(extraHops.indexOf(entry), 1);
+    row.remove(); $("addHop").disabled = false;
+  };
+  extraHops.push(entry);
+  $("extraHops").append(row);
+  $("addHop").disabled = extraHops.length === 3;
+}
+$("addHop").onclick = () => { state.selectedProfile = null; connectionUI.invalidate(); addExtraHop(); };
+
+const connectionUI = mountConnectionUI({
+  root: $("connectionRoot"),
+  fields: {
+    ...Object.fromEntries(["engine", "host", "port", "database", "user", "password", "environment", "sslMode", "sslExtra"].map(id => [id, $(id)])),
+    name: $("profileName"), group: $("profileGroup"), resume: $("resumeProfileField"),
+    storage: $("storageOptions"), legacy: $("legacyTokenFields"), query: $("queryOptions"),
+    sslName: $("sslServerName"), sslCa: $("sslCa"), addHop: $("addHop"),
+    workspace: $("advancedConnection"), weak: $("weakReadOnlyWrap"), ssh: $("sshOptions"), off: "",
+  },
+  report: (message, error) => setStatus("connStatus", message, error ? "err" : "info"),
+  addGroup: async name => { await createConnectionGroup(name); fillGroupOptions(name); },
+  request: async (action, databases) => {
+    if (!validateConnection(action, databases)) return;
+    saveToken();
+    if (!(await ensureHostFingerprint({ discovery: true }))) throw new Error("请先确认 SSH 指纹");
+    const body = connectionRequest(true);
+    return api("/v1/connections/" + action, { method: "POST", body: { ...body, databases, withoutDatabase: !$("database").value.trim() } });
+  },
+});
+$("connectionDialog").editor = connectionUI;
+connectionUI.cert.addEventListener("input", () => { state.selectedProfile = null; });
+$("connectionDialog").extraHops = extraHops;
+$("connectionRoot").addEventListener("change", e => {
+  if (e.target.closest("#personal-page-2") && !e.target.closest("#sshOptions")) state.selectedProfile = null;
+});
+$("connectionRoot").addEventListener("input", e => {
+  if (e.target.closest("#personal-page-2") && !e.target.closest("#sshOptions")) state.selectedProfile = null;
+});
+$("connectionRoot").querySelector(".cx-engines").insertAdjacentHTML("afterend",
+  '<p class="cx-hint">没有数据库账号？请联系管理员开通共享连接，再从「数据库资产」中选择。</p>');
+function closeSaveMenu() {
+  $("saveMenu").hidden = true;
+  $("btnSaveOptions").setAttribute("aria-expanded", "false");
+}
+$("btnSaveOptions").onclick = () => {
+  if (!$("saveMenu").hidden) return closeSaveMenu();
+  $("saveMenu").hidden = false;
+  $("btnSaveOptions").setAttribute("aria-expanded", "true");
+  $("btnProfileSave").focus();
+};
+$("connectionDialog").addEventListener("click", e => {
+  if (!e.target.closest("#btnSaveOptions")) closeSaveMenu();
+});
+$("connectionDialog").addEventListener("cancel", e => {
+  if (sshTrustResolver) { e.preventDefault(); closeSshTrust(false); }
+  else if (!$("saveMenu").hidden) { e.preventDefault(); closeSaveMenu(); $("btnSaveOptions").focus(); }
+});
+$("btnConnectionBack").onclick = () => connectionUI.show(-1, true);
+$("connectionDialog").addEventListener("close", () => {
+  closeSaveMenu();
+  closeSshTrust(false);
+  connectionUI.clear();
+  for (const id of ["sshPassword", "sshKey", "sshPassphrase"]) $(id).value = "";
+  resetSshKeyFileSelection();
+  extraHops.length = 0;
+  $("extraHops").replaceChildren();
+});
+function copyConnection(profile) {
+  openConnectionEditor();
+  const draft = structuredClone(profile);
+  delete draft.password;
+  if (draft.ssl) delete draft.ssl.key;
+  for (const hop of draft.ssh?.hops || []) hop.auth = { method: hop.auth.method };
+  applyProfile({ ...draft, localOnly: true, hasSecret: false });
+  const names = new Set(state.profiles.map(p => p.name));
+  let name = draft.name.slice(0, 52) + " 副本";
+  for (let i = 2; names.has(name); i++) name = draft.name.slice(0, 52) + " 副本 " + i;
+  $("profileName").value = name;
+  fillGroupOptions(draft.group || "");
+  connectionUI.show(0);
+  setStatus("connStatus", "已复制配置，请重新填写密码和私钥。", "info");
+}
+
+$("btnProfileSave").onclick = () => saveConnection(false);
+$("btnSaveConnect").onclick = () => $("connectionDialog").dataset.resumeId ? $("btnSession").click() : saveConnection(true);
+async function saveConnection(connect) {
   if (!validateConnection()) return;
   const button = $("btnProfileSave");
-  button.disabled = true;
+  if (button.disabled) return;
+  button.disabled = $("btnSaveConnect").disabled = $("btnSaveOptions").disabled = true;
+  const rev = connectionUI.revision;
   try {
     saveToken();
     const connection = connectionPayload();
     const name = $("profileName").value.trim() || (connection.engine + "-" + connection.host + "-" + connection.database).replace(/[^A-Za-z0-9._:-]/g, "_").slice(0, 60);
     if (!state.selectedProfile && state.profiles.some((item) => item.name === name && item.hasSecret) &&
       !window.confirm("将用表单中的完整配置覆盖「" + name + "」。未填写的旧凭据不会保留。继续保存？")) return;
-    if (state.account && !(await ensureHostFingerprint())) throw new Error("请先确认 SSH 主机指纹");
+    if (!(await ensureHostFingerprint())) throw new Error("请先确认 SSH 主机指纹");
+    if (rev !== connectionUI.revision) return;
+    setStatus("connStatus", "正在加密保存连接…", "info");
     const saved = await api("/v1/connections/profiles/" + encodeURIComponent(name), { method: "PUT", body: {
       ...connectionRequest(), rememberSecret: Boolean(state.account) || $("profileRememberPassword").checked,
       group: $("profileGroup").value.trim(),
     } });
     if (!state.account) removeLegacyProfile(name);
     await Promise.all([initProfiles(), loadHistory()]);
+    if (rev !== connectionUI.revision) return;
     $("profileName").value = name;
     $("profileName").readOnly = true;
     $("btnProfileDelete").hidden = false;
     if (saved.profile.hasSecret) applyProfile(profileEntry(saved.profile));
     else state.selectedProfile = name;
-    $("btnSessionLabel").textContent = "建立会话";
+    $("btnConnectionBack").hidden = true;
+    $("connectionTitle").textContent = "连接设置";
     setStatus("connStatus", "已保存「" + name + "」", "ok");
-  } catch (error) { setStatus("connStatus", error.message, "err"); }
-  finally { button.disabled = false; }
-};
+    if (connect) await startConnection(true);
+  } catch (error) { if (rev === connectionUI.revision) setStatus("connStatus", error.message, "err"); }
+  finally { button.disabled = $("btnSaveConnect").disabled = $("btnSaveOptions").disabled = false; }
+}
 
 function removeLegacyProfile(name) {
   localStorage.setItem(PROFILE_KEY, JSON.stringify(legacyProfiles().filter((item) => item.name !== name).map(({ localOnly, ...item }) => item)));
@@ -2113,7 +2253,7 @@ $("btnProfileDelete").onclick = async () => {
     if (await deleteSavedConnection($("profileName").value)) $("connectionDialog").close();
   } catch (error) { setStatus("connStatus", error.message, "err"); }
 };
-for (const id of ["engine", "host", "port", "database", "user", "environment", "workspace", "allowWeakReadOnly", "sslMode", "sslCa", "sslServerName", "sshHost", "sshPort", "sshUser", "sshFingerprint", "sshAuth"]) {
+for (const id of ["engine", "host", "port", "user", "sslMode", "sslCa", "sslServerName", "sshHost", "sshPort", "sshUser", "sshFingerprint", "sshAuth"]) {
   const markManual = () => { state.selectedProfile = null; };
   $(id).addEventListener("input", markManual);
   $(id).addEventListener("change", markManual);
@@ -2211,6 +2351,7 @@ function askHostKeyTrust(hop, options = {}) {
   // Only shown on an explicit re-read: the server stopped presenting the key we pinned.
   $("sshTrustWarning").hidden = !options.previous;
   $("sshTrustStored").textContent = options.previous || "—";
+  $("connectionDialog").editor?.show(2);
   $("sshTrust").hidden = false;
   // The panel sits deep in the connection form: bring it where the click came from.
   $("sshTrust").scrollIntoView?.({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
@@ -2255,15 +2396,21 @@ function pinnedFingerprint() {
  * the only way to re-pin a rebuilt host, since connections themselves stay strict.
  */
 async function ensureHostFingerprint(options = {}) {
+  const editor = $("connectionDialog").editor;
+  if (editor && !editor.usesSsh) return true;
+  const rev = editor?.revision;
+  const extra = $("connectionDialog").extraHops || [];
+  const index = options.recheck || !pinnedFingerprint() ? 0 : extra.findIndex(h => !h.pin.value.trim()) + 1;
   const profile = selectedProfileEntry();
   const hasHop = Boolean($("sshHost").value.trim()) || Boolean(profile && profile.ssh && profile.ssh.hops && profile.ssh.hops.length);
   if (!hasHop) return true;
-  if (!options.recheck && pinnedFingerprint()) return true;
+  if (!options.recheck && pinnedFingerprint() && !index) return true;
   setSshFingerprintStatus(options.recheck ? "正在重新读取服务器主机密钥…" : "正在读取服务器主机密钥…", "info");
   let probe;
   try {
-    const body = Object.assign({}, connectionRequest(), options.recheck ? { observe: true } : {});
+    const body = Object.assign({}, connectionRequest(true), options.recheck ? { observe: true } : {});
     probe = await readHostKey(body);
+    if (rev !== editor?.revision) return false;
   } catch (error) {
     setSshFingerprintStatus("读取主机密钥失败：" + String(error.message || error), "error");
     return false;
@@ -2289,8 +2436,14 @@ async function ensureHostFingerprint(options = {}) {
   }
   try {
     // The server reads the key a second time and only stores it if it still matches.
-    const body = Object.assign({}, connectionRequest(), { pin: probe.hop.fingerprint });
+    if (rev !== editor?.revision) return false;
+    const body = Object.assign({}, connectionRequest(true), { pin: probe.hop.fingerprint }, index ? { index } : {});
     const pinned = await readHostKey(body);
+    if (rev !== editor?.revision) return false;
+    if (index) {
+      extra[index - 1].pin.value = pinned.hop.fingerprint;
+      return ensureHostFingerprint();
+    }
     $("sshFingerprint").value = pinned.hop.fingerprint;
     $("sshFingerprint").dataset.host = pinned.hop.host;
     setSshFingerprintStatus(
@@ -2299,7 +2452,7 @@ async function ensureHostFingerprint(options = {}) {
         : "已确认并填入指纹；保存连接可长期记住",
       "ready",
     );
-    return true;
+    return extra.length && !options.recheck ? ensureHostFingerprint() : true;
   } catch (error) {
     setSshFingerprintStatus("固定指纹失败：" + String(error.message || error), "error");
     return false;
@@ -2333,6 +2486,7 @@ $("sshHost").addEventListener("input", () => {
   setSshFingerprintStatus($("sshFingerprint").value.trim() ? "已固定指纹" : "未确认：连接前会先读出服务器指纹", "info");
 });
 
+$("sshPort").addEventListener("input", () => { $("sshFingerprint").value = ""; });
 $("sshAuth").addEventListener("change", () => {
   const key = $("sshAuth").value === "privateKey";
   $("sshKeyWrap").style.display = key ? "block" : "none";
@@ -2346,21 +2500,17 @@ $("engine").addEventListener("change", () => {
 $("btnTest").onclick = async () => {
   if (!validateConnection()) return;
   saveToken();
+  const revision = connectionUI.revision;
   $("btnTest").disabled = true;
   setStatus("connStatus", "测试中…", "info");
   try {
     // An unpinned jump host is confirmed first; declining keeps the test from running at all.
     if (!(await ensureHostFingerprint())) throw new Error("主机密钥指纹未确认，已停止测试");
     const result = await api("/v1/connections/test", { method: "POST", body: connectionRequest() });
-    const caps = result.capabilities || {};
-    const proof = { transaction: "只读事务", grants: "已核验账号授权", service_only: "弱只读，仅服务端限制写入" }[caps.readOnlyProof] || "未返回只读验证方式";
-    const scopes = result.scopes || [];
-    const workspace = { none: "无写入权限", views_only: "仅可建视图", tables_and_views: "可建表和视图" }[caps.workspaceAccess];
-    setStatus("connStatus", "连接成功 · " + result.engine + " · " + result.latencyMs + " 毫秒 · " + proof +
-      (scopes.length ? "\n可查范围：" + scopes.slice(0, 8).join("、") + (scopes.length > 8 ? " 等 " + scopes.length + " 项" : "") : "") +
-      (workspace ? "\n分析工作区：" + workspace : "") +
-      (caps.notes?.length || (caps.workspaceName && caps.workspaceNote) ? "\n请查看下方连接提示。" : ""),
-      caps.readOnlyProof === "service_only" ? "info" : "ok");
+    if (revision !== connectionUI.revision) return;
+    const caps = result.capabilities || {}, scopes = result.scopes || [];
+    setStatus("connStatus", connectionProof(result) + (scopes.length ? "\n分析范围：" + scopes.slice(0, 8).join("、") + (scopes.length > 8 ? " 等 " + scopes.length + " 项" : "") : ""),
+      caps.readOnlyProof === "service_only" || (caps.workspaceName && caps.workspaceNote) ? "info" : "ok");
     const details = document.createElement("details");
     const summary = document.createElement("summary");
     summary.textContent = "连接技术详情";
@@ -2374,16 +2524,18 @@ $("btnTest").onclick = async () => {
     ].filter(Boolean).join("\n"));
     $("connStatus").append(details);
   } catch (error) {
-    setStatus("connStatus", "测试连接失败：" + error.message, "err");
+    if (revision === connectionUI.revision) setStatus("connStatus", connectionError(error), "err");
   } finally {
     $("btnTest").disabled = false;
   }
 };
 
-$("btnSession").onclick = async () => {
+$("btnSession").onclick = () => startConnection(false);
+async function startConnection(saved) {
   if (!validateConnection()) return;
   const dialog = $("connectionDialog");
   const resumeId = dialog.dataset.resumeId;
+  const revision = connectionUI.revision;
   saveToken();
   $("btnSession").disabled = true;
   setStatus("connStatus", "建立会话…", "info");
@@ -2391,6 +2543,7 @@ $("btnSession").onclick = async () => {
     if (!(await ensureHostFingerprint())) throw new Error("主机密钥指纹未确认，未建立会话");
     const path = resumeId ? "/v1/sessions/" + resumeId + "/reconnect" : "/v1/sessions";
     const { session } = await api(path, { method: "POST", body: connectionRequest() });
+    if (revision !== connectionUI.revision) { void loadHistory(); return; }
     dialog.close();
     if (resumeId) await openSession(resumeId);
     else {
@@ -2403,7 +2556,7 @@ $("btnSession").onclick = async () => {
     if (resumeId && state.sessionId === resumeId && !pendingSessionId && error.code === "RECONNECT_MODEL_REQUIRED") {
       dialog.close();
       reportResumeModelError(error);
-    } else setStatus("connStatus", (resumeId ? "恢复分析失败：" : "建立会话失败：") + error.message, "err");
+    } else if (revision === connectionUI.revision) setStatus("connStatus", (resumeId ? "恢复分析失败：" : saved ? "连接已保存，建立会话失败：" : "建立会话失败：") + connectionError(error), "err");
   } finally {
     $("btnSession").disabled = false;
   }
@@ -2416,6 +2569,7 @@ function setConnectionBadge(session) {
   const status = session ? (labels[session.status] || session.status || "未连接") : "未连接";
   const text = session ? [session.engine, session.database, status].filter(Boolean).join(" · ") : status;
   badge.dataset.ready = String(ready);
+  badge.dataset.color = session?.color || "";
   badge.title = text;
   badge.ariaLabel = session ? text + "，查看当前数据源" : "未连接，选择或添加数据库";
   $("connBadgeText").textContent = text;
@@ -2442,7 +2596,8 @@ function applySession(session) {
     ["status", session.status],
     ["engine", session.engine + "/" + (caps.engineLabel || "—")],
     ["database", session.database],
-    ["environment", session.environment],
+    ["environment", caps.productionScopes ? "按库保护 · " + caps.productionScopes.join("、") : session.environment],
+    ...(caps.analysisScopes ? [["分析范围", caps.analysisScopes.join("、")]] : []),
     ["source", caps.sourceAccess + " (" + (caps.readOnlyProof || "unknown") + ")"],
     ["version", caps.serverVersion || "unknown"],
     ["SQL timeout", caps.queryTimeout ? (caps.queryTimeout.effectiveMs / 1000) + "s (" + caps.queryTimeout.mode + ", " + caps.queryTimeout.source + "; server=" + caps.queryTimeout.server.status + (caps.queryTimeout.clampedBy.length ? "; capped=" + caps.queryTimeout.clampedBy.join(",") : "") + ")" : "—"],
@@ -4515,7 +4670,7 @@ window.addEventListener("scroll", (event) => {
   const target = event.target;
   if (target instanceof Node && target.contains(openTrigger)) closeSelectMenu(true);
 }, true);
-document.querySelectorAll("select").forEach(enhanceSelect);
+document.querySelectorAll("select").forEach(select => { if (!select.closest("#connectionDialog")) enhanceSelect(select); });
 void initAccount();
 // Optional panels must not block the chat's bootstrap. An older running backend can serve the new
 // HTML before it has the new module route; a static import would then disable every page control.

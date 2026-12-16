@@ -13,7 +13,7 @@ import { ConnectionConfig } from "./types.js";
  * DATA_AGENT_PROFILE_SECRET_KEY. Legacy profiles keep public fields and opt in to encrypting
  * just the credentials. Writes requiring encryption fail if the key is missing.
  */
-export const PROFILE_NAME = /^[A-Za-z0-9._:-]{1,60}$/;
+export const PROFILE_NAME = /^(?!\.{1,2}$)(?! )(?!.* $)[\p{L}\p{M}\p{N} ._:-]{1,60}$/u;
 export const SHARED_OWNER = "shared";
 
 export interface SharedProfileMetadata {
@@ -42,6 +42,7 @@ export interface ProfileView {
 }
 
 interface Secrets {
+  clientKey?: string;
   password?: string;
   ssh?: Array<{ password?: string; privateKey?: string; passphrase?: string }>;
 }
@@ -69,6 +70,10 @@ function splitSecrets(connection: ConnectionConfig): { config: Record<string, un
   const secrets: Secrets = {};
   if (config.password) secrets.password = String(config.password);
   delete config.password;
+  if (connection.ssl?.key) {
+    secrets.clientKey = connection.ssl.key;
+    delete (config.ssl as Record<string, unknown>).key;
+  }
 
   if (connection.ssh) {
     const hops = connection.ssh.hops.map((hop, index) => {
@@ -93,6 +98,7 @@ function splitSecrets(connection: ConnectionConfig): { config: Record<string, un
 
 function mergeSecrets(config: Record<string, unknown>, secrets: Secrets | undefined): Record<string, unknown> {
   const merged: Record<string, unknown> = { ...structuredClone(config), password: secrets?.password ?? "" };
+  if (merged.ssl && secrets?.clientKey) (merged.ssl as Record<string, unknown>).key = secrets.clientKey;
   const ssh = merged.ssh as { hops?: Array<Record<string, unknown>> } | undefined;
   if (ssh?.hops && secrets?.ssh) {
     merged.ssh = {
@@ -112,7 +118,7 @@ function mergeSecrets(config: Record<string, unknown>, secrets: Secrets | undefi
 
 function hasSecrets(secrets: Secrets | undefined): boolean {
   if (!secrets) return false;
-  if (secrets.password) return true;
+  if (secrets.password || secrets.clientKey) return true;
   return (secrets.ssh ?? []).some((entry) => entry && (entry.password || entry.privateKey || entry.passphrase));
 }
 
@@ -214,8 +220,14 @@ export class ProfileStore {
   save(owner: string, name: string, connection: ConnectionConfig, rememberSecret: boolean, group?: string): ProfileView {
     if (owner === SHARED_OWNER) throw new AppError("FORBIDDEN", "Use the shared asset administration API");
     if (!PROFILE_NAME.test(name)) {
-      throw new AppError("PROFILE_NAME_INVALID", 'Profile name must match [A-Za-z0-9._:-]{1,60}');
+      throw new AppError("PROFILE_NAME_INVALID", '连接名称限 1–60 个字，支持中文、字母、数字、空格和 . _ : -');
     }
+    if (Boolean(connection.ssl?.cert) !== Boolean(connection.ssl?.key))
+      throw new AppError("INVALID_INPUT", "请同时提供 TLS 客户端证书和私钥");
+    if (connection.ssh && connection.proxy)
+      throw new AppError("INVALID_INPUT", "SSH 跳板和 HTTP 代理请二选一");
+    if ((connection.analysisScopes || connection.productionScopes) && connection.workspace)
+      throw new AppError("INVALID_INPUT", "限定分析范围或按库保护时，请关闭数据库工作区");
     const account = owner.startsWith("account/");
     const { config, secrets } = splitSecrets(connection);
     const keepSecret = rememberSecret && hasSecrets(secrets);

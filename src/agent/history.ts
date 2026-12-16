@@ -24,6 +24,8 @@ export function connectionKey(config: ConnectionConfig): string {
   return createHash("sha256").update(JSON.stringify([
     config.engine, config.host, config.port, config.database, config.user,
     config.environment, config.workspace?.name ?? null, config.timezone ?? null,
+    ...(config.analysisScopes || config.productionScopes || config.proxy
+      ? [config.analysisScopes ?? null, config.productionScopes ?? null, config.proxy ?? null] : []),
   ])).digest("hex");
 }
 

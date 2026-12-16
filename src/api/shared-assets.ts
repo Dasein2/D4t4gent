@@ -71,6 +71,14 @@ export function adminAssetsRouter(service: AnalysisService, auth: ReturnType<typ
     }
   });
   // The draft endpoints let an operator test and pin SSH before the first verified save.
+  router.post(["/assets/scopes", "/assets/:id/scopes"], async (req, res) => {
+    const connection = service.shared.prepare(req.params.id && id(req), SharedAssetPatch.parse(req.body ?? {}).connection);
+    res.json(await service.discoverScopes(connection, true, req.body?.withoutDatabase === true, req.body?.databases === true));
+  });
+  router.post(["/assets/test-ssh", "/assets/:id/test-ssh"], async (req, res) => {
+    const connection = service.shared.prepare(req.params.id && id(req), SharedAssetPatch.parse(req.body ?? {}).connection);
+    res.json(await service.testTunnel(connection));
+  });
   router.post(["/assets/test", "/assets/:id/test"], async (req, res) => {
     const connection = service.shared.prepare(req.params.id && id(req), SharedAssetPatch.parse(req.body ?? {}).connection);
     await service.shared.verify(connection);

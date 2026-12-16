@@ -1,3 +1,4 @@
+import { proxyStream } from "../transport.js";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { AppError } from "../../errors.js";
@@ -62,7 +63,7 @@ async function resolveAll(host: string): Promise<string[]> {
  * Blocks cloud metadata endpoints always, and private ranges unless explicitly allowed.
  * The resolved address is what matters, so DNS names are checked after resolution.
  */
-export async function assertTargetAllowed(host: string, allowPrivateNetwork: boolean): Promise<void> {
+export async function assertTargetAllowed(host: string, allowPrivateNetwork: boolean): Promise<string> {
   const addresses = await resolveAll(host);
   if (addresses.length === 0) {
     throw new AppError("CONNECTION_FAILED", `Cannot resolve host "${host}"`);
@@ -78,6 +79,7 @@ export async function assertTargetAllowed(host: string, allowPrivateNetwork: boo
       );
     }
   }
+  return addresses[0]!;
 }
 
 export function createEngine(
@@ -99,7 +101,16 @@ export function createEngine(
   }
   const connect = engine.connect.bind(engine);
   engine.connect = async () => {
-    await assertTargetAllowed(config.host, options.allowPrivateNetwork);
+    if (Boolean(config.ssl?.cert) !== Boolean(config.ssl?.key))
+      throw new AppError("INVALID_INPUT", "请同时提供 TLS 客户端证书和私钥");
+    const target = await assertTargetAllowed(config.host, options.allowPrivateNetwork);
+    if (config.proxy) {
+      if (config.ssh) throw new AppError("INVALID_INPUT", "SSH 跳板和 HTTP 代理请二选一");
+      const host = await assertTargetAllowed(config.proxy.host, options.allowPrivateNetwork);
+      const proxy = { host, port: config.proxy.port };
+      if (!(engine instanceof PostgresEngine || engine instanceof MysqlEngine)) throw new AppError("FEATURE_UNSUPPORTED", "连接不支持代理");
+      engine.openProxy = () => proxyStream({ ...config, proxy }, target);
+    }
     for (const hop of config.ssh?.hops ?? []) {
       await assertTargetAllowed(hop.host, options.allowPrivateNetwork);
     }

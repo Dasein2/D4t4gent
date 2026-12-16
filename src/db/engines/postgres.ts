@@ -1,3 +1,5 @@
+import { checkServerIdentity, type PeerCertificate } from "node:tls";
+import { isIP } from "node:net";
 import pg from "pg";
 import QueryStream from "pg-query-stream";
 import { parseServerQueryTimeout, type ServerQueryTimeout } from "../query-timeout.js";
@@ -10,6 +12,7 @@ import type {
   ProfileColumn,
   ProfileResult,
 } from "../types.js";
+import { postgresTransport } from "../transport.js";
 import { SshTunnel } from "../ssh-tunnel.js";
 import { classifySourceRequests, sourceRequest } from "../source-operations.js";
 import { sourceConnectionLost } from "../source-errors.js";
@@ -56,6 +59,7 @@ export class PostgresEngine implements Engine {
   readonly profile: EngineProfile;
   private client?: pg.Client;
   private tunnel?: SshTunnel;
+  openProxy?: () => Promise<NodeJS.ReadWriteStream>;
   private typeNames = new Map<number, string>();
   private serverVersion = 0;
   private versionText = "";
@@ -101,7 +105,11 @@ export class PostgresEngine implements Engine {
       ? {
           rejectUnauthorized: ssl.mode !== "require",
           ca: ssl.ca,
-          servername: ssl.serverName ?? this.config.host,
+          ...(ssl.cert && { cert: ssl.cert, key: ssl.key }),
+          servername: isIP(ssl.serverName || this.config.host) ? undefined : ssl.serverName || this.config.host,
+          // pg may replace servername with its driver host. Verify against the configured identity.
+          checkServerIdentity: (_host: string, cert: PeerCertificate) =>
+            checkServerIdentity(ssl.serverName || this.config.host, cert),
         }
       : undefined;
     return {
@@ -111,10 +119,10 @@ export class PostgresEngine implements Engine {
       user: this.config.user,
       password: this.config.password,
       ssl: sslConfig,
-      stream: stream as never,
+      stream: stream ? postgresTransport(stream) as never : undefined,
       application_name: this.options.applicationName,
-      connectionTimeoutMillis: 20_000,
-      keepAlive: true,
+      connectionTimeoutMillis: this.config.connectTimeoutMs ?? 20_000,
+      keepAlive: this.config.tcpKeepAlive ?? true,
       types: {
         getTypeParser: (oid: number, format?: "text" | "binary") => {
           // int8 / numeric: keep exact precision as strings.
@@ -126,8 +134,12 @@ export class PostgresEngine implements Engine {
   }
 
   private async newClient(stream?: NodeJS.ReadWriteStream): Promise<pg.Client> {
-    const client = new Client(this.connectionOptions(stream));
-    await client.connect();
+    const client = new Client(this.connectionOptions(stream ?? await this.openProxy?.()));
+    try { await client.connect(); }
+    catch (error) {
+      await client.end().catch(() => undefined);
+      throw error;
+    }
     client.on("error", error => {
       if (this.client === client && sourceConnectionLost(error)) this.unavailableReason ??= "PostgreSQL connection closed. Reconnect before querying again.";
     });
@@ -384,6 +396,15 @@ export class PostgresEngine implements Engine {
     return `has_schema_privilege(n.oid, 'USAGE') AND CASE
       WHEN c.relkind = 'S' THEN has_sequence_privilege(c.oid, 'SELECT')
       ELSE has_table_privilege(c.oid, 'SELECT') END`;
+  }
+
+  async listDatabases(): Promise<string[]> {
+    const { rows } = await this.buffered(
+      `SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate
+       AND has_database_privilege(oid, 'CONNECT') ORDER BY 1`,
+      15_000,
+    );
+    return rows.map(row => String(row[0]));
   }
 
   async listScopes(): Promise<string[]> {

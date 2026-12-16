@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { connect } from "node:net";
 import { createServer, type Server } from "node:http";
 import { createContext, runInContext } from "node:vm";
 import { readFile } from "node:fs/promises";
@@ -17,7 +18,7 @@ const { Server: SshServer, utils } = ssh2;
  * A throwaway bastion on 127.0.0.1. It accepts one password so a probe can complete the handshake
  * and log in, which is what "the key is already pinned" looks like from the client side.
  */
-async function startBastion(password = "jump-secret") {
+async function startBastion(password = "jump-secret", nextPort?: number) {
   let hostKey = utils.generateKeyPairSync("ed25519").private;
   // ssh2 occasionally generates OpenSSH keys its own parser rejects (observed on Node 24).
   for (let retry = 0; retry < 4 && utils.parseKey(hostKey) instanceof Error; retry++) {
@@ -28,6 +29,18 @@ async function startBastion(password = "jump-secret") {
     live.add(client);
     client.on("close", () => live.delete(client));
     client.on("error", () => undefined);
+    client.on("tcpip", (accept, reject, info) => {
+      if (info.destIP !== "127.0.0.1") return reject();
+      if (nextPort && info.destPort === nextPort) {
+        const channel = accept();
+        const onward = connect(nextPort, "127.0.0.1");
+        channel.pipe(onward).pipe(channel);
+        channel.on("error", () => onward.destroy());
+        channel.on("close", () => onward.destroy());
+        onward.on("error", () => channel.destroy());
+      } else if (info.destPort === 5432) accept();
+      else reject();
+    });
     client.on("authentication", (context: any) => {
       if (context.method === "password" && context.password === password) context.accept();
       else context.reject();
@@ -93,6 +106,31 @@ test("a pinned hop is verified instead of probed, and a changed key is refused",
     assert.match(error.message, /changed/);
   } finally {
     await bastion.close();
+  }
+});
+
+test("a second SSH host is probed and pinned through the trusted first hop before forwarding", { timeout: 15000 }, async () => {
+  const second = await startBastion();
+  const first = await startBastion("jump-secret", second.port);
+  const app = await testConfig();
+  const service = await AnalysisService.create(app);
+  try {
+    const config = ConnectionConfig.parse({ engine: "postgres", host: "127.0.0.1", port: 5432,
+      user: "reader", password: "", database: "postgres", ssh: { hops: [hopAt(first.port), hopAt(second.port)] } });
+    for (const [index, hop] of config.ssh!.hops.entries()) {
+      const observed = await service.probeHostKey(config);
+      assert.ok(observed.hop);
+      assert.equal(observed.hop.index, index);
+      const pin = await service.pinHostKey(config, "alice", { index, fingerprint: observed.hop.fingerprint });
+      hop.hostFingerprint = pin.hop!.fingerprint;
+    }
+    assert.equal((await service.testTunnel(config)).hops, 2);
+    assert.equal((await service.probeHostKey(config, { observe: true, index: 1 })).changed, false);
+  } finally {
+    await service.shutdown();
+    await first.close();
+    await second.close();
+    await cleanup(app);
   }
 });
 
@@ -179,6 +217,17 @@ test("the API reads a jump host key, pins it only after confirmation and keeps s
     assert.equal(stored.ssh.hops[0].auth.password, "jump-secret", "pinning must not disturb saved secrets");
     assert.equal(stored.password, "db-secret");
 
+    const forwarded = await call("/v1/connections/test-ssh", "POST", { connection: {
+      ...connection, host: "127.0.0.1", ssh: { hops: [hopAt(bastion.port, { hostFingerprint: fingerprint })] },
+    } });
+    assert.equal(forwarded.status, 200, JSON.stringify(forwarded.body));
+    assert.equal(forwarded.body.hops, 1);
+    assert.doesNotMatch(JSON.stringify(forwarded.body), /secret/);
+    const retargeted = await call("/v1/connections/scopes", "POST", { profile: "bastioned",
+      draft: { ...connection, host: "elsewhere.test" } });
+    assert.equal(retargeted.status, 400);
+    assert.doesNotMatch(JSON.stringify(retargeted.body), /secret/);
+
     const again = await call("/v1/connections/host-key", "POST", { profile: "bastioned", credentials: {} });
     assert.deepEqual([again.status, again.body.status], [200, "verified"]);
 
@@ -256,7 +305,7 @@ function harness() {
     focus() { this.focused = true; },
   });
   const requests: any[] = [];
-  const state = { selectedProfile: null as string | null };
+  const state: { selectedProfile: string | null; reply: unknown } = { selectedProfile: null, reply: null };
   const context = createContext({
     $, state, Number,
     api: async (path: string, options: any) => { requests.push({ path, body: options.body }); return state.reply; },
@@ -264,7 +313,6 @@ function harness() {
     readProfiles: () => [],
     saveToken() {},
   });
-  (state as any).reply = null;
   runInContext(between("// ── host key confirmation", '$("sshAuth").addEventListener'), context);
   return { elements, $, state, context, requests };
 }
@@ -279,7 +327,7 @@ test("the console asks for the fingerprint before it connects and never pins on 
 
   const { $, state, context } = harness();
   ($("sshHost") as any).value = "127.0.0.1";
-  (state as any).reply = {
+  state.reply = {
     status: "unverified",
     hop: { host: "127.0.0.1", port: 22, algorithm: "ssh-ed25519", fingerprint: "SHA256:fixture" },
   };
@@ -296,10 +344,10 @@ test("the console asks for the fingerprint before it connects and never pins on 
 
   // Accepting the dialog pins through the API and fills the field with the confirmed value.
   ($("sshFingerprint") as any).value = "";
-  (state as any).reply = { status: "unverified", hop: { host: "127.0.0.1", port: 22, algorithm: "ssh-ed25519", fingerprint: "SHA256:fixture" } };
+  state.reply = { status: "unverified", hop: { host: "127.0.0.1", port: 22, algorithm: "ssh-ed25519", fingerprint: "SHA256:fixture" } };
   const accepted = runInContext("ensureHostFingerprint()", context) as Promise<boolean>;
   await new Promise((resolve) => setImmediate(resolve));
-  (state as any).reply = { status: "pinned", hop: { host: "127.0.0.1", port: 22, algorithm: "ssh-ed25519", fingerprint: "SHA256:fixture" } };
+  state.reply = { status: "pinned", hop: { host: "127.0.0.1", port: 22, algorithm: "ssh-ed25519", fingerprint: "SHA256:fixture" } };
   runInContext("closeSshTrust(true)", context);
   assert.equal(await accepted, true);
   assert.equal($("sshFingerprint").value, "SHA256:fixture");
@@ -308,7 +356,7 @@ test("the console asks for the fingerprint before it connects and never pins on 
 
 test("an already pinned profile is connected without asking again", async () => {
   const { $, state, context, requests } = harness();
-  (state as any).reply = { status: "unverified", hop: { host: "127.0.0.1", port: 22, algorithm: "ssh-ed25519", fingerprint: "SHA256:fixture" } };
+  state.reply = { status: "unverified", hop: { host: "127.0.0.1", port: 22, algorithm: "ssh-ed25519", fingerprint: "SHA256:fixture" } };
   assert.equal(await runInContext("ensureHostFingerprint()", context), true);
   assert.equal(requests.length, 0, "no hop configured in the form and no profile means nothing to confirm");
 
@@ -324,7 +372,7 @@ test("获取指纹 re-reads a pinned host and warns before replacing its key", a
   ($("sshFingerprint") as any).value = "SHA256:old";
 
   // Unchanged key: re-reading confirms it without asking again.
-  (state as any).reply = {
+  state.reply = {
     status: "unverified", changed: false, previous: "SHA256:old",
     hop: { host: "127.0.0.1", port: 22, algorithm: "ssh-ed25519", fingerprint: "SHA256:old" },
   };
@@ -337,7 +385,7 @@ test("获取指纹 re-reads a pinned host and warns before replacing its key", a
   assert.equal($("sshFingerprintStatus").dataset.state, "ready");
   assert.match($("sshFingerprintStatus").textContent, /指纹未变/);
 
-  (state as any).reply = {
+  state.reply = {
     status: "unverified", changed: true, previous: "SHA256:old",
     hop: { host: "127.0.0.1", port: 22, algorithm: "ssh-ed25519", fingerprint: "SHA256:new" },
   };
@@ -358,7 +406,7 @@ test("获取指纹 re-reads a pinned host and warns before replacing its key", a
   // Confirming replaces it.
   const retry = runInContext("ensureHostFingerprint({ recheck: true })", context) as Promise<boolean>;
   await new Promise((resolve) => setImmediate(resolve));
-  (state as any).reply = { status: "pinned", hop: { host: "127.0.0.1", port: 22, algorithm: "ssh-ed25519", fingerprint: "SHA256:new" } };
+  state.reply = { status: "pinned", hop: { host: "127.0.0.1", port: 22, algorithm: "ssh-ed25519", fingerprint: "SHA256:new" } };
   runInContext("closeSshTrust(true)", context);
   assert.equal(await retry, true);
   assert.equal($("sshFingerprint").value, "SHA256:new");

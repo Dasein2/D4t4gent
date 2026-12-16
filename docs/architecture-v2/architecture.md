@@ -31,6 +31,12 @@ flowchart LR
 | Evidence Runtime | 复用现有复核判定；把有效引用、上游完整性、指标口径、可比较性及确定性校验的结果投影成带版本的证据。展示路径和 final gate 读同一记录。 | 先扩展现有 `analysis-workflow.ts` 入口。直接引用验证由运行时完成；复杂方法的解释接受人工评测，无证据时显式降级。 |
 | Presentation Runtime 和 Renderer | Agent 提交窄规范，服务端通过只读数据绑定生成不可变视图版本。先支持表格、指标、证据跳转和 ECharts；后续扩展协议、图形和交互。 | 新增 `src/presentation/`、`web/presentation/`；旧 ArtifactService/ChartSpec 继续使用；[presentation-protocol.md](presentation-protocol.md)。 |
 
+## 数据库连接与范围
+
+个人连接与管理员共享资产共用 `web/connection-ui.js`。URL 仅在浏览器解析。发现数据库和测试 SSH 都由服务端执行，沿用主机访问策略、指纹固定和资产授权。发现连接只用于读取目录，结束后关闭，不创建会话或探测工作区。共享资产发布和使用仍需核验只读账号。
+
+`DbSession` 以数据库实际可见的库或 Schema 校验保存的范围，目录、描述、概览和 SQL 查询分别执行限制。指定 `analysisScopes` 后，SQL 防护会检查实际表引用及嵌套查询，无法确认来源时拒绝执行。范围和保护配置进入历史恢复与业务文档的连接标识。未配置新字段时沿用旧标识。工作区、权限及已有视图的边界见[数据库连接与生产保护](../database-connections.md)。
+
 ## 同一任务的数据流
 
 1. AnalysisService 接受已认证的任务并解析能力；Agent 可先发现和复用已有口径及数据。需要回源时仅调用原 `query_execute`，用 Result ID 衔接本地计算。

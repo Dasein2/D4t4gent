@@ -1,3 +1,4 @@
+import { validateScopeSelection } from "./scopes.js";
 import { z } from "zod";
 import type { AccountStore } from "../auth/accounts.js";
 import { adminScope, personalScope, SharedContexts } from "../business-context/shared.js";
@@ -6,7 +7,7 @@ import type { AppConfig } from "../config.js";
 import { AppError } from "../errors.js";
 import { createEngine } from "./engines/index.js";
 import { SHARED_OWNER, type ProfileStore } from "./profiles-store.js";
-import { ConnectionConfig } from "./types.js";
+import { ConnectionConfig, sameConnectionTarget } from "./types.js";
 
 export const AssetId = z.uuid();
 export const SharedRef = z.string().startsWith("shared:").transform(ref => AssetId.parse(ref.slice(7)));
@@ -15,6 +16,12 @@ const ConnectionPatch = ConnectionConfig.pick({
   environment: true, ssl: true, ssh: true, queryTimeoutMs: true, timezone: true,
 }).partial().extend({
   ssl: ConnectionConfig.shape.ssl.nullable(),
+  proxy: ConnectionConfig.shape.proxy.nullable(),
+  connectTimeoutMs: ConnectionConfig.shape.connectTimeoutMs.nullable(),
+  tcpKeepAlive: ConnectionConfig.shape.tcpKeepAlive,
+  color: ConnectionConfig.shape.color.nullable(),
+  analysisScopes: ConnectionConfig.shape.analysisScopes.nullable(),
+  productionScopes: ConnectionConfig.shape.productionScopes.nullable(),
   ssh: z.object({ hops: z.array(z.object({
     host: z.string().min(1), port: z.number().int().min(1).max(65535).default(22), username: z.string().min(1),
     hostFingerprint: z.string().min(1).optional(),
@@ -94,10 +101,10 @@ export class SharedAssets {
   listFor(owner: string) {
     return this.profiles.sharedRecords().filter(asset => asset.enabled && this.accounts.canUseAsset(owner, asset.id)).map(asset => {
       const profile = this.profiles.getById(SHARED_OWNER, asset.id)!;
-      const { engine, environment, database } = profile.config;
+      const { engine, environment, database, color } = profile.config;
       return {
         ref: `shared:${asset.id}`, name: profile.name, group: profile.group, description: asset.description,
-        engine, environment, database, enabled: asset.enabled,
+        engine, environment, database, color, partialProduction: Boolean(profile.config.productionScopes), enabled: asset.enabled,
         adminContextCount: this.documents.list(adminScope(asset.id)).length,
         personalContextCount: this.documents.list(personalScope(asset.id, owner)).length,
       };
@@ -115,11 +122,17 @@ export class SharedAssets {
 
   prepare(id: string | undefined, input?: SharedAssetPatch["connection"]): ConnectionConfig {
     const current = id ? this.connection(id) : undefined;
-    const merged = { ...current, ...input, password: input?.password || current?.password || "", allowWeakReadOnly: false };
+    const merged = { ...current, ...input, allowWeakReadOnly: false };
+    // Never forward a saved credential to a different host or transport.
+    const sameTarget = current && sameConnectionTarget(current, merged);
+    merged.password = input?.password || (sameTarget ? current.password : "");
+    if (input?.ssl?.cert && !input.ssl.key && sameTarget && input.ssl.cert === current.ssl?.cert)
+      merged.ssl = { ...input.ssl, key: current.ssl.key };
+    if (current && !sameTarget && !input?.ssl && merged.ssl?.key) throw new AppError("INVALID_INPUT", "目标已变化，请重新填写 TLS 客户端凭据");
     if (input?.ssh) {
       merged.ssh = { hops: input.ssh.hops.map((hop, index) => {
         const oldHop = current?.ssh?.hops[index];
-        const previous = oldHop?.host === hop.host && oldHop.port === hop.port && oldHop.username === hop.username ? oldHop : undefined;
+        const previous = oldHop?.host === hop.host && oldHop.port === hop.port && oldHop.username === hop.username && oldHop.hostFingerprint === hop.hostFingerprint ? oldHop : undefined;
         if (hop.auth.method === "password") {
           const password = hop.auth.password || (previous?.auth.method === "password" ? previous.auth.password : undefined);
           return { ...hop, auth: { method: "password" as const, password: password ?? "" } };
@@ -130,6 +143,8 @@ export class SharedAssets {
       }) };
     }
     return ConnectionConfig.parse({ ...merged, ssl: merged.ssl ?? undefined, ssh: merged.ssh ?? undefined,
+      proxy: merged.proxy ?? undefined, connectTimeoutMs: merged.connectTimeoutMs ?? undefined,
+      color: merged.color ?? undefined, analysisScopes: merged.analysisScopes ?? undefined, productionScopes: merged.productionScopes ?? undefined,
       queryTimeoutMs: merged.queryTimeoutMs ?? undefined, timezone: merged.timezone ?? undefined });
   }
 
@@ -139,6 +154,8 @@ export class SharedAssets {
       await engine.connect();
       if (!engine.assertReadOnlyAccount) throw new AppError("READONLY_UNVERIFIED", "该引擎无法验证只读账号权限");
       await engine.assertReadOnlyAccount();
+      if (connection.analysisScopes || connection.productionScopes)
+        validateScopeSelection(connection, await engine.listScopes());
       await engine.beginReadOnly();
       await engine.endReadOnly();
     } finally {

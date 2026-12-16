@@ -4,7 +4,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { Request, RequestHandler, Response } from "express";
 import express from "express";
-import { ConnectionConfig } from "../db/types.js";
+import { ConnectionConfig, sameConnectionTarget, type SshHopConfig } from "../db/types.js";
 import { CATALOG_TABLE_KINDS } from "../db/engines/base.js";
 import { ENGINE_IDS, describeEngine, getProfile } from "../db/engines/profiles.js";
 import { AppError, isAppError } from "../errors.js";
@@ -261,6 +261,24 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
           }
         }
       }
+      if (req.body?.draft) {
+        // The browser edits non-secret settings without having to retrieve saved credentials.
+        const original = parseConnection(stored);
+        const supplied = req.body.draft;
+        // Merge only secrets. A different fingerprint, auth method or jump chain must be rejected.
+        const ssh = Array.isArray(supplied.ssh?.hops) ? {
+          hops: supplied.ssh.hops.map((hop: SshHopConfig, i: number) => ({
+            ...hop, auth: { ...original.ssh?.hops[i]?.auth, method: hop?.auth?.method },
+          })),
+        } : supplied.ssh;
+        const draft = parseConnection({
+          label: original.label, businessContextIds: original.businessContextIds,
+          ...supplied, password: original.password, ssh,
+          ssl: req.body.draft.ssl && { ...req.body.draft.ssl, key: req.body.draft.ssl.key || original.ssl?.key },
+        });
+        if (!sameConnectionTarget(original, draft)) throw new AppError("INVALID_INPUT", "连接目标已变化，请重新填写凭据");
+        return draft;
+      }
       return parseConnection(stored);
     }
     return parseConnection(req.body?.connection ?? req.body);
@@ -415,13 +433,21 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
   // confirms, and the fingerprint then travels with the connection like any other profile field.
   app.post("/v1/connections/host-key", async (req, res) => {
     const connection = requestConnection(req);
+    const index = z.number().int().min(0).max(3).optional().parse(req.body?.index);
     const pin = typeof req.body?.pin === "string" ? req.body.pin : "";
     const profile = typeof req.body?.profile === "string" ? req.body.profile : undefined;
     res.json(pin
-      ? await service.pinHostKey(connection, ownerOf(req), { profile, fingerprint: pin })
-      : await service.probeHostKey(connection, { observe: req.body?.observe === true }));
+      ? await service.pinHostKey(connection, ownerOf(req), { profile, fingerprint: pin, index })
+      : await service.probeHostKey(connection, { observe: req.body?.observe === true, index }));
   });
 
+  app.post("/v1/connections/scopes", async (req, res) => {
+    const connection = requestConnection(req);
+    res.json(await service.discoverScopes(connection, false, req.body?.withoutDatabase === true, req.body?.databases === true));
+  });
+  app.post("/v1/connections/test-ssh", async (req, res) => {
+    res.json(await service.testTunnel(requestConnection(req)));
+  });
   app.post("/v1/connections/test", async (req, res) => {
     const connection = requestConnection(req);
     res.json(await service.testConnection(connection));
@@ -991,7 +1017,7 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
       () => res.status(404).end(),
     );
   });
-  for (const file of ["composer-context.js", "chat-composer.js", "chat-attachments.js", "chat-history.js", "review-recovery.js", "canvases.js", "canvases.css", "explore.js", "charts.js", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "glossary.js", "sql-library.js", "library-ui.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "answer-views.js", "business-report.js", "diagrams.js", "diagrams.css", "admin-console.js", "admin-console.css"]) {
+  for (const file of ["connection-ui.js", "connection-ui.css", "composer-context.js", "chat-composer.js", "chat-attachments.js", "chat-history.js", "review-recovery.js", "canvases.js", "canvases.css", "explore.js", "charts.js", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "glossary.js", "sql-library.js", "library-ui.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "answer-views.js", "business-report.js", "diagrams.js", "diagrams.css", "admin-console.js", "admin-console.css"]) {
     app.get("/" + file, (_req, res) => { void readFile(new URL(file, webRoot), "utf8").then(code => res.type(file.endsWith("css") ? "text/css" : "application/javascript").send(code), () => res.status(404).end()); });
   }
   app.get("/presentation/:file", (req, res) => {
@@ -1001,7 +1027,7 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
   });
   // Brand assets are an explicit allowlist: a fixed filename can never escape `web/brand`.
   const brandTypes: Record<string, string> = { png: "image/png", svg: "image/svg+xml", ico: "image/x-icon" };
-  for (const file of ["icon-32.png", "icon-180.png", "icon-512.png", "lockup.png", "lockup.svg", "lockup-dark.svg", "lockup-bar.svg", "lockup-bar-dark.svg", "mark.svg", "favicon.ico"]) {
+  for (const file of ["doris.svg", "starrocks.svg", "mysql.svg", "postgres.svg", "icon-32.png", "icon-180.png", "icon-512.png", "lockup.png", "lockup.svg", "lockup-dark.svg", "lockup-bar.svg", "lockup-bar-dark.svg", "mark.svg", "favicon.ico"]) {
     app.get("/brand/" + file, (_req, res) => {
       void readFile(new URL("brand/" + file, webRoot)).then(
         (data) => res.type(brandTypes[file.slice(file.lastIndexOf(".") + 1)]!).setHeader("cache-control", "public, max-age=3600, must-revalidate").send(data),

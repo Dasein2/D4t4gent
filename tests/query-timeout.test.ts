@@ -178,8 +178,8 @@ test("console converts seconds, restores manual/auto and submits policy with sav
   const $ = (id: string) => elements[id] ??= { value: "", checked: false };
   const context = createContext({ $, state: { selectedProfile: "saved" }, defaultPort: () => 5432 });
   const extract = (start: string, end: string) => script.slice(script.indexOf(start), script.indexOf(end, script.indexOf(start)));
-  runInContext(extract("function connectionPayload()", "function saveToken()"), context);
-  runInContext(extract("function connectionRequest()", "function profileEntry("), context);
+  runInContext(extract("function connectionPayload(", "function saveToken()"), context);
+  runInContext(extract("function connectionRequest(", "function profileEntry("), context);
   $("engine").value = "doris";
   $("queryTimeoutMode").value = "manual";
   $("queryTimeoutSeconds").value = "180";

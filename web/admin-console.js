@@ -1,3 +1,4 @@
+import { mountConnectionUI, connectionProof, connectionError } from "./connection-ui.js";
 import { initBusinessContext } from "./business-context.js";
 
 const engines = { postgres: "PostgreSQL", mysql: "MySQL", doris: "Apache Doris", starrocks: "StarRocks" };
@@ -72,11 +73,11 @@ function listItem(title, summary, selected, onClick) {
   return entry;
 }
 
-function connectionEditor(asset) {
+function connectionEditor(asset, message, send) {
   const saved = asset?.config || {};
   const container = node("div");
   const form = node("form");
-  const fields = node("div", undefined, "admin-fields");
+  const root = node("div");
   const name = formField("资产名称", { value: asset?.name, required: true, maxLength: 60 });
   const group = formField("资产目录", { value: asset?.group, maxLength: 60 });
   const description = formField("描述", { value: asset?.description, maxLength: 1000 });
@@ -89,21 +90,16 @@ function connectionEditor(asset) {
   const user = formField("只读账号", { value: saved.user, required: true });
   const password = formField("数据库密码", { type: "password", placeholder: asset ? "留空保留原密码" : "" });
   const env = formField("环境", { options: { production: "生产", non_production: "非生产" }, value: saved.environment || "production" });
-  const timezone = formField("分析时区", { value: saved.timezone, placeholder: "例如 Asia/Shanghai" });
   const timeout = formField("查询超时（秒）", { value: saved.queryTimeoutMs ? saved.queryTimeoutMs / 1000 : "", type: "number", placeholder: "自动" });
   timeout.input.min = "1"; timeout.input.max = "3600"; timeout.input.step = "0.001";
-  fields.append(...[name, group, description, engine, host, port, database, user, password, env, timezone, timeout].map(field => field.wrapper));
-  const ssl = node("fieldset");
   const sslMode = formField("TLS 模式", {
     options: { off: "不启用", require: "要求 TLS", "verify-ca": "验证 CA", "verify-full": "验证 CA 和主机名" },
     value: saved.ssl?.mode || "off",
   });
   const ca = formField("CA 证书（PEM）", { multiline: true, value: saved.ssl?.ca });
   const serverName = formField("证书主机名", { value: saved.ssl?.serverName });
-  const sslFields = node("div", undefined, "admin-fields");
-  sslFields.append(sslMode.wrapper, serverName.wrapper, ca.wrapper);
-  ssl.append(node("legend", "TLS"), sslFields);
-  sslMode.input.onchange = () => { serverName.wrapper.hidden = ca.wrapper.hidden = sslMode.value() === "off"; };
+  const sslFields = node("div");
+  sslMode.input.onchange = () => { sslFields.hidden = sslMode.value() === "off"; };
   sslMode.input.onchange();
 
   const ssh = node("fieldset");
@@ -152,18 +148,34 @@ function connectionEditor(asset) {
   const save = node("button", "验证只读权限并保存", "button primary");
   save.type = "submit";
   actions.append(save);
-  form.append(fields, ssl, ssh, actions);
+  form.append(root, actions);
   container.append(form);
-  return {
-    container, form, actions, hops,
-    value: () => ({ name: name.value(), description: description.value(), group: group.value(), connection: {
-      engine: engine.value(), host: host.value(), port: Number(port.value()), database: database.value(), user: user.value(),
-      password: password.input.value, environment: env.value(), timezone: timezone.value() || null,
+  const ui = mountConnectionUI({
+    root, shared: true,
+    fields: {
+      name: name.input, group: group.input, description: description.input, engine: engine.input, host: host.input,
+      port: port.input, database: database.input, user: user.input, password: password.input, environment: env.input,
+      query: timeout.wrapper, sslMode: sslMode.input, off: "off", sslExtra: sslFields, sslName: serverName.input, sslCa: ca.input, ssh,
+    },
+    report: (text, error) => report(message, text, error),
+    request: (action, databases) => {
+      if (action === "scopes" && (!host.input.reportValidity() || !user.input.reportValidity() ||
+          (!databases && engine.value() === "postgres" && !database.input.reportValidity()))) return;
+      return send(action, { ...value(true), databases, withoutDatabase: !database.value() });
+    },
+  });
+  ui.reset(saved, { edit: !!asset, picker: !asset });
+  function value(probe = false) {
+    const draft = {
+      engine: engine.value(), host: host.value(), port: Number(port.value()), database: database.value() || (probe ? "postgres" : ""), user: user.value() || (probe ? "discovery" : ""),
+      password: password.input.value, environment: env.value(),
       queryTimeoutMs: timeout.value() ? Math.round(Number(timeout.value()) * 1000) : null,
       ssl: sslMode.value() === "off" ? null : { mode: sslMode.value(), ca: ca.value() || undefined, serverName: serverName.value() || undefined },
       ssh: hops.length ? { hops: hops.map(hop => hop.value()) } : null,
-    } }),
-  };
+    };
+    return { name: name.value() || undefined, description: description.value(), group: group.value(), connection: ui.extend(draft, probe) };
+  }
+  return { container, form, actions, hops, value, ui };
 }
 
 export function initAdminConsole({ username, icon }) {
@@ -267,7 +279,7 @@ export function initAdminConsole({ username, icon }) {
     assetUI.list.replaceChildren(...assets.map(item => {
       const titles = [...item.grants.groups.map(id => groups.find(group => group.id === id)?.name),
         ...item.grants.accounts.map(id => accounts.find(account => account.id === id)?.username)].filter(Boolean);
-      return listItem(item.name, [engines[item.config.engine], item.config.database, item.config.environment === "production" ? "生产" : "非生产",
+      return listItem(item.name, [engines[item.config.engine], item.config.database, item.config.productionScopes ? "按库保护" : item.config.environment === "production" ? "生产" : "非生产",
         item.enabled ? "启用" : "停用", titles.length ? titles.join("、") : "管理员可用"].join(" · "), item.id === asset?.id, () => openAsset(item));
     }));
     assetTabs = node("div", undefined, "admin-tabs");
@@ -294,8 +306,8 @@ export function initAdminConsole({ username, icon }) {
   }
   function renderConnection(asset) {
     const message = status();
-    const editor = connectionEditor(asset);
-    assetDetail.append(node("p", "分发共享资产前会检查数据库账号的只读权限。库和表的访问范围由数据库账号授权决定。", "admin-hint"), message, editor.container);
+    const editor = connectionEditor(asset, message, (action, body) => api(path + "/" + action, { method: "POST", body }));
+    assetDetail.append(node("p", "分发共享资产前会检查数据库账号的只读权限。可在数据库账号授权范围内进一步限定分析范围。", "admin-hint"), message, editor.container);
     const path = asset ? "/assets/" + encoded(asset.id) : "/assets";
     if (!asset && personalProfiles.length) {
       const tools = node("div", undefined, "admin-actions");
@@ -323,13 +335,15 @@ export function initAdminConsole({ username, icon }) {
     editor.actions.append(button("测试连接", () => {
       if (!editor.form.reportValidity()) return;
       run(message, async () => {
-        const data = await api(path + "/test", { method: "POST", body: editor.value() });
-        report(message, `连接正常，只读权限已验证 · ${data.latencyMs} ms`);
+        const revision = editor.ui.revision;
+        const data = await api(path + "/test", { method: "POST", body: editor.value() }).catch(e => { throw new Error(connectionError(e)); });
+        if (revision === editor.ui.revision) report(message, connectionProof(data) + " · 已核验只读账号");
       });
-    }), button("读取并确认 SSH 指纹", () => {
-      if (!editor.form.reportValidity()) return;
+    }));
+    editor.ui.sshActions.prepend(button("读取并确认 SSH 指纹", () => {
+      if (!editor.ui.usesSsh) return report(message, "请先在「隧道与代理」中添加 SSH 跳板。", true);
       run(message, async () => {
-        const body = editor.value();
+        const body = editor.value(true);
         const unpinned = editor.hops.findIndex(hop => !hop.fingerprint.value);
         const index = unpinned === -1 ? 0 : unpinned;
         const result = await api(path + "/host-key", { method: "POST", body: { ...body, index } });

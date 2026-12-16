@@ -20,8 +20,8 @@ import { redact, type AppConfig, type ModelConfig } from "../config.js";
 import { ConnectionConfig, type SessionCapabilities } from "../db/types.js";
 import { AppError, isAppError } from "../errors.js";
 import { DbSession } from "../db/session.js";
-import { assertTargetAllowed } from "../db/engines/index.js";
-import { normalizeHostKeyFingerprint, probeHostKeys, type HostKeyObservation } from "../db/ssh-tunnel.js";
+import { assertTargetAllowed, createEngine } from "../db/engines/index.js";
+import { SshTunnel, normalizeHostKeyFingerprint, probeHostKeys, type HostKeyObservation } from "../db/ssh-tunnel.js";
 import { ResultStore, type ResultPage, type ResultMeta } from "../results/store.js";
 import { ArtifactService } from "../artifacts/service.js";
 import { DiagramService } from "../artifacts/diagrams.js";
@@ -75,6 +75,7 @@ export interface ConnectionTestResult {
   environment: ConnectionConfig["environment"];
   capabilities: SessionCapabilities;
   scopes: string[];
+  transport?: { sshHops: number; proxy: boolean; tls?: string };
   serverVersion?: string;
   latencyMs: number;
 }
@@ -828,6 +829,55 @@ export class AnalysisService {
     return { status: "pinned", hop };
   }
 
+  /** Transient discovery: never bootstrap a session or run workspace DDL. */
+  async discoverScopes(config: ConnectionConfig, shared = false, withoutDatabase = false, databases = false) {
+    const database = withoutDatabase || (databases && config.engine !== "postgres") ? (config.engine === "postgres" ? "postgres" : "") : config.database;
+    const engine = createEngine({ ...config, database, workspace: undefined }, {
+      allowPrivateNetwork: this.app.allowPrivateNetwork, applicationName: "data-agent/discovery",
+    });
+    try {
+      await engine.connect();
+      if (shared) {
+        if (!engine.assertReadOnlyAccount) throw new AppError("READONLY_UNVERIFIED", "无法验证只读权限");
+        await engine.assertReadOnlyAccount();
+      }
+      if (databases && engine.listDatabases)
+        return { scopes: await engine.listDatabases(), kind: "database", defaultScope: database };
+      const scopes = await engine.listScopes();
+      return { scopes, kind: engine.profile.workspaceMode, defaultScope: await engine.defaultScope() };
+    } catch (error) {
+      if (isAppError(error)) throw error;
+      throw new AppError("CONNECTION_FAILED", "读取数据库列表失败，请检查默认数据库、账号授权和网络连接。");
+    } finally {
+      await engine.close().catch(() => undefined);
+    }
+  }
+
+  async testTunnel(config: ConnectionConfig) {
+    if (!config.ssh || config.proxy) throw new AppError("INVALID_INPUT", "请选择 SSH 并配置跳板");
+    for (const endpoint of [config, ...config.ssh.hops]) await assertTargetAllowed(endpoint.host, this.app.allowPrivateNetwork);
+    const tunnel = new SshTunnel(config.ssh.hops);
+    const start = Date.now();
+    const controller = new AbortController();
+    const timeout = config.connectTimeoutMs ?? 20000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([tunnel.open(config, controller.signal), new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new AppError("CONNECTION_FAILED", "SSH 转发超时"));
+        }, timeout);
+      })]);
+      return { hops: config.ssh.hops.length, latencyMs: Date.now() - start };
+    } catch (error) {
+      if (isAppError(error)) throw error;
+      throw new AppError("CONNECTION_FAILED", "SSH 转发失败，请检查跳板机认证和数据库端口。");
+    } finally {
+      clearTimeout(timer);
+      await tunnel.close();
+    }
+  }
+
   async testConnection(config: ConnectionConfig): Promise<ConnectionTestResult> {
     const startedAt = Date.now();
     const db = await DbSession.open({ config, app: this.app, results: this.results });
@@ -840,6 +890,7 @@ export class AnalysisService {
         environment: snapshot.environment as ConnectionConfig["environment"],
         capabilities: snapshot.capabilities,
         scopes: db.scopesView,
+        transport: { sshHops: config.ssh?.hops.length ?? 0, proxy: Boolean(config.proxy), tls: config.ssl?.mode },
         serverVersion: snapshot.capabilities.serverVersion,
         latencyMs: Date.now() - startedAt,
       };

@@ -30,12 +30,12 @@ export function sourceError(error: unknown, unavailable?: string): AppError {
 
 export function sharedSourceError(error: unknown, config: ConnectionConfig, diagnose?: (code: string, message: string) => void): AppError {
   const normalized = sourceError(error);
-  const fields = [`${config.host}:${config.port}`, config.host, String(config.port), config.user, config.ssl?.serverName,
+  const fields = [`${config.host}:${config.port}`, config.host, String(config.port), config.user, config.ssl?.serverName, config.proxy?.host,
     ...config.ssh?.hops.flatMap(hop => [`${hop.host}:${hop.port}`, hop.host, String(hop.port), hop.username]) ?? []];
   const redact = (message: string, values: (string | undefined)[]) => [...new Set(values)]
     .filter((value): value is string => Boolean(value)).sort((a, b) => b.length - a.length)
     .reduce((text, value) => text.replace(new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "[已隐藏]"), message);
-  const secrets = [config.password, config.ssl?.ca, ...config.ssh?.hops.flatMap(({ auth }) =>
+  const secrets = [config.password, config.ssl?.ca, config.ssl?.cert, config.ssl?.key, ...config.ssh?.hops.flatMap(({ auth }) =>
     auth.method === "password" ? [auth.password] : [auth.privateKey, auth.passphrase]) ?? []];
   const message = redact(normalized.message, secrets);
   if (["ASSET_ACCESS_REVOKED", "ASSET_CHANGED", "SESSION_CLOSED"].includes(normalized.code)) return normalized;

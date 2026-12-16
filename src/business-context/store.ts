@@ -30,6 +30,8 @@ export const DEFAULT_BUSINESS_CONTEXT_LIMITS: BusinessContextLimits = {
 export function businessContextScope(owner: string, config: ConnectionConfig): string {
   return createHash("sha256").update(JSON.stringify([
     owner, config.engine, config.host, config.port, config.database, config.user, config.environment,
+    ...(config.analysisScopes || config.productionScopes || config.proxy
+      ? [config.analysisScopes ?? null, config.productionScopes ?? null, config.proxy ?? null] : []),
     config.ssl?.serverName ?? null, config.ssl?.ca ?? null,
     config.ssh?.hops.map((h) => [h.host, h.port, h.username, h.hostFingerprint ? normalizeHostKeyFingerprint(h.hostFingerprint) : null]) ?? [],
   ])).digest("hex");

@@ -175,6 +175,7 @@ export interface Engine {
   endReadOnly(): Promise<void>;
   explain(sql: string, limits: QueryLimits, analyze?: boolean): Promise<ExplainResult>;
   listScopes(): Promise<string[]>;
+  listDatabases?(): Promise<string[]>;
   catalogTableCounts(scopes: string[]): Promise<Record<string, number>>;
   listObjects(filter: ObjectFilter): Promise<ObjectRef[]>;
   describeObject(schema: string | null, name: string): Promise<ObjectDescription>;

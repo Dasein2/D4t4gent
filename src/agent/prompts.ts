@@ -36,7 +36,7 @@ export function buildSystemPrompt(capabilities: SessionCapabilities, budgets: Bu
 - Engine: ${capabilities.engineLabel} (${capabilities.engine}), server version ${capabilities.serverVersion || "unknown"}
 - Read-only enforcement: ${capabilities.readOnlyProof === "transaction" ? "a read-only transaction holds every statement" : capabilities.readOnlyProof === "grants" ? "the account holds read privileges only" : "SQL guard only (not verified by the database)"}
 - Environment: ${capabilities.environment === "production" ? "PRODUCTION" : "non-production"}
-- Source data: READ ONLY. There is no tool that writes to source tables, and no approval can unlock it.${capabilities.environment === "production" ? "\n- This is PRODUCTION: workspaces accept views only (kind must be \"view\"); table datasets are refused." : ""}
+${capabilities.analysisScopes ? "- Restricted sources: use fully qualified table names in SELECT queries. No SHOW or unqualified tables.\n" : ""}${capabilities.productionScopes ? "- Production scopes (no random profiling): " + JSON.stringify(capabilities.productionScopes) + "\n" : ""}- Source data: READ ONLY. There is no tool that writes to source tables, and no approval can unlock it.${capabilities.environment === "production" ? "\n- This is PRODUCTION: workspaces accept views only (kind must be \"view\"); table datasets are refused." : ""}
 - Workspace: ${capabilities.workspaceName ? `${capabilities.workspaceName} (${capabilities.workspaceAccess})` : "none"}
 - A writable workspace, when configured, is a separate scope for analysis objects. Charts, saved results and snapshots are stored by the service, not in that workspace.
 ${capabilities.workspaceNote ? `- Workspace note: ${capabilities.workspaceNote}` : ""}

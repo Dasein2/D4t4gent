@@ -1,3 +1,4 @@
+import { connect as connectTcp, isIP } from "node:net";
 import { createHash } from "node:crypto";
 import mysql, { type Connection, type FieldPacket } from "mysql2";
 import { AppError } from "../../errors.js";
@@ -51,6 +52,7 @@ export class MysqlEngine implements Engine {
   readonly profile: EngineProfile;
   private connection?: Connection;
   private tunnel?: SshTunnel;
+  openProxy?: () => Promise<NodeJS.ReadWriteStream>;
   private inReadOnly = false;
   private closed = false;
   private proof: ReadOnlyProof;
@@ -88,13 +90,16 @@ export class MysqlEngine implements Engine {
   private connectionOptions(stream?: NodeJS.ReadWriteStream) {
     const ssl = this.config.ssl;
     return {
-      host: this.config.host,
+      // mysql2 uses its host for SNI and certificate verification even with a custom stream.
+      // Never use a TLS identity override as the TCP destination.
+      host: ssl?.serverName || this.config.host,
       port: this.config.port,
-      database: this.config.database,
+      database: this.config.database || undefined,
       user: this.config.user,
       password: this.config.password,
       stream: stream as never,
-      connectTimeout: 20_000,
+      connectTimeout: this.config.connectTimeoutMs ?? 20_000,
+      enableKeepAlive: this.config.tcpKeepAlive ?? true,
       // Keep exact values: no timezone conversion, no float rounding, no silent truncation.
       dateStrings: true,
       supportBigNumbers: true,
@@ -106,7 +111,8 @@ export class MysqlEngine implements Engine {
         ? {
             rejectUnauthorized: ssl.mode !== "require",
             ca: ssl.ca,
-            servername: ssl.serverName ?? this.config.host,
+            ...(ssl.cert && { cert: ssl.cert, key: ssl.key }),
+            verifyIdentity: ssl.mode === "verify-full",
             minVersion: "TLSv1.2",
           }
         : undefined,
@@ -114,11 +120,21 @@ export class MysqlEngine implements Engine {
   }
 
   private async newConnection(stream?: NodeJS.ReadWriteStream): Promise<Connection> {
+    const { host, port, ssl, tcpKeepAlive } = this.config;
+    if (ssl?.mode === "verify-full" && isIP(ssl.serverName || host))
+      throw new AppError("INVALID_INPUT", "通过 IP 连接时，验证主机名需要填写 TLS 证书校验名（DNS 名称）");
+    stream ??= await this.openProxy?.();
+    if (!stream && ssl?.serverName && ssl.serverName !== host)
+      stream = connectTcp({ host, port, keepAlive: tcpKeepAlive ?? true });
     return new Promise((resolve, reject) => {
       const connection = mysql.createConnection(this.connectionOptions(stream));
-      connection.once("error", reject);
+      const failed = (error: Error) => {
+        connection.destroy();
+        reject(error);
+      };
+      connection.once("error", failed);
       connection.once("connect", () => {
-        connection.removeListener("error", reject);
+        connection.removeListener("error", failed);
         connection.on("error", (error) => {
           if (this.connection === connection) this.markLost(error);
         });

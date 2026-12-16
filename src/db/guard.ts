@@ -30,6 +30,8 @@ export interface GuardOptions {
   reservedPrefix?: string;
   /** Opt-in policy for saved SQL; legacy query callers keep their existing behavior. */
   savedQuery?: boolean;
+  /** User-selected subset. Absence retains the original discovery-based policy. */
+  restricted?: boolean;
 }
 
 export interface GuardResult {
@@ -387,6 +389,47 @@ function unquoteTableRef(ref: string): { scope: string | null; name: string } {
   return { scope: clean(scope), name: name.replace(/^["`]|["`]$/g, "").toLowerCase() };
 }
 
+// A tableList alone cannot distinguish CTEs from unqualified tables or a failed parse.
+// Require an explicit, exact database/schema for every physical relation in scoped mode.
+function withinSelection(sql: string, options: GuardOptions, tokens: Token[]): boolean {
+  const allowed = new Set(options.allowedScopes);
+  if (/\/\*(!|M!)/i.test(sql) || tokens.some(t => t.type === "word" && ["table", "into", "only"].includes(t.lower))) return false;
+  // The parser strips quoting. Do not confuse an unquoted PostgreSQL identifier
+  // folded to lower case with a distinct mixed-case quoted name in the same query.
+  const unambiguous = (name: string) => options.engine !== "postgres" || name === name.toLowerCase() ||
+    !tokens.some(t => t.type === "word" && t.value === name);
+  try {
+    const { ast } = new Parser().parse(sql, { database: getProfile(options.engine).dialect });
+    const statements = Array.isArray(ast) ? ast : [ast];
+    if (statements.length !== 1 || statements[0]?.type !== "select") return false;
+    const visit = (value: unknown, inherited: Set<string>): boolean => {
+      if (!value || typeof value !== "object") return true;
+      if (Array.isArray(value)) return value.every(item => visit(item, inherited));
+      const node = value as Record<string, any>;
+      if (node.type === "function" && node.name?.schema &&
+          (!allowed.has(node.name.schema.value) || !unambiguous(node.name.schema.value))) return false;
+      if (node.type !== "select") return Object.values(node).every(child => visit(child, inherited));
+      const aliases = new Set(inherited);
+      for (const cte of node.with ?? []) {
+        if (!visit(cte.stmt, aliases) || typeof cte.name?.value !== "string") return false;
+        aliases.add(cte.name.value);
+      }
+      for (const source of node.from ?? []) {
+        if (source.schema || source.catalog) return false;
+        if (source.table) {
+          if (!source.db) {
+            if (!aliases.has(source.table) || !unambiguous(source.table)) return false;
+          } else if (!allowed.has(source.db) || !unambiguous(source.db)) return false;
+        } else if (!source.expr?.ast || source.expr.ast.type !== "select") return false;
+      }
+      return Object.entries(node).every(([key, child]) => key === "with" || visit(child, aliases));
+    };
+    return visit(statements[0], new Set());
+  } catch {
+    return false;
+  }
+}
+
 export function guardSql(sql: string, options: GuardOptions): GuardResult {
   const warnings: string[] = [];
   const result: GuardResult = {
@@ -478,6 +521,8 @@ export function guardSql(sql: string, options: GuardOptions): GuardResult {
     }
   }
 
+  if (options.restricted && (kind !== "select" || !withinSelection(trimmed, options, tokens)))
+    return { ...result, code: "SQL_SCOPE_VIOLATION", reason: "已限制分析范围。请使用指定库或 Schema 下的全限定表名，仅执行可解析的 SELECT 查询。" };
   const parsedTables = options.savedQuery ? parseSavedQuery(options.engine, trimmed) : parseTables(options.engine, trimmed);
   const tables = parsedTables ?? [];
   result.tables = tables;
@@ -495,7 +540,7 @@ export function guardSql(sql: string, options: GuardOptions): GuardResult {
   for (const ref of tables) {
     const { scope, name } = unquoteTableRef(ref);
     if (scope && !allowed.has(scope)) {
-      if (options.savedQuery || (scope.startsWith(reservedPrefix) && scope !== options.workspace?.toLowerCase())) {
+      if (options.savedQuery || options.restricted || (scope.startsWith(reservedPrefix) && scope !== options.workspace?.toLowerCase())) {
         return {
           ...result,
           code: "SQL_SCOPE_VIOLATION",

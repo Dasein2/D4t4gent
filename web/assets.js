@@ -28,7 +28,7 @@ export function buildAssetGroups(profiles, sessions, pinnedGroups = new Set(), p
     if (profile.shared) {
       addAsset("shared-group:" + group, group || "未分组", {
         key: profile.ref, title: profile.name, engine: profile.engine, profile, sessions: [],
-        target: [profile.database, profile.environment === "non_production" ? "非生产" : "生产"].filter(Boolean).join(" · "),
+        target: [profile.database, profile.productionScopes || profile.partialProduction ? "按库保护" : profile.environment === "non_production" ? "非生产" : "生产"].filter(Boolean).join(" · "),
       });
       continue;
     }
@@ -246,7 +246,7 @@ function createRenameDialog() {
   };
 }
 
-export function initAssets({ list, search, toggle, groupButton, onCreateSession, onEdit, onOpen, onDelete, onDeleteAsset, onRenameSession, onRenameGroup, onCreateGroup, onDeleteGroup, onMoveToGroup }) {
+export function initAssets({ list, search, toggle, groupButton, onCreateSession, onEdit, onCopy, onOpen, onDelete, onDeleteAsset, onRenameSession, onRenameGroup, onCreateGroup, onDeleteGroup, onMoveToGroup }) {
   const layout = list.closest("main");
   const collapseKey = "data-agent-assets-collapsed";
   const menu = createActionMenu();
@@ -491,6 +491,7 @@ export function initAssets({ list, search, toggle, groupButton, onCreateSession,
         ] : asset.profile ? [
           { glyph: "add", label: "新建会话", run: () => onCreateSession(asset.profile) },
           { glyph: "settings", label: "连接设置", run: () => onEdit(asset.profile) },
+          { glyph: "add", label: "复制连接", run: () => onCopy(asset.profile) },
           { glyph: "remove", label: "删除连接…", run: () => onDeleteAsset(asset.profile), danger: true },
         ] : [{ glyph: "open", label: "打开最近会话", run: () => onOpen(asset.sessions[0]) }];
         const connection = branch(asset.key, "asset-connection", asset.title, asset.sessions.length, active || !asset.profile, items);
@@ -498,6 +499,7 @@ export function initAssets({ list, search, toggle, groupButton, onCreateSession,
         connection.summary.title = [asset.title, engine, asset.target].filter(Boolean).join(" · ");
         const db = shared ? icon("lock") : element("span", "asset-db");
         db.dataset.engine = asset.engine || "";
+        db.dataset.color = asset.profile?.color || "";
         connection.summary.prepend(db);
         if (shared) connection.summary.querySelector(".asset-label").append(element("small", "asset-shared-meta", [engine, asset.target].filter(Boolean).join(" · ")));
         else if (asset.profile) makeDraggable(connection.branch.firstElementChild, asset.profile);

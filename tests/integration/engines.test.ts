@@ -1,3 +1,6 @@
+import { createServer } from "node:http";
+import { connect } from "node:net";
+import { createEngine } from "../../src/db/engines/index.js";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -40,6 +43,7 @@ function testApp(dataDir: string): AppConfig {
     sessionTtlMs: 60_000,
     maxSessions: 2,
     allowPrivateNetwork: true,
+    allowModelEdit: false,
     env: "development",
     model: { provider: "openai", modelId: "gpt-5.2", thinkingLevel: "medium" },
     budgets: {
@@ -68,6 +72,7 @@ function parseDsn(dsn: string, engine: "postgres" | "mysql", environment: "produ
     database: url.pathname.replace(/^\//, "") || "analytics",
     user: decodeURIComponent(url.username),
     password: decodeURIComponent(url.password),
+    allowWeakReadOnly: false,
     environment,
     workspace: { name: url.searchParams.get("workspace") ?? "analysis_ws" },
   };
@@ -112,6 +117,58 @@ it("PostgreSQL returns to idle after read-only queries, failures and early strea
     await engine.explain("SELECT 42", limits);
     assert.equal(status, "I", "buffered metadata/explain queries must commit");
   } finally { await engine.close(); }
+});
+
+it("PostgreSQL discovers databases through CONNECT and enforces schema and production restrictions", {
+  skip: !process.env.DATA_AGENT_TEST_PGLITE, timeout: 20000,
+}, async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "data-agent-scope-"));
+  const config = parseDsn(process.env.DATA_AGENT_TEST_PG!, "postgres", "non_production");
+  delete config.workspace;
+  const proxy = createServer();
+  let requests = 0;
+  proxy.on("connect", (req, client, head) => {
+    if (req.url !== "127.0.0.1:" + config.port) return client.destroy();
+    requests++;
+    const server = connect(config.port, "127.0.0.1", () => {
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length) server.write(head);
+      server.pipe(client).pipe(server);
+    });
+    server.on("error", () => client.destroy());
+    client.on("error", () => server.destroy());
+    client.on("close", () => server.destroy());
+  });
+  await new Promise<void>(resolve => proxy.listen(0, "127.0.0.1", resolve));
+  config.proxy = { host: "127.0.0.1", port: (proxy.address() as { port: number }).port };
+  const engine = createEngine(config, { allowPrivateNetwork: true, applicationName: "test" });
+  try {
+    try {
+      await engine.connect();
+      assert.ok((await engine.listDatabases!()).includes("postgres"));
+      assert.ok((await engine.listScopes()).includes("public"));
+    } finally { await engine.close(); }
+    const options = { app: testApp(dataDir), results: new ResultStore(join(dataDir, "results")) };
+    await assert.rejects(() => DbSession.open({ ...options, config: { ...config, analysisScopes: ["missing_schema"] } }),
+      { code: "SQL_SCOPE_VIOLATION" });
+    const session = await DbSession.open({ ...options, config: { ...config, color: "blue",
+      analysisScopes: ["public"], productionScopes: ["public"] } });
+    try {
+      assert.deepEqual(session.scopesView, ["public"]);
+      assert.equal(session.snapshot().color, "blue");
+      assert.deepEqual(await session.catalogSearch({ schema: "analysis_ws" }), []);
+      await assert.rejects(() => session.describe("analysis_ws", "sales"), { code: "SQL_SCOPE_VIOLATION" });
+      await assert.rejects(() => session.profile("public", "sales", 1, 5000, "random"), { code: "FEATURE_UNSUPPORTED" });
+      await assert.rejects(() => session.query("SELECT * FROM analysis_ws.sales"), { code: "SQL_SCOPE_VIOLATION" });
+      await assert.rejects(() => session.query("SELECT * FROM sales"), { code: "SQL_SCOPE_VIOLATION" });
+      await session.query("SELECT * FROM public.sales LIMIT 1");
+      assert.throws(() => session.validateSavedQuery("SELECT * FROM analysis_ws.sales"));
+      assert.ok(requests >= 3);
+    } finally { await session.close(); }
+  } finally {
+    proxy.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
 });
 
 const suites: Array<[string, "postgres" | "mysql", string | undefined]> = [
