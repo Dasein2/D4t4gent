@@ -17,6 +17,7 @@ import { TaskContextInput } from "../agent/task-context.js";
 import { prepareAttachments } from "../agent/task-attachments.js";
 import { toolCatalog } from "../agent/tools.js";
 import { ClarificationAnswer } from "../agent/clarification.js";
+import { visualizable } from "../agent/visual-plan.js";
 import { z } from "zod";
 import { ResultOperation } from "../analysis/operations.js";
 import { resultTrendEligible, WorkspaceQuery } from "../analysis/workspace.js";
@@ -539,7 +540,8 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
   });
 
   app.get("/v1/sessions/:id/results", async (req, res) => {
-    res.json({ results: await service.listResults(req.params.id, ownerOf(req)) });
+    const results = await service.listResults(req.params.id, ownerOf(req));
+    res.json({ results: config.presentation ? results.map(m => ({ ...m, visualizable: visualizable(m) })) : results });
   });
   app.get("/v1/sessions/:id/workspace/files/:file", async (req, res) => {
     const { file, body } = await service.calculationFile(req.params.id, req.params.file, ownerOf(req), req.ip);
@@ -586,6 +588,14 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
       ? undefined
       : intParam(req.body.max_turns, config.budgets.maxTurns, 1, config.budgets.maxTurns, "max_turns");
     const context = TaskContextInput.optional().parse(req.body?.context);
+    const selectedResult = context?.visualization?.result_id;
+    if (selectedResult) {
+      const parent = context.reply_to && session.getTask(context.reply_to);
+      const result = parent && parent.results.includes(selectedResult) && await service.results.get(selectedResult);
+      session.db.assertAssetAccess?.();
+      if (!result || result.sessionId !== session.id || result.id !== selectedResult || !visualizable(result))
+        throw new AppError("INVALID_INPUT", "该结果不可用于可视化，请选择包含可比较数值的完整结果。");
+    }
     if (!assertUploadTarget && req.body?.attachments !== undefined)
       throw new AppError("INVALID_INPUT", "请通过附件任务接口提交文件。");
     if (assertUploadTarget && context?.recovery)
@@ -1022,7 +1032,7 @@ export async function createHttpApp(service: AnalysisService): Promise<express.E
       () => res.status(404).end(),
     );
   });
-  for (const file of ["connection-ui.js", "connection-ui.css", "select-menu.js", "select-menu.css", "composer-context.js", "chat-composer.js", "chat-attachments.js", "chat-history.js", "review-recovery.js", "canvases.js", "canvases.css", "explore.js", "charts.js", "table-dialog.js", "table-dialog.css", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "glossary.js", "sql-library.js", "library-ui.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "answer-views.js", "business-report.js", "diagrams.js", "diagrams.css", "admin-console.js", "admin-console.css"]) {
+  for (const file of ["connection-ui.js", "connection-ui.css", "select-menu.js", "select-menu.css", "composer-context.js", "chat-composer.js", "visual-plan.js", "visual-plan.css", "chat-attachments.js", "chat-history.js", "review-recovery.js", "canvases.js", "canvases.css", "explore.js", "charts.js", "table-dialog.js", "table-dialog.css", "workbench.js", "rail-resize.js", "workbench.css", "business-context.js", "glossary.js", "sql-library.js", "library-ui.js", "catalog.js", "assets.js", "task-activity.js", "task-tools.js", "task-progress.js", "answer-evidence.js", "answer-views.js", "business-report.js", "diagrams.js", "diagrams.css", "admin-console.js", "admin-console.css"]) {
     app.get("/" + file, (_req, res) => { void readFile(new URL(file, webRoot), "utf8").then(code => res.type(file.endsWith("css") ? "text/css" : "application/javascript").send(code), () => res.status(404).end()); });
   }
   app.get("/presentation/:file", (req, res) => {

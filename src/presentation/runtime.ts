@@ -10,6 +10,7 @@ import { isoDay } from "./bindings.js";
 import type { FilterValue, InteractionRequest, PresentationView } from "./interaction.js";
 import { dashboardSpec, type Dashboard, CONTROLS, parseSpec, plainLabel, requireUI, type Bound, type Component, type Control, type PresentationSpec, type Trend, type WhatIf } from "./spec.js";
 import { validateTrendSelection } from "./trend.js";
+import { decimal } from "./trend-model.js";
 import { seriesPlan } from "./decision.js";
 
 export interface SavedPresentation {
@@ -105,14 +106,34 @@ export class PresentationRuntime {
       requireUI(new Set(labels).size === labels.length,
         "dashboard.dimension has repeated labels. Use one row per group or preserve the other dimensions with Select and DataTable after analysis_review.");
     }
-    const pairs = [...new Set(input.rows)].map((row, i) => {
+    const highlights = [...new Set(input.rows)];
+    const pairs = highlights.map((row, i) => {
       const category = String(table.rows[row]![dimension]);
       // Only interpolate plain text. Custom labels, Markdown or control characters require manual prose.
       if (!plainLabel.test(category) || !category.trim()) return;
       const amount = table.rows[row]![table.fields.indexOf(input.measure)];
       return category + "（" + review.refs[2 * i] + "） " + amount + "（" + review.refs[2 * i + 1] + "）";
     });
-    if (pairs.every(Boolean)) staged.summary = "**" + input.title + "**\n\n" + pairs.join("，") + "。";
+    if (input.trend && task.visual_plan && highlights.length <= 2) {
+      // Only compare the two cited daily observations. Period totals belong to the live selection.
+      const measure = table.fields.indexOf(input.measure);
+      const points = highlights.map((row, i) => ({
+        day: table.rows[row]![dimension] + "（" + review.refs[2 * i] + "）",
+        value: table.rows[row]![measure] + "（" + review.refs[2 * i + 1] + "）",
+        exact: decimal(table.rows[row]![measure]),
+      }));
+      const [first, second] = points;
+      const metric = input.measure_label ?? (plainLabel.test(task.visual_plan.metric) && task.visual_plan.metric.length <= 80
+        ? task.visual_plan.metric : "指标值");
+      const unit = input.trend.unit && !metric.includes(input.trend.unit) ? " " + input.trend.unit : "";
+      let sentence = first!.day + "的" + metric + "为 " + first!.value + unit;
+      if (second) {
+        const a = first!.exact, b = second.exact;
+        const delta = a.digits * 10n ** BigInt(b.places) - b.digits * 10n ** BigInt(a.places);
+        sentence += "，" + (delta > 0n ? "高于 " : delta < 0n ? "低于 " : "等于 ") + second.day + "的 " + second.value + unit;
+      }
+      staged.summary = sentence + "。";
+    } else if (pairs.every(Boolean)) staged.summary = "**" + input.title + "**\n\n" + pairs.join("，") + "。";
     return { review, staged };
   }
 

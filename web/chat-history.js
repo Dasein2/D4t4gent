@@ -18,24 +18,31 @@ export function visibleTurn(tops, cursor, atBottom) {
 
 /** Follow only a live turn. A user reading earlier messages can explicitly return at any time. */
 export function followLatest(messages, jump) {
-  let current, finished, detached, previousTop;
+  let current, finished, detached, previousTop, activePrompt;
   const atEnd = () => messages.scrollHeight - messages.clientHeight - messages.scrollTop < 4;
-  function show() {
+  function show(onResize = false) {
     if (!current?.isConnected) return;
+    const prompt = !finished && current.querySelector(".ask-card, .visual-plan");
+    // Keep the question visible on short screens. Expanding fields must not move a focused control.
+    if (onResize && prompt && prompt === activePrompt && prompt.contains?.(prompt.ownerDocument?.activeElement)) return;
+    activePrompt = prompt;
     if (finished) {
       const target = current.querySelector(".task-error") || current.querySelector(".text.final") || current;
       messages.scrollTop += target.getBoundingClientRect().top - messages.getBoundingClientRect().top - 14;
+    } else if (prompt?.offsetHeight > 0) {
+      messages.scrollTop += prompt.getBoundingClientRect().top - messages.getBoundingClientRect().top - 8;
     } else messages.scrollTop = messages.scrollHeight;
     previousTop = messages.scrollTop;
     detached = false;
     jump.hidden = true;
   }
   const resize = new ResizeObserver(() => {
-    if (current && !detached && !finished) show();
+    if (current && !detached && !finished) show(true);
   });
   function reset() {
     resize.disconnect();
     current = null;
+    activePrompt = null;
     jump.hidden = true;
   }
   messages.addEventListener("scroll", () => {

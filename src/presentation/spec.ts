@@ -20,6 +20,8 @@ const additive = {
     fields: z.array(field).min(2).max(10).describe("Columns of a complete breakdown summing to the daily total"),
   })).max(3),
   unit: label.optional(),
+  // Absent on existing snapshots. Never materialize a default that would change their digest.
+  show_details: z.boolean().optional(),
 };
 export const FIGURES = ["ECharts", "VegaLite", "Mermaid", "Artifact", "Trend"];
 export const CONTROLS = ["Select", "Slider", "DateRange", "Trend"];

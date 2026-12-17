@@ -5,6 +5,7 @@ import { parseRef as parseArtifactRef } from "../artifacts/refs.js";
 import { parseResultValueRef } from "../business/types.js";
 import { AppError } from "../errors.js";
 import type { ToolRuntime } from "./tools.js";
+import { VisualSuggestion } from "./visual-plan.js";
 
 const note = z.string().trim().min(1).max(400);
 export const AnalysisPlanInput = z.strictObject({
@@ -19,6 +20,7 @@ export const AnalysisPlanInput = z.strictObject({
   definition_basis: note,
 });
 export type AnalysisPlanInput = z.infer<typeof AnalysisPlanInput>;
+const ProposedPlan = AnalysisPlanInput.extend({ visualization: VisualSuggestion.optional() });
 export type AnalysisPlan = AnalysisPlanInput & { answered_at_lock: number };
 
 const Finding = z.strictObject({
@@ -68,13 +70,14 @@ export function analysisWorkflowTools(runtime: ToolRuntime): ToolDefinition[] {
       description: "Record the analysis method, delivery and metric scope. Provide definition_basis (for example, the user's stated calculation or a published metric definition). Use kind=descriptive for distribution, composition or descriptive overviews. "
         + (runtime.loadSkill ? "Use skill_load with statistical-analysis for detailed method guidance when needed. " : "A ready descriptive plan returns a statistics guide. ")
         + "Set needs_clarification and then call ask_user alone if evidence cannot resolve a material choice. Set ready with the confirmed scope after the user answers. No scope tool is needed for an unambiguous simple lookup.",
-      parameters: Type.Unsafe<AnalysisPlanInput>(z.toJSONSchema(AnalysisPlanInput, { io: "input" })),
+      parameters: Type.Unsafe<z.infer<typeof ProposedPlan>>(z.toJSONSchema(ProposedPlan, { io: "input" })),
       executionMode: "sequential",
       execute: async (_id, params) => {
-        const input = AnalysisPlanInput.safeParse(params);
+        const input = ProposedPlan.safeParse(params);
         if (!input.success) throw new AppError("INVALID_INPUT", "Provide a valid analysis kind, delivery, metric, and definition basis.");
         if (!runtime.setAnalysisPlan) throw new AppError("NO_ACTIVE_TASK", "No running analysis can set its scope");
-        const plan = runtime.setAnalysisPlan(input.data);
+        const { visualization, ...scope } = input.data;
+        const plan = runtime.setAnalysisPlan(scope, visualization);
         const result = reply(plan);
         if (plan.kind === "descriptive" && plan.scope_status === "ready" && !runtime.loadSkill) {
           result.content.push({ type: "text", text: descriptiveGuide(Boolean(runtime.coreTools)) });

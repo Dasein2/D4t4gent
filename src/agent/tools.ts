@@ -15,6 +15,7 @@ import { cellText } from "../db/engines/base.js";
 import type { DbSession } from "../db/session.js";
 import { analysisTools, catalogOverview, OverviewInput, recoveryHint } from "./analysis-tools.js";
 import { analysisWorkflowTools, type AnalysisPlan, type AnalysisPlanInput, type AnalysisReview } from "./analysis-workflow.js";
+import type { VisualSuggestion } from "./visual-plan.js";
 import { diagramTools } from "./diagram-tools.js";
 import type { DiagramArtifact, DiagramRequest } from "../artifacts/diagram-types.js";
 import { ExecuteCodeInput } from "../analysis/execution/protocol.js";
@@ -43,7 +44,7 @@ export interface ToolRuntime {
   askUser?(question: z.infer<typeof ClarificationQuestion>): Pick<TaskClarification, "id">;
   analysisPlan?(): AnalysisPlan | undefined;
   analysisWaiting?(): boolean;
-  setAnalysisPlan?(input: AnalysisPlanInput): AnalysisPlan;
+  setAnalysisPlan?(input: AnalysisPlanInput, suggestion?: VisualSuggestion): AnalysisPlan;
   setAnalysisReview?(review: AnalysisReview, summary?: string): void;
   invalidateAnalysisReview?(): void;
   createDiagram?(request: DiagramRequest): Promise<DiagramArtifact>;

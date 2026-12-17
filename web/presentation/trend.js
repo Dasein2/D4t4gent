@@ -400,7 +400,7 @@ class TrendView extends LitElement {
         </section>
         ${this.breakdown(n, prior, totalChange)}
       </div>
-      ${this.table(n, prior)}
+      ${this.node.show_details === false ? nothing : this.table(n, prior)}
       <footer class="row"><span>区间合计 · 与紧邻的前等长时段比较</span>
         <button class="link" ?disabled=${same(this.pick, original) && !this.previous && !this.page}
           @click=${() => { this.page = 0; this.previous = false; this.commit(original); }}>恢复初始视图</button>

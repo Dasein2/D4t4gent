@@ -4,6 +4,7 @@ import type { TaskRecord } from "./runtime.js";
 // a measure is additive from a chart request, a column name or the shape of rows.
 export function visualRequest(task: Pick<TaskRecord, "goal" | "original_goal" | "clarifications" | "context">) {
   if (task.context?.recovery === "verify") return;
+  if (task.context?.visualization) return { interactive: true, trend: false };
   const request = [task.original_goal ?? task.goal, ...(task.clarifications ?? []).map(q => q.answer?.text)].join("\n");
   const clauses = request.split(/[。！？!?\n]/).map(s => s.trim()).filter(Boolean);
   let interactive = false, trend = false;

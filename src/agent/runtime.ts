@@ -25,6 +25,8 @@ import type { ArtifactService } from "../artifacts/service.js";
 import type { DiagramArtifact, DiagramRequest } from "../artifacts/diagram-types.js";
 import { buildSystemPrompt } from "./prompts.js";
 import { visualGuidance, visualRequest } from "./visual-request.js";
+import { authorizeVisualTool, confirmedScope, needsDailyQuery, planGuidance, recommendVisualPlan, usesTrend, VisualPlan, visualToolAllowed, type VisualSuggestion } from "./visual-plan.js";
+import { validatePlannedView } from "../presentation/visual-plan.js";
 import { localTools, missingDelivery, type Deliveries } from "./completion.js";
 import { modelTool } from "./model-schema.js";
 import { leanGuidance, selectModelTools, projectTools, toolFootprint, ToolLeases, type ToolFootprint, type ToolGroup } from "./tool-profile.js";
@@ -80,6 +82,7 @@ export interface TaskRecord {
   waiting_ms?: number;
   clarifications?: TaskClarification[];
   analysis_plan?: AnalysisPlan;
+  visual_plan?: VisualPlan;
   analysis_review?: AnalysisReview;
   deliveries?: Deliveries;
   original_goal?: string;
@@ -109,7 +112,7 @@ interface QueueItem {
 }
 
 type QuestionInput = Pick<TaskClarification, "question" | "impact" | "options">;
-type StagedQuestion = QuestionInput & { id: string; kind: "follow_up" };
+type StagedQuestion = QuestionInput & Pick<TaskClarification, "visualization" | "result_id"> & { id: string; kind: "follow_up" };
 
 interface FinalAssistantMessage {
   stopReason?: string;
@@ -232,7 +235,7 @@ export class AnalysisSession {
         askUser: (input) => analysis.stageClarification(input),
         analysisPlan: () => sessionRef.current?.analysis_plan,
         analysisWaiting: () => Boolean(analysis.stagedQuestion),
-        setAnalysisPlan: (input) => analysis.setAnalysisPlan(input),
+        setAnalysisPlan: (input, suggestion) => analysis.setAnalysisPlan(input, suggestion),
         setAnalysisReview: (review, summary) => analysis.setAnalysisReview(review, summary),
         invalidateAnalysisReview: () => {
           const task = sessionRef.current;
@@ -246,6 +249,10 @@ export class AnalysisSession {
         recoveryMode: () => sessionRef.current?.context?.recovery,
         authorizeTaskTool: (name, input) => {
           const task = sessionRef.current;
+          if (task?.context?.visualization) {
+            db.assertAssetAccess();
+            authorizeVisualTool(task, name, input);
+          }
           if (task?.context?.recovery === "continue") {
             db.assertAssetAccess?.();
             if (!CONTINUE_TOOLS.has(name)) throw new AppError("FORBIDDEN", "继续分析只允许使用已存结果。");
@@ -266,11 +273,19 @@ export class AnalysisSession {
             throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Set a ready plan before presenting results");
           const original = task.analysis_review;
           db.assertAssetAccess();
+          if (task.context?.visualization) {
+            if (!task.visual_plan) throw new AppError("ANALYSIS_SCOPE_REQUIRED", "请先确认可视化方案。");
+            input = await validatePlannedView(task.visual_plan, input, options.artifacts, db.id, task.context.visualization.result_id);
+          }
           let review = original;
           let staged: StagedPresentation;
-          if (input.dashboard) {
+          let dashboard = input.dashboard;
+          if (dashboard) {
             if (analysis.staged?.task === task) throw new AppError("ANALYSIS_REVIEW_REQUIRED", "A view is already staged. Use components to revise it.");
-            ({ review, staged } = await options.presentation!.stageDashboard(options.ownerKey, task, input.dashboard));
+            // rows selects prose citations, never data points. Preserve any existing review in full.
+            if (dashboard.trend && !original)
+              dashboard = { ...dashboard, rows: [...new Set(dashboard.rows)].slice(0, 2) };
+            ({ review, staged } = await options.presentation!.stageDashboard(options.ownerKey, task, dashboard));
           } else {
             if (!review) throw new AppError("ANALYSIS_REVIEW_REQUIRED", "Review displayed cells first or supply dashboard alone");
             const previous = analysis.staged?.task === task && analysis.staged.review === review ? analysis.staged.staged.saved : undefined;
@@ -283,8 +298,8 @@ export class AnalysisSession {
           db.assertAssetAccess();
           if (review !== original) analysis.setAnalysisReview(review);
           analysis.stagePresentation(task, review, staged);
-          if (input.dashboard) {
-            const citations = [...new Set(input.dashboard.rows)].map((row, i) => ({
+          if (dashboard) {
+            const citations = [...new Set(dashboard.rows)].map((row, i) => ({
               row, dimension: review.refs[2 * i], measure: review.refs[2 * i + 1],
             }));
             return { surface_id: staged.saved.surface_id, revision: staged.saved.revision, citations,
@@ -378,11 +393,13 @@ export class AnalysisSession {
               }
               if (message.role === "system" && message.toolsAdded) {
                 const allowed = message.toolsAdded.filter(tool => !(sourceBlocked && SOURCE_TOOLS.has(tool.name))
+                  && visualToolAllowed(task, tool.name)
                   && (task?.context?.recovery !== "continue" || CONTINUE_TOOLS.has(tool.name))
                   && !(pythonBlocked && tool.name === "execute_code") && (!verify || VERIFY_TOOLS.has(tool.name)));
                 return { ...message, toolsAdded: projectTools(allowed, {
                   lean, compact: Boolean(app.compactTools), plan: task?.analysis_plan, reviewed: !!task?.analysis_review,
                   interactive: !!(task && options.presentation && visualRequest(task)),
+                  proposing: !!task?.context?.visualization && !task.visual_plan,
                   saved: lean && analysis.savedAvailable, groups: lean ? analysis.requestedGroups.active(analysis.turns) : new Set<ToolGroup>(),
                   workerUnavailable: !!task?.deliveries?.worker_reason,
                 }).map(tool => modelTool(tool, session?.model?.api ?? options.model.model.api)) };
@@ -405,7 +422,7 @@ export class AnalysisSession {
             const task = sessionRef.current;
             const hits = task?.glossary_hits;
             const route = task && options.presentation && !analysis.answerBeforeCitationRepair
-              ? visualGuidance(visualRequest(task), !!toolRuntime.canvasesEnabled) : "";
+              ? task.context?.visualization ? planGuidance(task) : visualGuidance(visualRequest(task), !!toolRuntime.canvasesEnabled) : "";
             if (!contextRef.files.length && !hits?.length && !route) return;
             const base = contextRef.files.length ? event.systemPrompt + "\n\n## Business Context\n" + contextRef.prompt : event.systemPrompt;
             return { systemPrompt: withGlossaryPrompt(base, hits) + (route ? "\n\n" + route : "") };
@@ -490,6 +507,7 @@ export class AnalysisSession {
   get effectiveTools() {
     const blocked = this.db.snapshot().status === "unavailable" || Boolean(this.current?.source_recovery);
     return this.tools.filter(t => (this.current?.context?.recovery !== "verify" || VERIFY_TOOLS.has(t.name))
+      && visualToolAllowed(this.current, t.name)
       && (this.current?.context?.recovery !== "continue" || CONTINUE_TOOLS.has(t.name))
       && !(blocked && SOURCE_TOOLS.has(t.name)) && (t.name !== "execute_code" || this.python?.available));
   }
@@ -683,6 +701,18 @@ export class AnalysisSession {
       throw new AppError("INVALID_INPUT", "max_turns must be a positive integer");
     if (this.queue.length >= 8) throw new AppError("TASK_QUEUE_FULL", "Too many queued tasks for this session");
     let context: TaskContext | undefined = options.context;
+    const visual = context?.visualization;
+    if (visual) {
+      if (!this.tools.some(t => t.name === "presentation_publish"))
+        throw new AppError("FEATURE_UNSUPPORTED", "当前会话未启用交互视图。");
+      if (context?.recovery || (visual.result_id && (context?.view_revision || options.uploads)))
+        throw new AppError("INVALID_INPUT", "请单独选择待可视化的结果。");
+      if (visual.result_id) {
+        const parent = context?.reply_to && this.getTask(context.reply_to);
+        if (!parent || parent.status !== "succeeded" || !parent.results.includes(visual.result_id))
+          throw new AppError("INVALID_INPUT", "请选择当前会话中已完成分析的结果。");
+      }
+    }
     if (context?.view_revision !== undefined) {
       if (!context.reply_to || context.recovery) throw new AppError("INVALID_INPUT", "请选择当前会话中已发布的视图。");
       const parent = this.getTask(context.reply_to);
@@ -717,6 +747,7 @@ export class AnalysisSession {
       ...(context && { context }),
       ...(context?.recovery === "continue" && { original_goal: this.getTask(context.reply_to!).original_goal ?? this.getTask(context.reply_to!).goal }),
       ...(inheritedPlan && { analysis_plan: inheritedPlan }),
+      ...(visual?.result_id && { reused_results: [visual.result_id] }),
       id: TASK_ID(),
       session_id: this.id,
       goal,
@@ -738,7 +769,7 @@ export class AnalysisSession {
     return record;
   }
 
-  private setAnalysisPlan(input: AnalysisPlanInput): AnalysisPlan {
+  private setAnalysisPlan(input: AnalysisPlanInput, suggestion?: VisualSuggestion): AnalysisPlan {
     const task = this.current;
     if (!task || task.status !== "running" || this.stagedQuestion || this.abortRequested || this.timedOut)
       throw new AppError("NO_ACTIVE_TASK", "No running analysis can set its scope");
@@ -746,14 +777,19 @@ export class AnalysisSession {
     const previous = task.analysis_plan;
     if (previous?.scope_status === "needs_clarification" && answered <= previous.answered_at_lock)
       throw new AppError("ANALYSIS_SCOPE_REQUIRED", "Call ask_user and wait for a scope decision before updating the locked plan.");
-    const plan = { ...input, answered_at_lock: answered };
+    const plan = { ...(task.visual_plan ? confirmedScope(input, task.visual_plan) : input), answered_at_lock: answered };
     task.analysis_plan = plan;
     if (task.analysis_review) this.reviewFailure = "invalidated";
     this.withdrawPresentation("REVIEW_INVALIDATED");
     delete task.analysis_review;
     delete task.answer;
+    if (task.context?.visualization && !task.visual_plan && plan.scope_status === "ready") {
+      const result_id = task.context.visualization.result_id;
+      this.stageClarification({ question: "确认可视化方案", impact: "确认指标、统计范围和图表后生成交互视图。" });
+      this.stagedQuestion = { ...this.stagedQuestion!, result_id, visualization: recommendVisualPlan(plan, !!result_id, suggestion) };
+    }
     this.saveTask(task);
-    return plan;
+    return task.analysis_plan;
   }
 
   private setAnalysisReview(review: AnalysisReview, summary?: string): void {
@@ -809,12 +845,25 @@ export class AnalysisSession {
       this.endClarification(task, "CLARIFICATION_EXPIRED");
       throw new AppError("CLARIFICATION_EXPIRED", "追问已过期，请重新发起分析。");
     }
+    if (Boolean(question.visualization) !== ("visualization" in input))
+      throw new AppError("INVALID_INPUT", "请按当前问题的格式提交回答。");
+    if ("visualization" in input) {
+      this.db.assertAssetAccess();
+      const parsed = VisualPlan.safeParse(input.visualization);
+      if (!task.analysis_plan || !task.context?.visualization || !parsed.success || (!question.result_id && !parsed.data.allow_query))
+        throw new AppError("INVALID_INPUT", "请填写完整的指标、时间、粒度并检查所选图表。");
+      if (question.needs_daily_query && !parsed.data.allow_query && usesTrend(parsed.data))
+        throw new AppError("INVALID_INPUT", "圈选对比需要每日一行的连续数据。请允许补查或调整方案。");
+      task.visual_plan = parsed.data;
+      task.analysis_plan = { ...confirmedScope(task.analysis_plan, parsed.data), scope_status: "ready",
+        answered_at_lock: (task.clarifications ?? []).filter(q => q.answer).length + 1 };
+    }
     const option = "option_id" in input ? question.options?.find(entry => entry.id === input.option_id) : undefined;
     if ("option_id" in input && (!option || isFreeTextOption(option)))
       throw new AppError("INVALID_INPUT", "请选择具体口径，或输入补充内容后发送。");
     this.stopClarificationClock(task);
     question.answer = {
-      text: "text" in input ? input.text : option!.label,
+      text: "visualization" in input ? "已确认可视化方案" : "text" in input ? input.text : option!.label,
       option_id: option?.id,
       field_ref: option?.field_ref,
       answered_at: new Date().toISOString(),
@@ -952,7 +1001,8 @@ export class AnalysisSession {
       }
       const question = resumed ? clarificationPrompt(task.goal, task.clarifications ?? []) : task.goal;
       const parent = task.context?.reply_to ? this.getTask(task.context.reply_to) : undefined;
-      const prompt = promptWithContext(question, task.context, parent) + attachmentPrompt;
+      const prompt = promptWithContext(question, task.context, parent) + attachmentPrompt
+        + (task.visual_plan ? "\nConfirmed visualization plan: " + JSON.stringify(task.visual_plan) : "");
       const runPrompt = (text: string) => this.db.observeOperations((op) => {
         const operations = task.operations ??= {};
         const totals = operations[op.kind] ??= { count: 0, duration_ms: 0 };
@@ -1033,6 +1083,19 @@ export class AnalysisSession {
     task.execution_ms = (task.execution_ms ?? 0) + Math.max(0, Date.now() - startedAt);
     // The hook stages the request before Pi settles; expose it only when the tools and
     // transcript have settled, and only if no cancellation/failure won the race.
+    const response = this.finalMessage as FinalAssistantMessage | undefined;
+    // A text-only reply cannot skip the opt-in form. Leave unknown fields for the user.
+    if (task.context?.visualization && !task.visual_plan && !this.stagedQuestion && !failure && !this.timedOut
+        && !this.abortRequested && !this.sharedAssetFailure && response?.stopReason === "stop" && !response.hasTools
+        && maxTurns - this.turns >= 2 && (task.clarifications?.length ?? 0) < MAX_CLARIFICATIONS) {
+      const parent = task.context.visualization.result_id && task.context.reply_to ? this.getTask(task.context.reply_to) : undefined;
+      const scope = parent?.analysis_plan;
+      task.analysis_plan = { kind: "descriptive", delivery: "report", metric: scope?.metric ?? "待确认",
+        grain: scope?.grain, window: scope?.window, definition_basis: "待用户确认", scope_status: "ready", answered_at_lock: 0 };
+      this.stageClarification({ question: "确认可视化方案", impact: "请补充指标、范围和图表。" });
+      this.stagedQuestion = { ...this.stagedQuestion!, result_id: task.context.visualization.result_id,
+        visualization: { ...recommendVisualPlan(task.analysis_plan, !!parent), metric: scope?.metric ?? "" } };
+    }
     const staged = this.stagedQuestion as StagedQuestion | undefined;
     let results: ResultMeta[] = [];
     try {
@@ -1099,6 +1162,13 @@ export class AnalysisSession {
       const now = Date.now();
       const waitMs = Math.min(CLARIFICATION_WAIT_MS, this.app.sessionTtlMs);
       const question: TaskClarification = { ...staged, asked_at: new Date(now).toISOString(), expires_at: new Date(now + waitMs).toISOString() };
+      const source = question.result_id && results.find(m => m.id === question.result_id);
+      if (source && question.visualization && needsDailyQuery(source)) {
+        question.needs_daily_query = true;
+        if (usesTrend(question.visualization)) {
+          question.visualization = { ...question.visualization, compare: false, charts: ["table"] };
+        }
+      }
       (task.clarifications ??= []).push(question);
       task.status = "waiting_for_user";
       // Interim narration is not an answer to the analysis.
@@ -1367,7 +1437,7 @@ export class AnalysisSession {
         const update = event.assistantMessageEvent as { type?: string; delta?: string } | undefined;
         if (update?.type === "text_delta" && update.delta) {
           // A planned answer only enters the answer stream after its evidence check.
-          if (!task.analysis_plan) this.broker.publish(task.id, "message_delta", { text: update.delta });
+          if (!task.analysis_plan && !task.context?.visualization) this.broker.publish(task.id, "message_delta", { text: update.delta });
         } else if (update?.type === "thinking_delta" && update.delta) {
           this.broker.publish(task.id, "reasoning_delta", { text: update.delta });
         }

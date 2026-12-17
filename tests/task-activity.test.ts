@@ -192,6 +192,11 @@ for (const kind of ["follow_up", "intent_confirmation"]) for (const freeText of 
   runInContext('showClarification(question, "task_live"); showClarification(question, "task_live")', context);
   assert.equal(host.children.length, 1, "SSE replay cannot duplicate a restored card");
   assert.match(host.textContent, /<strong>/, "a model-authored question is rendered as text");
+  const explanation = host.querySelector("details")!;
+  assert.equal(explanation.open, false);
+  assert.equal(explanation.querySelector("summary")!.textContent, "为什么要确认");
+  assert.ok(explanation.textContent.includes(question.impact));
+  assert.equal(host.querySelector("h3")!.textContent, question.question);
   assert.equal(elements.taskPill.textContent, "等待回答");
   assert.ok(host.textContent.includes(kind === "intent_confirmation" ? "需求确认" : "需要你确认"));
   assert.ok(!host.textContent.includes("确认并开始分析"));
@@ -205,7 +210,16 @@ for (const kind of ["follow_up", "intent_confirmation"]) for (const freeText of 
   assert.deepEqual(choices.map(button => button.textContent), ["按支付时间", "按下单时间", "其他／补充"]);
   assert.ok(choices.every(button => button.className === "clarification-choice"));
   assert.ok(choices.every(button => button.dataset.selected === undefined), "no answer is preselected");
+  const controls = choices[0]!.parent!;
+  let focusedIndex = -1;
+  choices.forEach((choice, index) => Object.assign(choice, { focus: () => { focusedIndex = index; } }));
+  for (const [key, from, to] of [["ArrowDown", 0, 1], ["End", 1, 2], ["ArrowUp", 2, 1], ["Home", 1, 0]] as const) {
+    controls.listeners.keydown!({ key, target: choices[from], preventDefault() {} });
+    assert.equal(focusedIndex, to);
+  }
+  assert.equal(requests.length, 0, "moving focus never answers the question");
   const other = choices.at(-1)!;
+  assert.equal(other.dataset.entry, "other");
   assert.equal(host.querySelectorAll("textarea").length, 0, "free text uses the main composer");
   if (freeText) {
     other.onclick!();
@@ -251,6 +265,62 @@ for (const kind of ["follow_up", "intent_confirmation"]) for (const freeText of 
   assert.equal(state.pendingQuestion, null);
   assert.equal(elements.goal.value, "保留原草稿");
   assert.equal(elements.btnSend.hidden, true, "the existing task resumes instead of starting a new task");
+});
+
+test("ASK preserves long options, units and text-only replies and starts tall prompts at the question", async () => {
+  const html = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
+  const host = new Element("div"), elements: Record<string, any> = {};
+  const state = { taskId: "task", assistantEl: host, clarificationCards: new Map(), pendingQuestion: null, clarificationInput: null };
+  const options = [
+    { id: "daily", label: "按每日收入统计（按交易发生日汇总，剔除退款）" },
+    { id: "hourly", label: "按小时汇总（元）" },
+    { id: "custom", label: "按下单日期汇总\n包含跨月付款的订单" },
+  ];
+  const messages = elements.messages = { clientHeight: 225, scrollHeight: 900, scrollTop: 300, getBoundingClientRect: () => ({ top: 100 }) };
+  const $ = (id: string) => elements[id] ??= { dataset: {}, focus() {} };
+  const context = createContext({ state, $, options, pendingSessionId: null,
+    document: { createElement: (tag: string) => Object.assign(new Element(tag), {
+      offsetHeight: 500, getBoundingClientRect: () => ({ top: 240 }),
+    }) },
+    composer: { update() {} }, ensureAssistant() {}, closeSegment() {}, isNearBottom: () => true,
+  });
+  runInContext(html.slice(html.indexOf("function clarificationCard("), html.indexOf("function handleEvent(")), context);
+  runInContext('showClarification({ id: "q", question: "统计方式？", impact: "统计方式？", options }, "task")', context);
+  assert.equal(messages.scrollTop, 432);
+  assert.equal(host.querySelector("details"), null, "identical supporting text is not repeated");
+  const buttons = host.querySelectorAll("button").filter(button => button.className === "clarification-choice");
+  assert.deepEqual(buttons.slice(0, 3).map(button => button.textContent), options.map(option => option.label));
+  assert.equal(buttons[0]!.querySelectorAll("span")[1]!.className, "ask-detail");
+  assert.equal(buttons[1]!.querySelectorAll("span").length, 1);
+  runInContext('handleClarificationAnswer({ question_id: "q" }, "task"); showClarification({ id: "new", question: "请填写日期" }, "task")', context);
+  assert.deepEqual(host.querySelectorAll("button").map(b => b.textContent), ["输入回答"]);
+  host.querySelector("button")!.onclick!();
+  assert.equal(state.clarificationInput, "new");
+});
+
+test("visualization confirmations use their own prompt and never duplicate it on reconnect", async () => {
+  const html = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
+  const host = new Element("div"), elements: Record<string, any> = {};
+  const state = { taskId: "task", assistantEl: host, clarificationCards: new Map(), pendingQuestion: null };
+  const question = { id: "q", visualization: {} };
+  let created = 0, closed = 0;
+  const context = createContext({ state, question, $: (id: string) => elements[id] ??= { dataset: {} },
+    composer: { update() {} }, ensureAssistant() {}, closeSegment() {}, isNearBottom: () => false,
+    confirmVisualPlan(target: Element, payload: unknown, id: string) {
+      assert.equal(target, host); assert.equal(payload, question); assert.equal(id, "task");
+      created++;
+      return { finish: () => { closed++; } };
+    },
+  });
+  runInContext(html.slice(html.indexOf("function showClarification("), html.indexOf("function calculationDownload(")), context);
+  runInContext('showClarification(question, "task"); showClarification(question, "task")', context);
+  assert.equal(created, 1);
+  assert.equal(state.pendingQuestion, question.id);
+  assert.equal(elements.taskActivity.textContent, "请确认可视化口径和图表");
+  runInContext('handleClarificationAnswer({ question_id: "q" }, "task"); showClarification(question, "task")', context);
+  assert.equal(closed, 1);
+  assert.equal(created, 1);
+  assert.equal(state.pendingQuestion, null);
 });
 
 test("duration formatting does not invent elapsed time; plain answers hide an empty process", async () => {

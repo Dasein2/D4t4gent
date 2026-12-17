@@ -13,7 +13,7 @@ const el = (tag, cls, text) => {
   return n;
 };
 
-export function initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport, openSource, diagrams, onCompose, onCatalogReveal }) {
+export function initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport, openSource, diagrams, onCompose, onCatalogReveal, onVisualize }) {
   let results = [],
     artifacts = [];
   const context = el("aside", "context-panel");
@@ -212,10 +212,42 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
     viewLabels.set(taskId, labels);
     if (results.length) renderResults();
   }
+  function visualAction(result, caption = "可视化此结果") {
+    const entry = names.get(result.id);
+    const action = el("button", "evidence-action visual-result", caption);
+    action.type = "button";
+    action.setAttribute("aria-label", "可视化此结果 · " + entry.name);
+    action.onclick = () => onVisualize(result, entry.name);
+    return action;
+  }
+  function eligibleResults() {
+    const completed = new Set(state.turns.filter(t => t.status === "succeeded").map(t => t.id));
+    return results.filter(m => onVisualize && m.visualizable && m.sessionId === state.sessionId && completed.has(m.taskId));
+  }
+  function visualActions(eligible = eligibleResults()) {
+    const byId = new Map(eligible.map(m => [m.id, m]));
+    for (const row of document.querySelectorAll("#messages .evidence-result[data-result-id], #messages [data-visual-task]")) {
+      const choices = row.dataset.visualTask ? eligible.filter(m => m.taskId === row.dataset.visualTask)
+        : [byId.get(row.dataset.resultId)].filter(Boolean);
+      const key = choices.map(m => m.id).join(",");
+      if (key === (row.dataset.visualActions || "")) continue;
+      row.dataset.visualActions = key;
+      row.querySelector(".visual-result")?.remove();
+      if (choices.length === 1) row.append(visualAction(choices[0]));
+      if (choices.length > 1) {
+        const choose = el("button", "evidence-action visual-result", "选择结果进行可视化");
+        choose.type = "button";
+        choose.onclick = () => revealEvidence("results");
+        row.append(choose);
+      }
+    }
+  }
   function renderResults() {
     const catalog = resultCatalog(results, state.turns, viewLabels);
     names = catalog.names;
     labelEvidence(document.querySelector("#messages"), names);
+    const eligible = eligibleResults();
+    visualActions(eligible);
     resultList.replaceChildren();
     for (const [group, items] of [...catalog.groups].reverse()) {
       const section = el("section", "result-group");
@@ -232,7 +264,11 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
           ),
         );
         b.onclick = () => m.business && renderBusinessReport ? showReport(m.id) : openResult(m.id);
-        section.append(b);
+        if (eligible.includes(m)) {
+          const row = el("div", "visual-result-row");
+          row.append(b, visualAction(m, "可视化"));
+          section.append(row);
+        } else section.append(b);
       }
       resultList.append(section);
     }
@@ -583,6 +619,7 @@ export function initWorkbench({ api, state, openResult, buildChartCard, openSess
   updateBudget({});
   return {
     sessionChanged,
+    visualActions,
     setViewLabels,
     refreshContext,
     refreshDiagrams,

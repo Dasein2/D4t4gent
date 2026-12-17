@@ -1063,3 +1063,81 @@ html:not(.dark) :is(#connStatus.ok, #connBadge[data-ready="true"]) { color: #047
 .context-note { padding: 6px 9px; margin: 0; font-size: 12px; color: var(--muted); }
 .msg-actions .message-reply { font-size: 15px; line-height: 1; }
 .msg-actions .message-reply[hidden] { display: none; }
+
+/* Pending ASK prompts are actions, independent of long-form answer typography. */
+.body:has(> :is(.ask-card, .visual-plan)) > .task-progress[data-state="waiting"] { display: none; }
+.body > :is(.ask-card, .visual-plan) ~ .task-process:not([open]) {
+  background: transparent; border-color: transparent; margin-block: 3px;
+}
+.body > :is(.ask-card, .visual-plan) ~ .task-process:not([open]) .task-process-head {
+  padding: 3px 0; color: var(--muted);
+}
+.msg:has(.ask-card, .visual-plan) .msg-actions { display: none; }
+#messages:has(.visual-plan) ~ #composer :is(.composer-card, .composer-actions) { display: none; }
+.clarification-card.ask-card {
+  padding: 12px 16px 10px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-lg);
+  line-break: strict;
+}
+.ask-card .ask-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 4px 12px;
+  flex-wrap: wrap; color: var(--accent); font-size: 12px; font-weight: 600;
+}
+.ask-card .ask-head .ghost {
+  min-height: 26px; padding: 2px 6px; margin-inline-end: -6px; color: var(--muted); font-size: 12px;
+}
+.msg.assistant .body .ask-card h3 {
+  margin: 4px 0 0; max-width: 44em; letter-spacing: 0; font-size: 16px; font-weight: 600;
+  line-height: 1.55; white-space: pre-line; text-wrap: pretty;
+}
+.ask-card .ask-impact { padding: 0; margin: 4px 0 0; border: none; }
+.ask-card .ask-impact summary {
+  width: fit-content; min-height: 26px; gap: 8px; font-size: 12.5px; color: var(--muted);
+}
+.ask-card .ask-impact summary:hover { color: var(--accent); }
+.ask-card .ask-impact summary::after {
+  content: ""; width: 6px; height: 6px; margin: -3px 2px 0 0;
+  border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg);
+}
+.ask-card .ask-impact[open] summary::after { margin-top: 3px; transform: rotate(225deg); }
+.ask-card .ask-impact div {
+  padding: 4px 0; max-width: 48em; font-size: 13px; line-height: 1.65; color: var(--text-secondary); white-space: pre-line;
+}
+.ask-card .clarification-controls { margin-top: 10px; gap: 6px; }
+.ask-card .clarification-controls .clarification-choice {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 9px 12px; border-color: var(--border); border-radius: var(--radius-md);
+  font: 500 14px/1.55 var(--font); color: var(--text); background: var(--panel);
+}
+.ask-card .clarification-choice > span { min-width: 0; white-space: pre-line; }
+.ask-card .clarification-choice .ask-detail {
+  display: block; margin-top: 2px; font-size: 13px; font-weight: 400; color: var(--muted); white-space: normal;
+}
+.ask-card .clarification-choice::before { content: none; }
+.ask-card .clarification-choice:not([data-entry])::after {
+  content: ""; flex: none; width: 6px; height: 6px; margin-right: 3px;
+  border-right: 1.5px solid var(--muted); border-top: 1.5px solid var(--muted); transform: rotate(45deg);
+}
+.ask-card .clarification-controls .clarification-choice[data-entry] {
+  width: fit-content; max-width: 100%; border-color: transparent; background: transparent;
+  min-height: 34px; padding: 4px 8px; margin-inline-start: -8px; color: var(--accent); font-size: 13px;
+}
+.ask-card .clarification-controls .clarification-choice[data-entry="answer"] {
+  border-color: var(--accent-border); margin-inline-start: 0; padding-inline: 14px; min-height: 40px;
+}
+.ask-card .clarification-controls .clarification-choice:disabled { color: var(--muted); }
+.ask-card .clarification-controls .clarification-choice:is(:hover:not(:disabled), :focus-visible, [data-selected="true"]) {
+  color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border);
+}
+.ask-card .ask-status { color: var(--muted); font-size: 13px; margin-top: 6px; }
+.ask-card .ask-status[data-error] { color: var(--err); }
+@media (max-width: 480px) {
+  .clarification-card.ask-card { padding: 10px 12px 8px; }
+  .ask-card .clarification-controls .clarification-choice { padding-inline: 10px; }
+}
+@media (pointer: coarse) {
+  .ask-card .ask-head .ghost, .ask-card .ask-impact summary,
+  .ask-card .clarification-controls button.clarification-choice,
+  .ask-card .clarification-controls button.clarification-choice[data-entry] { min-height: 44px; }
+}

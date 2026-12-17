@@ -656,6 +656,7 @@
 <link rel="stylesheet" href="/diagrams.css" />
 <link rel="stylesheet" href="/connection-ui.css" />
 <link rel="stylesheet" href="/select-menu.css" />
+<link rel="stylesheet" href="/visual-plan.css" />
 </head>
 <body data-auth-locked>
 <section class="panel" id="accountGate" aria-labelledby="accountTitle">
@@ -945,6 +946,7 @@
         <div class="context-picker table-picker" id="tablePicker" role="listbox" aria-label="当前库的数据表" hidden></div>
         <div class="composer-editing" id="composerEditing" hidden><span>编辑重发 · 发送将追加新消息，附件请重新添加</span><button type="button" class="ghost" id="btnEditCancel">取消编辑</button></div>
         <div class="composer-editing" id="composerClarifying" role="status" hidden>正在回答当前追问 · 发送后继续本次分析</div>
+        <div class="composer-editing" id="visualNotice" role="status" hidden></div>
         <div class="attachment-tray" id="attachmentTray" role="group" aria-label="待发送附件" hidden></div>
         <div id="attachmentNote" role="status" hidden></div>
         <input id="attachmentInput" type="file" multiple hidden accept=".png,.jpg,.jpeg,.webp,.csv,.xlsx">
@@ -958,6 +960,7 @@
         </div>
       </div>
       <div class="composer-actions">
+        <button type="button" class="model-chip" id="btnVisualPlan" aria-pressed="false" title="仅本次提问启用，确认口径和图表后生成交互视图" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v16h18M8 16v-4m5 4V7m5 9V9"/></svg>可视化分析</button>
         <button type="button" class="model-chip" id="btnAnalysisSettings" aria-haspopup="true" aria-expanded="false" aria-controls="analysisSettings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6m8 4v6"/></svg>分析设置</button>
         <div class="analysis-settings" id="analysisSettings" data-open="false">
         <div id="scopeControl" class="scope-control">
@@ -1108,6 +1111,7 @@ import { createBusinessReports } from "/business-report.js";
 import { initAssets, sessionTitle } from "/assets.js";
 import { initComposerContext } from "/composer-context.js";
 import { initChatComposer, replySummary } from "/chat-composer.js";
+import { visualPlanCard } from "/visual-plan.js";
 import { initAttachments, encodeAttachments } from "/chat-attachments.js";
 import { initCanvases } from "/canvases.js";
 import { initChatHistory, followLatest } from "/chat-history.js";
@@ -1219,26 +1223,21 @@ function draftViewFollowUp(task, view) {
 }
 
 function draftCanvas(section, task) {
-  const session = state.sessionId;
-  void viewEvents.then(() => {
-    if (!section.isConnected || session !== state.sessionId || !canvases.enabled) return;
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "ghost canvas-draft";
-    button.textContent = "生成可保存视图";
-    button.title = "引用本轮结果，填写一条交互视图追问，发送前可修改";
-    button.onclick = () => {
-      if (session !== state.sessionId || !section.isConnected) return;
-      if (state.taskId || composer.busy() || state.pendingQuestion) return setAnalysisStatus("请先完成当前分析。", true);
-      if ($("goal").value.trim() || attachments.files.length || composerContext.request()?.reply_to)
-        return setAnalysisStatus("请先处理输入框里的草稿或引用，再生成可保存视图。", true);
-      const focus = composer.draft("请复用这次分析的已存结果和口径，生成一份可保存到画布的交互视图。保留原始粒度和限制，明细支持筛选，结论只写关键发现。");
-      if (typeof focus !== "function") return setAnalysisStatus(focus, true);
-      composerContext.setQuote(task.id, task.goal);
-      focus();
-    };
-    section.append(button);
-  });
+  section.dataset.visualTask = task.id;
+  workbench.visualActions();
+}
+
+function visualizeResult(result, label) {
+  if (!state.visualizationEnabled || state.sessionId !== result.sessionId) return;
+  if (state.taskId || composer.busy() || state.pendingQuestion) return setAnalysisStatus("请先完成当前分析。", true);
+  if ($("goal").value.trim() || attachments.files.length || composerContext.request()?.reply_to)
+    return setAnalysisStatus("请先处理输入框里的草稿、附件或引用。", true);
+  const focus = composer.draft("沿用这份结果的统计口径，分析主要变化。");
+  if (typeof focus !== "function") return setAnalysisStatus(focus, true);
+  composerContext.setQuote(result.taskId, label, undefined, result.id);
+  setMobilePanel();
+  if (!state.sessionReady) setAnalysisStatus("恢复分析后即可发送。");
+  focus();
 }
 
 const renderAnswerView = createAnswerViews({ api, openRef, openResult, cell: cellToString });
@@ -1291,6 +1290,7 @@ mobileConversation.onclick = () => setMobilePanel();
 stackedWorkspace.addEventListener("change", () => setMobilePanel());
 document.body.append($("connectionDialog"));
 const workbench = initWorkbench({ api, state, openResult, buildChartCard, openSession, renderBusinessReport, openSource: openSqlSource, diagrams,
+  onVisualize: visualizeResult,
   onCompose: () => { setMobilePanel(); composer.update(); },
   onCatalogReveal: () => { if (stackedWorkspace.matches) setMobilePanel("context"); },
 });
@@ -3098,6 +3098,24 @@ function recoverReview(task, mode) {
   void sendAnalysis(goal, { mode, task });
 }
 
+function confirmVisualPlan(host, question, taskId) {
+  const current = () => state.taskId === taskId && state.pendingQuestion === question.id && !pendingSessionId;
+  return visualPlanCard(host, question, {
+    async submit(visualization) {
+      if (!current()) throw new Error("请检查当前会话。");
+      const { task } = await api("/v1/tasks/" + encodeURIComponent(taskId) + "/answer", {
+        method: "POST", body: { question_id: question.id, visualization },
+      });
+      if (!task.visual_plan) throw new Error("未收到方案确认，请重试。");
+      handleClarificationAnswer({ question_id: question.id }, taskId);
+    },
+    async cancel() {
+      if (!current()) throw new Error("请检查当前会话。");
+      await cancelCurrentTask();
+    },
+  });
+}
+
 async function sendAnalysis(goal, recovery) {
   const id = state.sessionId;
   if (!goal || !id || pendingSessionId || submittingTask || (recovery ? composer.busy() : $("btnSend").disabled)) return;
@@ -3110,6 +3128,8 @@ async function sendAnalysis(goal, recovery) {
   if (!state.sessionReady || state.taskId) return;
   const taskContext = recovery ? { reply_to: recovery.task.id, recovery: recovery.mode } : composerContext.request();
   const files = recovery ? [] : attachments.files;
+  if (taskContext?.visualization?.result_id && files.length)
+    return setAnalysisStatus("使用已选结果时，请先移除新附件。", true);
   const owner = state.account?.username;
   const selections = recovery ? { quote: { text: recovery.task.answer } } : composerContext.take();
   submittingTask = true;
@@ -3225,28 +3245,44 @@ function streamTask(taskId) {
 }
 function clarificationCard(host, question, taskId) {
   const card = document.createElement("section");
-  card.className = "clarification-card";
-  const stage = document.createElement("p");
+  card.className = "clarification-card ask-card";
+  const head = document.createElement("div");
+  head.className = "ask-head";
+  const stage = document.createElement("span");
   stage.textContent = question.kind === "intent_confirmation" ? "需求确认" : "需要你确认";
+  head.append(stage);
   const title = document.createElement("h3");
   title.id = "clarification-" + question.id;
-  title.textContent = question.question;
+  title.textContent = question.question.trim();
   card.setAttribute("aria-labelledby", title.id);
-  const impact = document.createElement("p");
-  impact.textContent = question.impact;
+  card.append(head, title);
+  const explanation = question.impact?.trim();
+  if (explanation && explanation !== title.textContent) {
+    const details = document.createElement("details");
+    details.className = "ask-impact";
+    const summary = document.createElement("summary");
+    summary.textContent = "为什么要确认";
+    const impact = document.createElement("div");
+    impact.textContent = explanation;
+    details.append(summary, impact);
+    card.append(details);
+  }
   const controls = document.createElement("div");
   controls.className = "clarification-controls";
-  const status = document.createElement("p");
+  controls.setAttribute("role", "group");
+  controls.setAttribute("aria-labelledby", title.id);
+  const status = document.createElement("div");
+  status.className = "ask-status";
   status.setAttribute("role", "status");
   status.hidden = true;
-  card.append(stage, title, impact, controls, status);
+  card.append(controls, status);
   if (taskId && question.options?.length) {
     const metric = document.createElement("button");
     metric.type = "button";
     metric.className = "ghost";
     metric.textContent = "查看指标口径";
     metric.onclick = () => diagrams.generate({ kind: "metric", target: { type: "task", id: taskId } });
-    card.append(metric);
+    head.append(metric);
   }
   host.append(card);
   // Confirmed choices remain in the task's metric scope and execution record.
@@ -3270,7 +3306,9 @@ function clarificationCard(host, question, taskId) {
     if (choice) highlightChoice(choice);
     const buttons = controls.querySelectorAll("button");
     buttons.forEach(node => { node.disabled = true; });
+    controls.setAttribute("aria-busy", "true");
     status.hidden = false;
+    delete status.dataset.error;
     status.textContent = "正在提交…";
     try {
       const { task } = await api(`/v1/tasks/${encodeURIComponent(taskId)}/answer`, {
@@ -3281,9 +3319,12 @@ function clarificationCard(host, question, taskId) {
       else throw new Error("未收到回答确认，请重试。");
     } catch (error) {
       if (state.taskId !== taskId || state.pendingQuestion !== question.id) return;
+      status.dataset.error = "true";
       status.textContent = error.message;
       highlightChoice(state.clarificationInput === question.id ? other : null);
       buttons.forEach(node => { node.disabled = false; });
+      controls.setAttribute("aria-busy", "false");
+      if (document.activeElement === document.body) choice?.focus({ preventScroll: true });
     } finally {
       sending = false;
       if (state.clarificationSending === question.id) {
@@ -3296,13 +3337,25 @@ function clarificationCard(host, question, taskId) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "clarification-choice";
-    button.textContent = option.label;
+    // Keep the complete answer visible. Separate only explicit explanatory text,
+    // leaving units and short qualifiers attached to the main label.
+    const label = document.createElement("span");
+    const extra = option.label.match(/^([^\n]+?)(\n[\s\S]+|（[^（）]{10,}）)$/u);
+    label.textContent = extra ? extra[1] : option.label;
+    if (extra) {
+      const detail = document.createElement("span");
+      detail.className = "ask-detail";
+      detail.textContent = extra[2];
+      label.append(detail);
+    }
+    button.append(label);
     button.onclick = () => void send({ option_id: option.id }, button);
     controls.append(button);
   }
   const other = document.createElement("button");
   other.type = "button";
   other.className = "clarification-choice";
+  other.dataset.entry = question.options?.length ? "other" : "answer";
   other.textContent = question.options?.length ? "其他／补充" : "输入回答";
   other.setAttribute("aria-controls", "goal");
   other.onclick = () => {
@@ -3313,11 +3366,21 @@ function clarificationCard(host, question, taskId) {
     $("goal").focus();
   };
   controls.append(other);
-  return { finish, send };
+  controls.addEventListener("keydown", event => {
+    if (sending || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+    const choices = [...controls.querySelectorAll("button")];
+    const index = choices.indexOf(event.target);
+    if (index < 0) return;
+    const target = { ArrowUp: index - 1, ArrowDown: index + 1, Home: 0, End: choices.length - 1 }[event.key];
+    if (target == null) return;
+    event.preventDefault();
+    choices[target]?.focus();
+  });
+  return { finish, send, element: card };
 }
 
 function showClarification(question, taskId) {
-  if (taskId !== state.taskId || !question.id) return;
+  if (taskId !== state.taskId || !question.id || question.answer) return;
   const previous = state.clarificationCards.get(question.id);
   if (previous) return;
   const follow = isNearBottom();
@@ -3325,14 +3388,24 @@ function showClarification(question, taskId) {
   closeSegment();
   state.trailingText = false;
   state.pendingQuestion = question.id;
-  state.clarificationCards.set(question.id, clarificationCard(state.assistantEl, question, taskId));
+  const prompt = question.visualization
+    ? confirmVisualPlan(state.assistantEl, question, taskId)
+    : clarificationCard(state.assistantEl, question, taskId);
+  const process = state.assistantEl.querySelector(".task-process");
+  if (process && prompt.element) process.before(prompt.element);
+  state.clarificationCards.set(question.id, prompt);
   $("taskPill").textContent = "等待回答";
-  $("taskActivity").textContent = question.options?.length
-    ? "请选择一个口径，或点「其他／补充」后在输入框发送"
-    : "点「输入回答」后在输入框发送";
+  $("taskActivity").textContent = question.visualization ? "请确认可视化口径和图表"
+    : question.options?.length ? "选择一项继续分析" : "点击「输入回答」补充信息";
   delete $("taskActivity").dataset.since;
   composer.update();
-  if (follow) $("messages").scrollTop = $("messages").scrollHeight;
+  if (follow) {
+    const messages = $("messages");
+    // In a short viewport, keep the question in view ahead of its longer options.
+    if (prompt.element && (prompt.element.offsetHeight + (process?.offsetHeight || 0) + 32 > messages.clientHeight)) {
+      messages.scrollTop += prompt.element.getBoundingClientRect().top - messages.getBoundingClientRect().top - 8;
+    } else messages.scrollTop = messages.scrollHeight;
+  }
 }
 
 function handleClarificationAnswer(data, taskId) {
@@ -3467,6 +3540,8 @@ function handleEvent(event) {
       updateModelContext(data, event.type === "context_compacting");
       break;
     case "task_finished": {
+      const turn = state.turns?.find(item => item.id === (event.task_id || state.taskId));
+      if (turn) turn.status = data.status;
       updateModelContext(data, false);
       if (data.usage) workbench.updateUsage(data.usage);
       $("taskActivity").textContent = "";
@@ -3726,6 +3801,8 @@ $("btnSteer").onclick = async () => {
 // The header badge was dropped with the modern shell; writing to it (or to any stale id) used to
 // throw "Cannot set properties of null" and mask the real panel status. Keep a liveness probe only.
 const viewEvents = api("/healthz").then(h => {
+  state.visualizationEnabled = Boolean(h.features?.presentation);
+  composer.update();
   if (h.features?.canvases) canvases.enable();
   return Boolean(h.features?.ui_events);
 }).catch(() => false);
@@ -4290,7 +4367,7 @@ function showSession(session, tasks) {
   pendingSessionId = null;
   clearTranscript();
   state.sessionId = session.session_id;
-  state.turns = tasks.map(({ id, goal }) => ({ id, goal }));
+  state.turns = tasks.map(({ id, goal, status }) => ({ id, goal, status }));
   state.hasConversation = tasks.length > 0 || Boolean(session.current_task_id);
   const answers = new Map(tasks.map(task => [task.id, task.answer]));
   let latestAnswer;
@@ -4362,6 +4439,7 @@ function showSession(session, tasks) {
   // Live turns follow output. Completed turns start at the most recent answer.
   const messages = $("messages");
   const position = () => {
+    if (state.taskId && state.pendingQuestion) return;
     if (state.taskId || !latestAnswer) messages.scrollTop = messages.scrollHeight;
     else messages.scrollTop += latestAnswer.getBoundingClientRect().top - messages.getBoundingClientRect().top
       - (parseFloat(getComputedStyle(messages).paddingTop) || 0);

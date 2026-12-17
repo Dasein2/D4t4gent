@@ -11,12 +11,15 @@
  * then click 追问此视图 and ask "这段时间的收入是多少？" to check the saved selection.
  * Pass --wide-table or ask "宽表演练" for a 7 × 3 table, a line chart and a same-result filter.
  * Ask "分页演练" for 90 rows, "折线演练" for an ordinary daily chart, or "确认演练" to resolve a question.
+ * Enable 可视化分析 for a new 35-day revenue plan. To reuse a result, start with --wide-table,
+ * then click 可视化此结果 on the date × channel result and confirm the table without another query.
  */
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import { AnalysisService, callerKey } from "../../src/agent/service.js";
+import { VisualPlan } from "../../src/agent/visual-plan.js";
 import { createHttpApp } from "../../src/api/http.js";
 import { ConnectionConfig } from "../../src/db/types.js";
 import { testConfig, until } from "../../tests/support.js";
@@ -95,6 +98,65 @@ const view = (sales: string, stores: string, kind = "bar") => ({ version: 1, com
   { component: "DataTable", id: "detail", fields: ["region", "store", "amount"], result_id: stores, label: "门店明细" },
 ] });
 const releases: Array<() => void> = [];
+function wideView(result_id: string) {
+  return [
+    { name: "analysis_review", args: { status: "supported", refs: [result_id + "#row=18&col=2"] } },
+    { name: "presentation_publish", args: { version: 1, components: [
+      { id: "root", component: "Column", children: ["title", "date", "channel", "rows"] },
+      { id: "title", component: "Text", label: "日期×渠道收入明细（美元）" },
+      { id: "date", component: "DateRange", label: "日期", field: "dt", result_id },
+      { id: "channel", component: "Select", label: "渠道", field: "channel", result_id },
+      { id: "rows", component: "DataTable", result_id,
+        fields: ["dt", "channel", "daily_channel_income_usd", "united_states_income_usd", "japan_income_usd", "germany_income_usd", "united_kingdom_income_usd"],
+        column_labels: ["日期", "渠道", "收入", ...markets] },
+    ] } }, { content: "末日自然渠道收入为 7383 美元（" + result_id + "#row=18&col=2）。" },
+  ];
+}
+
+// The scripted model proposes a scope first. Only the confirmed turn can query or publish.
+function visualizationSteps(content: string, result_id: string | undefined) {
+  const context = content.match(/\n(\{"visualization":.*\})\n\nUser request:/)?.[1];
+  if (!context) return;
+  const confirmation = content.match(/\nConfirmed visualization plan: (\{.*\})$/)?.[1];
+  let saved: string | undefined, approved: VisualPlan | undefined;
+  try {
+    saved = JSON.parse(context).visualization.result_id;
+    if (saved && !/^res_[a-z0-9]{8,40}$/.test(saved)) return;
+    if (confirmation) approved = VisualPlan.parse(JSON.parse(confirmation));
+  } catch { return; }
+  if (!approved) return [{ name: "analysis_plan", args: {
+    ...plan.args, metric: "收入（美元）", window: saved ? "2026-12-09 至 2026-12-15" : "最近 35 天",
+    grain: saved ? "按天、渠道" : "按天",
+    visualization: { aggregation: "sum", breakdown: saved ? "渠道" : "市场、渠道", compare: !saved,
+      charts: saved ? ["table"] : ["line", "contribution", "table"] },
+  } }];
+  const { charts, aggregation, compare, breakdown } = approved;
+  const unsupported = [{ content: "此演示数据无法支持所选图表组合。" }];
+  if (saved) return charts.length === 1 && charts[0] === "table" ? wideView(saved) : unsupported;
+  if (!approved.allow_query) return unsupported;
+  const query = { name: "query_execute", args: { sql: daily } };
+  if (aggregation === "sum" && compare && charts.includes("line")) {
+    const selected = charts.includes("contribution") ? groups.filter(g => breakdown.includes(g.label)) : [];
+    if (!selected.length && charts.includes("contribution")) return unsupported;
+    return [query, { name: "presentation_publish", args: { dashboard: {
+      result_id, title: trendTitle, dimension: "day", measure: "income", measure_label: "收入", rows: [34, 27],
+      trend: { aggregation, groups: selected, unit: "美元", show_details: charts.includes("table") },
+    } } }, { content: "[[dashboard]]" }];
+  }
+  if (charts.some(kind => !["line", "bar", "table", "kpi"].includes(kind))) return unsupported;
+  const parts = charts.map(kind => {
+    const source = { id: "v_" + kind, result_id };
+    if (kind === "kpi") return { ...source, component: "Metric", field: "income", row: 34, label: "末日收入（美元）" };
+    if (kind === "table") return { ...source, component: "DataTable", fields: ["day", "income"], column_labels: ["日期", "收入（美元）"] };
+    return { ...source, component: "ECharts", kind, fields: ["day", "income"], label: trendTitle };
+  });
+  const ref = result_id + "#row=34&col=1";
+  return [query, { name: "analysis_review", args: { status: "supported", refs: [ref] } },
+    { name: "presentation_publish", args: { version: 1, components: [
+      { id: "root", component: "Column", children: parts.map(p => p.id) }, ...parts,
+    ] } }, { content: `最近一天的收入为 16915 美元（${ref}）。` }];
+}
+
 function confirmRegion(text: string, result: string | undefined) {
   if (!text.includes("Continue the same analysis")) return [{ name: "ask_user", args: {
     question: "需要核对哪个地区的销售额？", impact: "所选地区会决定查询范围。",
@@ -157,22 +219,12 @@ const model = createServer(async (req, res) => {
     [...JSON.stringify(messages.slice(0, lastUser)).matchAll(/\b(res_[a-z0-9]{8,32})#row=18&col=2\b/g)].at(-1)?.[1];
   const verified = { name: "analysis_review", args: { status: "supported", refs: [sales + "#row=0&col=1"] } };
   const checked = { content: "华东销售额为 123.4500 元（" + sales + "#row=0&col=1）。" };
-  const steps = followUp ?? (goal.includes("故障演练") && !goal.includes("Continue unfinished") ? [queries[0], { content: "尚未生成。" }]
+  const steps = visualizationSteps(text, sales) ?? followUp ?? (goal.includes("故障演练") && !goal.includes("Continue unfinished") ? [queries[0], { content: "尚未生成。" }]
     : recovery && goal.includes("Recheck the original question") ? [verified, checked]
     : recovery && goal.includes("Recalculate the original question") ? [queries[0], verified, checked]
     : recovery && goal.includes("核对销售额") ? [{ ...plan, args: { ...plan.args, metric: "销售额", population: "华东地区", window: "2026 年 12 月" } }, queries[0], verified,
       { content: "华东销售额为 123.4500 元（" + sales + "#row=1&col=1）。" }]
-    : priorWide ? [{ ...plan, args: { ...plan.args, delivery: "table" } },
-      { name: "analysis_review", args: { status: "supported", refs: [priorWide + "#row=18&col=2"] } },
-      { name: "presentation_publish", args: { version: 1, components: [
-        { id: "root", component: "Column", children: ["title", "date", "channel", "rows"] },
-        { id: "title", component: "Text", label: "日期×渠道收入明细（美元）" },
-        { id: "date", component: "DateRange", label: "日期", field: "dt", result_id: priorWide },
-        { id: "channel", component: "Select", label: "渠道", field: "channel", result_id: priorWide },
-        { id: "rows", component: "DataTable", result_id: priorWide,
-          fields: ["dt", "channel", "daily_channel_income_usd", "united_states_income_usd", "japan_income_usd", "germany_income_usd", "united_kingdom_income_usd"],
-          column_labels: ["日期", "渠道", "收入", ...markets] },
-      ] } }, { content: "末日自然渠道收入为 7383 美元（" + priorWide + "#row=18&col=2）。" }]
+    : priorWide ? [{ ...plan, args: { ...plan.args, delivery: "table" } }, ...wideView(priorWide)]
     : goal.includes("确认演练") ? confirmRegion(text, sales)
     : goal.includes("折线演练") ? [plan, { name: "query_execute", args: { sql: daily } },
       { name: "chart_create", args: { result_id: sales, type: "line", title: "每日收入", unit: "美元",

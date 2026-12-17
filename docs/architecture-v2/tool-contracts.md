@@ -1,5 +1,14 @@
 # 模型工具与内部接口
 
+## 单次可视化方案
+
+- 新提问使用 `context.visualization = {}`。复用某份结果时，同时提供 `context.reply_to` 和 `context.visualization.result_id`。服务端检查当前会话、完成状态、所属任务和结果元数据。不能混入任务恢复操作，绑定单份结果也不接受新附件或视图版本。
+- 待确认时，`analysis_plan` 可附带 `visualization` 推荐项，包括 `aggregation`、`breakdown`、`compare` 和 `charts`。指标、时间、粒度沿用原计划字段。模型不能写入补查许可。新查询可先探索目录，指定结果时只能读取该结果。此阶段不开放源数据查询、执行、作图或发布工具。
+- 服务端将就绪计划转换为 `question_asked`，携带可编辑的 `visualization`。若模型直接返回文字且轮次与追问预算足够，系统仍打开表单，未确定字段留空。通过普通追问的 `text` 或 `option_id` 无法确认方案。
+- `POST /v1/tasks/:id/answer` 接收 `question_id` 和完整的 `visualization`。必填 `metric`、`window`、`grain`，`breakdown` 允许空字符串。四项各限 400 字符。聚合类型为 `sum / distinct / rate / other`，`compare` 和 `allow_query` 是布尔值。至少选择一个不重复的图型，支持 `line / contribution / table / bar / heatmap / funnel / scatter / kpi`。
+- 新分析确认只读查询后执行。指定已存结果默认 `allow_query=false`，服务端将读取、审查、制图和发布限制到这一结果，禁止另查源库或计算派生结果。勾选允许补查后，仍受当前账号、连接、只读 SQL 和任务预算约束。
+- `task.visual_plan` 保存提交后的方案。后续模型计划不能改写已确认字段。图表组合与结果引用检查独立于自由文本中的业务含义，后者仍需结合 SQL 和依据核实。没有通过复核并发布交互视图的任务不能按成功结束。
+
 ## 图型和时段的选择
 
 - 会话启用展示协议时，明确要求交互视图或画布的任务，即使计划交付表格，也会在计划就绪后看到 `presentation_publish`。要求日趋势和增减来源时优先建议圈选趋势。工具声明的调整不改变授权或复核约束。若明确要求交互视图且已有结果、图表或复核引用，却只输出普通图表或内嵌控件，任务以 `VIEW_INCOMPLETE` 提示未交付。仅咨询功能、复核原答案以及未启用发布的会话不强制新建视图。

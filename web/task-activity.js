@@ -35,8 +35,9 @@ export function createTaskActivity(host, { task = {}, load, onEvents = () => {},
   function draw() {
     const time = duration ?? (finished ? undefined : waiting ? executionMs : runningSince ? executionMs + Math.max(0, now() - runningSince) : now() - started);
     label.textContent = "执行过程 · " + counts.messages + " 条消息 · " + counts.tool_calls + " 次工具调用 · 耗时 " + formatActivityDuration(time);
+    if (waiting && !finished) label.textContent = "执行过程 · " + formatActivityDuration(time);
     const hints = [];
-    if (!finished) hints.push(waiting ? "等待回答" : "执行中");
+    if (!finished && !waiting) hints.push("执行中");
     if (counts.errors) hints.push(counts.errors + " 次工具错误");
     if (counts.retries) hints.push(counts.retries + " 次重试");
     status.textContent = hints.join(" · ");

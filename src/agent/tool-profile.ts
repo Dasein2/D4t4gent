@@ -46,6 +46,7 @@ export interface Projection {
   reviewed: boolean;
   saved: boolean;
   interactive?: boolean;
+  proposing?: boolean;
   workerUnavailable?: boolean;
   groups: ReadonlySet<ToolGroup>;
 }
@@ -64,6 +65,13 @@ export function projectTools<T extends { name: string; parameters: unknown; desc
     if (name === "presentation_publish") return state.groups.has("visuals") || visual || state.reviewed || state.interactive;
     return true;
   }).map(tool => {
+    if (tool.name === "analysis_plan" && !state.proposing) {
+      const schema = tool.parameters as { properties?: Record<string, unknown> };
+      if (schema?.properties?.visualization) {
+        const { visualization, ...properties } = schema.properties;
+        return { ...tool, parameters: { ...schema, properties } };
+      }
+    }
     if (state.lean && !state.reviewed && tool.name === "presentation_publish") {
       // Only the grouped shorthand is legal before a review. Do not weaken the tool validator.
       return { ...tool, parameters: dashboard, description: "Publish one interactive view. Use dashboard.trend without kind for brushable additive daily totals, preceding period and contributions. Otherwise one unique row per group, omit kind for auto. Includes review of selected zero-based rows. For filterable details, repeated dates, multiple metrics or limited evidence call analysis_review first to unlock custom components." };

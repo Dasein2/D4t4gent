@@ -49,10 +49,10 @@ function setup() {
     scrollIntoView() {}
   }
 
-  const elements = Object.fromEntries("goal scopeToggle scopePicker scopeSearch scopeChoices tablePicker replyPreview replyExcerpt replyKind clearReply scopeName"
+  const elements = Object.fromEntries("goal scopeToggle scopePicker scopeSearch scopeChoices tablePicker replyPreview replyExcerpt replyKind clearReply scopeName btnVisualPlan visualNotice"
     .split(" ").map(id => [id, Object.assign(new Element("div"), { id })]));
   const goal = elements.goal!, mention = elements.tablePicker!;
-  const state = { sessionId: "sess_a", session: { engine: "doris", database: "analytics" } };
+  const state = { sessionId: "sess_a", session: { engine: "doris", database: "analytics" }, visualizationEnabled: false };
   const requests: Array<{
     url: URL; signal?: AbortSignal; resolve: (result: unknown) => void; reject: (error: Error) => void;
   }> = [];
@@ -90,6 +90,31 @@ function setup() {
     },
   };
 }
+
+test("visualization is optional, bound to its draft and restored only for the original session", () => {
+  const { elements, state, picker } = setup();
+  const toggle = elements.btnVisualPlan!;
+  assert.ok(toggle.hidden);
+  state.visualizationEnabled = true;
+  picker.update(false);
+  toggle.onclick!();
+  assert.equal(toggle.attributes.get("aria-pressed"), "true");
+  assert.deepEqual({ ...picker.request().visualization }, {});
+  picker.setQuote("task_a", "去年各地区收入", undefined, "res_saved");
+  assert.equal(picker.request().visualization.result_id, "res_saved");
+  state.sessionId = "sess_b"; picker.update(false);
+  assert.equal(picker.request().visualization, undefined);
+  state.sessionId = "sess_a"; picker.update(false);
+  const submission = picker.take();
+  assert.equal(toggle.attributes.get("aria-pressed"), "false");
+  assert.equal(picker.request().visualization, undefined);
+  assert.ok(picker.restore(submission));
+  assert.equal(picker.request().visualization.result_id, "res_saved");
+  elements.clearReply!.onclick!();
+  assert.equal(picker.request().visualization, undefined);
+  assert.equal(picker.request().reply_to, undefined);
+  assert.ok(elements.visualNotice!.hidden);
+});
 
 test("view follow-up replaces its reference without editing the question or leaking it to another session", () => {
   const ui = setup();

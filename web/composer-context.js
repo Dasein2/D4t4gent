@@ -9,6 +9,8 @@ export function initComposerContext({ api, state }) {
   const goal = byId("goal"), toggle = byId("scopeToggle"), picker = byId("scopePicker");
   const search = byId("scopeSearch"), choices = byId("scopeChoices"), mention = byId("tablePicker");
   const quoteBar = byId("replyPreview"), excerpt = byId("replyExcerpt");
+  const visual = byId("btnVisualPlan"), notice = byId("visualNotice");
+  let visualization;
   const drafts = new Map(), pages = new Map();
   const PAGE_TTL_MS = 60_000, MAX_CACHED_PAGES = 64;
   let identity, owner, session, scope, quote, tables = [], scopes = [], blocked = true, serial = 0, timer;
@@ -34,10 +36,25 @@ export function initComposerContext({ api, state }) {
     byId("scopeName").textContent = currentScope() || (pg() ? "选择 Schema" : "选择数据库");
     toggle.title = pg() ? "选择当前连接的目标 Schema" : "选择当前连接的目标数据库";
     quoteBar.hidden = !quote || Boolean(state.clarificationInput);
-    byId("replyKind").textContent = quote?.revision ? "追问视图" : "正在回复";
+    byId("replyKind").textContent = visualization?.result_id ? "已选结果" : quote?.revision ? "追问视图" : "正在回复";
     excerpt.textContent = quote?.text || ""; excerpt.title = excerpt.textContent;
+    if (visual) {
+      visual.hidden = !state.visualizationEnabled || Boolean(state.taskId);
+      visual.disabled = blocked;
+      visual.setAttribute("aria-pressed", String(Boolean(visualization)));
+      notice.hidden = !visualization || visual.hidden;
+      notice.textContent = visualization?.result_id ? "仅使用已选结果 · 发送后确认图表和是否补查" : "仅本次提问 · 发送后先确认指标和图表";
+    }
   }
-  function setQuote(id, text, revision) {
+  if (visual) visual.onclick = () => {
+    if (blocked || visual.hidden) return;
+    if (visualization?.result_id) quote = undefined;
+    visualization = visualization ? undefined : {};
+    label(); goal.focus();
+  };
+  function setQuote(id, text, revision, resultId) {
+    if (resultId) visualization = { result_id: resultId };
+    else if (visualization?.result_id) visualization = undefined;
     quote = id ? { id, text: text.trim().replace(/\s+/g, " ").slice(0, 180), revision } : undefined;
     label(); goal.focus();
   }
@@ -46,13 +63,13 @@ export function initComposerContext({ api, state }) {
     if (owner !== state.account?.username) {
       owner = state.account?.username;
       drafts.clear();
-      session = scope = quote = undefined;
+      session = scope = quote = visualization = undefined;
       tables = [];
     }
     if (session !== state.sessionId) {
-      if (session) drafts.set(session, { scope, quote, tables });
+      if (session) drafts.set(session, { scope, quote, tables, visualization });
       session = state.sessionId;
-      ({ scope, quote, tables = [] } = drafts.get(session) || {});
+      ({ scope, quote, tables = [], visualization } = drafts.get(session) || {});
       scopes = []; closeMenus();
     }
     const nextIdentity = JSON.stringify([state.account?.username, state.token, session, state.session?.created_at]);
@@ -268,20 +285,23 @@ export function initComposerContext({ api, state }) {
     request() {
       const selected = tables.filter(t => goal.value.includes(t.token)).map(({ schema, name }) => ({ schema, name }));
       const value = { ...(quote && { reply_to: quote.id }), ...(quote?.revision && { view_revision: quote.revision }),
+        ...(visualization && { visualization }),
         ...(currentScope() && { target_scope: currentScope() }), ...(selected.length && { tables: selected }) };
       return Object.keys(value).length ? value : undefined;
     },
     take() {
-      const saved = { quote, tables: tables.filter(t => goal.value.includes(t.token)) };
-      quote = undefined; tables = []; closeMenus(); label();
+      const saved = { quote, tables: tables.filter(t => goal.value.includes(t.token)), visualization };
+      quote = visualization = undefined; tables = []; closeMenus(); label();
       return saved;
     },
     restore(saved) {
+      if (visualization && saved.visualization && visualization.result_id !== saved.visualization.result_id) return false;
       if (quote && saved.quote && (quote.id !== saved.quote.id || quote.revision !== saved.quote.revision)) return false;
       const current = tables.filter(t => goal.value.includes(t.token));
       const added = saved.tables.filter(t => !current.some(other => other.token === t.token));
       if (current.length + added.length > 20) return false;
       quote ??= saved.quote;
+      visualization ??= saved.visualization;
       tables = current.concat(added);
       label();
       return true;

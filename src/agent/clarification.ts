@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { VisualPlan } from "./visual-plan.js";
 
 export const ASK_USER = "ask_user";
 export const MAX_CLARIFICATIONS = 8;
@@ -25,6 +26,7 @@ export function isFreeTextOption(option: { id: string; label: string }): boolean
 }
 
 export const ClarificationAnswer = z.union([
+  z.strictObject({ question_id: z.string().uuid(), visualization: VisualPlan }),
   z.strictObject({ question_id: z.string().uuid(), option_id: optionId }),
   z.strictObject({ question_id: z.string().uuid(), text: z.string().trim().min(1).max(2_000) }),
 ]);
@@ -33,6 +35,9 @@ export type ClarificationAnswer = z.infer<typeof ClarificationAnswer>;
 export type TaskClarification = z.infer<typeof ClarificationQuestion> & {
   /** intent_confirmation is retained for historical tasks; new questions use follow_up. */
   kind?: "intent_confirmation" | "follow_up";
+  visualization?: VisualPlan;
+  needs_daily_query?: boolean;
+  result_id?: string;
   id: string;
   asked_at: string;
   expires_at: string;
