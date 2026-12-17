@@ -20,6 +20,11 @@ docker-compose*.yml
 Dockerfile
 docs
 README.md
+AGENTS.md
+AGENTS.override.md
+**/AGENTS.md
+**/AGENTS.override.md
+.codex
 
 # Local reports, browser captures and deployment secrets
 output/

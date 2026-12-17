@@ -164,7 +164,9 @@ D4t4gent 基于 [Pi Agent SDK](https://www.npmjs.com/package/@earendil-works/pi-
 
 欢迎通过 [Issues](https://github.com/Dasein2/D4t4gent/issues) 反馈问题。请附复现步骤、预期行为和脱敏样例，避免上传真实业务数据、连接串、密钥或完整部署日志。
 
-提交改动前请阅读 [开发约定](AGENTS.md)，为行为变更补充测试，然后在项目根目录运行以下检查。
+提交 Pull Request 时，请说明改动解决了什么问题、如何验证，以及是否影响已有配置或数据。修复缺陷时请附上能复现问题的回归测试。涉及数据库访问的改动，还请验证源库只读限制和账号间的数据隔离。
+
+在项目根目录运行以下检查。
 
 ```bash
 npm run check
