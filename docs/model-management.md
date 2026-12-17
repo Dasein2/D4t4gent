@@ -87,7 +87,7 @@ DATA_AGENT_DATA_DIR=/data
 
 不必设置 `DATA_AGENT_MODEL_PROVIDER` / `DATA_AGENT_MODEL_ID` / key。初始可无模型凭证启动，进入网页后添加渠道并设为默认。
 
-这些是**服务器全局配置**。账号模式下只有管理员可访问模型管理；普通用户共用已配置的模型，但看不到其他账号的连接或分析历史。关闭账号模式时，可继续用 `DATA_AGENT_API_TOKEN`；启用模型编辑后，持有该 token 的客户端可以修改全局配置。账号初始化、密码重置及 HTTPS 部署说明见 [README](../README.md#account-login-and-private-connections)。
+这些是**服务器全局配置**。账号模式下只有管理员可访问模型管理；普通用户共用已配置的模型，但看不到其他账号的连接或分析历史。关闭账号模式时，可继续用 `DATA_AGENT_API_TOKEN`；启用模型编辑后，持有该 token 的客户端可以修改全局配置。账号初始化、密码重置及 HTTPS 部署说明见 [README](reference.md#account-login-and-private-connections)。
 
 Docker Compose 已挂载 `/data`，无需挂载任何个人 pi 目录。请在 `.env.prod` 设置上述变量；非生产环境仍可用 `.env` 固定模型，旧式单模型编辑 API 继续兼容。
 
