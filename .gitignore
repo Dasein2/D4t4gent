@@ -17,3 +17,13 @@ tests/.env.test.tmp
 
 # Per-host Compose settings stay outside the shared deployment profile.
 docker-compose.override.yml
+
+# Local reports, browser captures and deployment secrets
+output/
+.playwright-cli/
+ssl/
+*.key
+*.p12
+*.pfx
+*.pem
+\#[0-9]*.txt

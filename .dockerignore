@@ -20,3 +20,12 @@ docker-compose*.yml
 Dockerfile
 docs
 README.md
+
+# Local reports, browser captures and deployment secrets
+output/
+.playwright-cli/
+ssl/
+*.key
+*.p12
+*.pfx
+*.pem

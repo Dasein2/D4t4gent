@@ -210,7 +210,17 @@ location / {
 
 修改 nginx 配置时递增 `NGINX_CONF_REVISION`，由 Compose 仅重建代理以加载新配置。重建会短暂断开 HTTPS 连接。新版流水线会先用目标镜像执行 `nginx -t`，再更新服务；最后检查容器内和宿主机映射端口的 `/healthz`。不需要重置 `.env.prod`、数据卷或 Docker 网络。
 
-Jenkins 任务建议选 **Pipeline script from SCM**，SCM 使用有权限的 Git 凭据，分支指定包含新版流水线的分支（现有 Gitea 部署任务为 `*/codex/deploy/gitea-39`），Script Path 填 `Jenkinsfile`。首次保存后如需初始化参数，可先执行 `DEPLOY_ENV=none` 的构建，再用 `BRANCH=codex/deploy/gitea-39`、`DEPLOY_ENV=test` 发布。任务若仍使用 **Pipeline script**，仓库更新不会覆盖 Jenkins 内联脚本，必须手动同步完整脚本。
+公共 [Jenkinsfile](../Jenkinsfile) 从 Jenkins 的受信环境读取部署配置。选择 **Pipeline script from SCM**，指定受信分支，并把 Script Path 设为 `Jenkinsfile`。只让可信维护者选择构建分支。请在 Jenkins 凭据库保存密码和私钥，下面的凭据变量只填凭据 ID。
+
+| 用途 | Jenkins 环境变量 |
+| --- | --- |
+| 代码检出 | `D4T4GENT_GIT_URL` 为无内嵌凭据的 HTTPS 仓库地址。私有仓库另设 `D4T4GENT_GIT_CREDENTIALS` |
+| 构建并推送 | `D4T4GENT_REGISTRY` 为镜像仓库主机及可选端口，`D4T4GENT_PUSH_CREDENTIALS` 指向可推送账号 |
+| 测试部署 | `D4T4GENT_PULL_CREDENTIALS`、`D4T4GENT_TEST_HOST`、`D4T4GENT_TEST_USER`、`D4T4GENT_TEST_PATH`、`D4T4GENT_TEST_NETWORK`、`D4T4GENT_TEST_SSH_CREDENTIALS` |
+
+默认 `DEPLOY_ENV=none` 仍会构建并推送镜像。`test` 还会部署到已配置的测试机。模板预留的 `prod` 未配置，会在参数校验阶段停止。使用内联脚本的任务不会自动读取仓库更新。
+
+手动使用镜像版 Compose 时，请在执行 Compose 的环境里设置 `D4T4GENT_IMAGE` 和 `D4T4GENT_NETWORK`，后者必须是目标机现有网络的名称。常规源码部署使用本指南前面的 `docker-compose.yml`，无需这两项。
 
 ### 5.3 初始化管理员与模型
 

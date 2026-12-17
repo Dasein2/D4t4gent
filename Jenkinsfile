@@ -12,29 +12,28 @@
 //   因此默认用文本参数，任何模式都能跑（见 parameters 块的注释，可随时切回下拉）。
 //
 // ── 代码来源 ──────────────────────────────────────────────────────────────
-//   HTTPS 地址，检出用 GitSCM + 账号密码凭据：
-//   https://wdxz-gitea.best-envision.com/lihaoyang/D4t4gent.git
+//   在 Jenkins 的受信配置中设置 D4T4GENT_GIT_URL 和可选的 D4T4GENT_GIT_CREDENTIALS。
 //   镜像标签 = <分支名>-<git短提交号>。
 //
 // ── 首次配置 ──────────────────────────────────────────────────────────────
 // 1) Jenkins 凭据（Manage Jenkins → Credentials，括号内为类型）：
-//      镜像仓库可写账号 ID（environment 里 REGISTRY_PUSH_CRED_ID）推送用
-//      镜像仓库只读账号 ID（environment 里 REGISTRY_PULL_CRED_ID）目标机拉取用
-//      目标机 SSH 凭据：SSH Username with private key，ID 写在「参数校验」阶段的 cfg 里
+//      D4T4GENT_PUSH_CREDENTIALS 为镜像仓库推送账号 ID
+//      D4T4GENT_PULL_CREDENTIALS 为镜像仓库只读账号 ID
+//      D4T4GENT_TEST_SSH_CREDENTIALS 为测试机 SSH 凭据 ID（SSH Username with private key）
 //    known_hosts 不依赖 Jenkins 凭据：部署阶段在构建节点上 ssh-keyscan 目标主机生成。
 //    .env.prod 不放进 Jenkins：它只存在于目标机部署目录（chmod 600），本流水线只校验其存在。
 //
-// 2) 目标机（10.205.33.161）前置条件：
-//      - Docker Engine + Compose V2；登录用户 user 可执行 docker（或已在 docker 组内）
-//      - 部署目录 /home/user/projects/D4t4gen 内已有 .env.prod
-//      - 已有 Docker 网络 hk2-test_default（属于 hk2-test 这个 compose 项目）
+// 2) 目标机前置条件：
+//      - Docker Engine + Compose V2；部署用户可执行 docker（或已在 docker 组内）
+//      - 部署目录内已有 .env.prod
+//      - 已有外部 Docker 网络
 //
 // 3) 新增环境：在「参数校验」阶段的 cfg 里加一个 else if 分支（每项都写全），
 //    再把环境名加进 DEPLOY_ENV 的 choices。prod 分支目前留空，选了会报缺哪几项。
 //
 // ── 网络与端口 ────────────────────────────────────────────────────────────
-//   容器加入外部网络 hk2-test_default，同网络的容器可用 http://data-agent:8787 访问。
-//   宿主机端口 12231 → 容器 8787。若目标机有防火墙 / 云安全组，需放行 12231 的来源。
+//   容器加入指定的外部网络，同网络的容器可用 http://data-agent:8787 访问。
+//   调试端口只绑定宿主机回环地址，对外只提供 HTTPS。
 //
 // ── 安全要点 ──────────────────────────────────────────────────────────────
 //   - 禁止用 `docker compose down -v` 重启：它会删除数据卷。
@@ -63,21 +62,21 @@ pipeline {
            description: '要构建的分支；留空 = 仓库默认分支。构建日志会打印仓库当前所有分支')
 
     choice(name: 'DEPLOY_ENV',
-           choices: ['test', 'prod', 'none'],
+           choices: ['none', 'test', 'prod'],
            description: '部署目标环境；none = 只构建推送镜像不部署')
   }
 
   environment {
     // ── 代码来源 ──────────────────────────────────────────────────────────
-    GIT_URL = 'https://wdxz-gitea.best-envision.com/lihaoyang/D4t4gent.git'
-    GIT_CRED_ID = 'ffbeab4c-860e-482b-8bec-281206c7e203'
+    GIT_URL = "${env.D4T4GENT_GIT_URL ?: ''}"
+    GIT_CRED_ID = "${env.D4T4GENT_GIT_CREDENTIALS ?: ''}"
 
     // ── 镜像仓库 ──────────────────────────────────────────────────────────
-    REGISTRY = '39.170.26.156:8443'
+    REGISTRY = "${env.D4T4GENT_REGISTRY ?: ''}"
     IMAGE_NAMESPACE = 'library'
     IMAGE_NAME = 'd4t4gent'
-    REGISTRY_PUSH_CRED_ID = '3a4a4463-784d-4e91-9457-9dfd64722ecb'
-    REGISTRY_PULL_CRED_ID = 'a893cc75-46f6-452e-8c1f-3dfc28e26ea1'
+    REGISTRY_PUSH_CRED_ID = "${env.D4T4GENT_PUSH_CREDENTIALS ?: ''}"
+    REGISTRY_PULL_CRED_ID = "${env.D4T4GENT_PULL_CREDENTIALS ?: ''}"
 
     // ── 其他 ──────────────────────────────────────────────────────────────
     COMPOSE_FILE = 'docker-compose.image.yml'
@@ -112,16 +111,19 @@ pipeline {
           // httpsPort  对外 HTTPS 端口（nginx 终结 TLS）。这是唯一对外入口。
           //            不映射 80：宿主机 80 常被占用，也不需要 HTTP 跳转。
           // debugPort  应用 HTTP 直连端口，绑 127.0.0.1，仅供调试 / SSH 隧道
+          if (!env.GIT_URL?.trim() || !env.REGISTRY?.trim() || !env.REGISTRY_PUSH_CRED_ID?.trim()) {
+            error('在 Jenkins 中配置 D4T4GENT_GIT_URL、D4T4GENT_REGISTRY 和 D4T4GENT_PUSH_CREDENTIALS')
+          }
           def cfg = [:]
           if (deploy == 'test') {
-            cfg = [host: '10.205.33.161',
-                   user: 'user',
-                   path: '/home/user/projects/D4t4gen',
+            cfg = [host: env.D4T4GENT_TEST_HOST,
+                   user: env.D4T4GENT_TEST_USER,
+                   path: env.D4T4GENT_TEST_PATH,
                    port: '22',
                    httpsPort: '8786',
                    debugPort: '12231',
-                   network: 'hk2-test_default',
-                   sshCred: '617dbaf7-721b-4638-9ec6-12ae9c54778d']
+                   network: env.D4T4GENT_TEST_NETWORK,
+                   sshCred: env.D4T4GENT_TEST_SSH_CREDENTIALS]
           } else if (deploy == 'prod') {
             // 生产机未配置：故意留空，选了会报缺哪几项。
             cfg = [host: '', user: '', path: '', port: '22',
@@ -132,6 +134,7 @@ pipeline {
           env.SKIP_DEPLOY = (deploy == 'none') ? 'true' : 'false'
           if (deploy != 'none') {
             def missing = []
+            if (!env.REGISTRY_PULL_CRED_ID?.trim()) { missing << 'D4T4GENT_PULL_CREDENTIALS' }
             if (!cfg.host?.trim())      { missing << 'DEPLOY_HOST' }
             if (!cfg.user?.trim())      { missing << 'DEPLOY_USER' }
             if (!cfg.path?.trim())      { missing << 'DEPLOY_PATH' }
@@ -139,7 +142,7 @@ pipeline {
             if (!cfg.network?.trim())   { missing << 'DOCKER_NETWORK' }
             if (!cfg.sshCred?.trim())   { missing << 'SSH_CRED_ID' }
             if (missing) {
-              error("DEPLOY_ENV=${deploy} 缺少配置（在 Jenkinsfile 参数校验阶段的 cfg 里补齐）：${missing.join(', ')}")
+              error("DEPLOY_ENV=${deploy} 缺少配置（参阅 docs/deployment.md）：${missing.join(', ')}")
             }
             env.DEPLOY_HOST    = cfg.host
             env.DEPLOY_USER    = cfg.user
@@ -153,8 +156,8 @@ pipeline {
 
           // 允许误填协议前缀，统一剥离，否则会拼出非法的镜像地址。
           def registryHost = env.REGISTRY.trim().replaceAll('(?i)^https?://', '').replaceAll('/+$', '')
-          if (!registryHost) {
-            error('REGISTRY 去掉协议前缀后为空')
+          if (!(registryHost ==~ /^[A-Za-z0-9._-]+(:[0-9]+)?$/)) {
+            error('D4T4GENT_REGISTRY 应为镜像仓库主机和可选端口，不要包含账号或密码')
           }
           env.REGISTRY_HOST = registryHost
           def namespace = env.IMAGE_NAMESPACE.trim().replaceAll('^/+|/+$', '')
@@ -190,8 +193,8 @@ pipeline {
       steps {
         script {
           // 地址必须是 HTTPS（私钥凭据不能用于 HTTPS）。
-          if (!(env.GIT_URL ==~ /^https?:\/\/[A-Za-z0-9._:\/@-]+$/)) {
-            error("GIT_URL 必须是 HTTPS 地址：${env.GIT_URL}")
+          if (!(env.GIT_URL ==~ /^https:\/\/[A-Za-z0-9._:\/-]+$/)) {
+            error('GIT_URL 必须是无内嵌凭据的 HTTPS 地址')
           }
 
           // 实时列出仓库所有分支并打印（列表与校验都交给 shell 做，避免 Groovy 集合 API
@@ -307,7 +310,7 @@ pipeline {
           docker build \
             --label "org.opencontainers.image.revision=${GIT_COMMIT_SHORT:-unknown}" \
             --label "org.opencontainers.image.version=${IMAGE_TAG}" \
-            --label "org.opencontainers.image.source=https://wdxz-gitea.best-envision.com/lihaoyang/D4t4gent" \
+            --label "org.opencontainers.image.source=$GIT_URL" \
             -t "$IMAGE_REF" \
             -f Dockerfile .
         '''

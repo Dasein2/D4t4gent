@@ -14,7 +14,7 @@
 #   ssl/ip.key   私钥
 # 挂载为只读；路径可用 D4T4GENT_SSL_DIR 覆盖。
 #
-# 手动用法（在部署目录下执行，目录内需有 .env.prod 与 ssl/）：
+# 手动用法（在部署目录下执行，目录内需有 .env.prod 与 ssl/，提前设置 D4T4GENT_NETWORK）：
 #   D4T4GENT_IMAGE='<仓库>:<tag>' docker compose -p data-agent -f docker-compose.image.yml up -d
 #
 # 注意：
@@ -112,9 +112,9 @@ services:
 
 networks:
   app_net:
-    # hk2-test 项目的网络是预先存在的，Compose 只加入、不创建。
+    # 指向目标主机已有的外部网络。
     external: true
-    name: ${D4T4GENT_NETWORK:-hk2-test_default}
+    name: ${D4T4GENT_NETWORK:?请设置目标主机已有的 Docker 网络名}
 
 volumes:
   data-agent-data:
